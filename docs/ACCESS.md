@@ -6,11 +6,11 @@ Command-line arguments override the config: `server.py [port] [--lan]`.
 
 | Option | Reach | Encrypted | How you sign in | Turn on |
 |---|---|---|---|---|
-| **This computer** (default) | this Mac only | n/a (loopback) | nothing | always on: `http://127.0.0.1:7788` |
+| **This computer** (default) | this computer only | n/a (loopback) | nothing | always on: `http://127.0.0.1:7788` |
 | **Local network** | devices on the same Wi-Fi | no (plain HTTP) | dashboard key, once per device | `"listen": "lan"` (or `--lan`) |
 | **Tailscale** (recommended for private remote use) | your tailnet devices, anywhere | yes (HTTPS, WireGuard) | your Tailscale login | `tailscale serve` + `"tailscale_users"` |
 | **Cloudflare Tunnel + Access** | any browser, anywhere | yes | Cloudflare Access login | tunnel + `"access_team_domain"` |
-| **SSH port forward** | any machine with SSH to this Mac | yes | SSH key | nothing on the server |
+| **SSH port forward** | any machine with SSH to this computer | yes | SSH key | nothing on the server |
 
 ## Config keys
 
@@ -60,7 +60,7 @@ Optional: `DASH_ACCESS_EMAILS` limits it to certain emails.
 ssh -N -L 7788:127.0.0.1:7788 <user>@<computer>   # then open http://localhost:7788 on that machine
 ```
 
-The dashboard sees a local request, so treat SSH access to this Mac as dashboard access.
+The dashboard sees a local request, so treat SSH access to this computer as dashboard access.
 
 **Direct on your Wi-Fi, with HTTPS.** If you normally open the dashboard through a tunnel (say
 `https://dash.example.com` behind Cloudflare Access), your phone can still talk to the computer directly while

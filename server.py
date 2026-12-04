@@ -670,10 +670,10 @@ def set_mac_flag(sid, **changes):
     return True
 
 
-MAC_SKIP_MSG = ("I can't do that step right now: it needs my Mac and I'm away from it. Skip it for now, note it as "
+MAC_SKIP_MSG = ("I can't do that step right now: it needs my {kind} and I'm away from it. Skip it for now, note it as "
                 "a pending item for later, and carry on with the rest of the task. If nothing else can be done "
                 "without it, say so briefly and stop.")
-MAC_DONE_MSG = "Done, I did that step on the Mac. Please check it worked and continue."
+MAC_DONE_MSG = "Done, I did that step on the {kind}. Please check it worked and continue."  # {kind}: Mac / PC / Linux computer
 
 
 _sess_cache = {"t": 0.0, "v": None}
@@ -1377,10 +1377,29 @@ def press_key(sid, key):
 
 
 # ---------- phone pushes (ntfy), same rules as escalate.sh ----------
+AWAY_UNKNOWN = 10 ** 6  # no idle time on this system (a headless server): treat it as away, so alerts reach the phone
+
+
 def _idle_seconds():
-    out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
-    m = re.search(r"HIDIdleTime\"?\s*=\s*(\d+)", out)
-    return int(m.group(1)) // 1_000_000_000 if m else 0
+    """Seconds since the last keyboard or mouse input on this computer."""
+    try:
+        if sys.platform == "darwin":
+            out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True, timeout=5).stdout
+            m = re.search(r"HIDIdleTime\"?\s*=\s*(\d+)", out)
+            return int(m.group(1)) // 1_000_000_000 if m else 0
+        if os.name == "nt":
+            import ctypes
+
+            class LASTINPUTINFO(ctypes.Structure):
+                _fields_ = [("cbSize", ctypes.c_uint), ("dwTime", ctypes.c_uint)]
+            li = LASTINPUTINFO(ctypes.sizeof(LASTINPUTINFO), 0)
+            if ctypes.windll.user32.GetLastInputInfo(ctypes.byref(li)):
+                return max(0, (ctypes.windll.kernel32.GetTickCount() - li.dwTime) & 0xFFFFFFFF) // 1000
+            return AWAY_UNKNOWN
+        r = subprocess.run(["xprintidle"], capture_output=True, text=True, timeout=5)  # Linux desktop (X11)
+        return int(r.stdout.strip()) // 1000 if r.returncode == 0 and r.stdout.strip().isdigit() else AWAY_UNKNOWN
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return AWAY_UNKNOWN
 
 
 def _local_hour():
@@ -1636,8 +1655,8 @@ def push_watcher():
                             done.add("phone")  # tell the phone once; the Mac reminder still comes when you're back
                             if mf.get("remind") or esc_watch or (not p0 and not _push_hours_ok(hour, st)):
                                 continue
-                            res = deliver("Needs your Mac" + (f" ({x['priority']})" if x["priority"] else ""),
-                                          f"{proj} · {mf['reason'] or 'a step only you can do at the Mac'} · you can skip it from the app",
+                            res = deliver(f"Needs your {HOST_INFO['kind']}" + (f" ({x['priority']})" if x["priority"] else ""),
+                                          f"{proj} · {mf['reason'] or 'a step only you can do at the ' + HOST_INFO['kind']} · you can skip it from the app",
                                           sid, urgent=p0, device="phone")
                         else:
                             done.add("desktop")
@@ -1688,9 +1707,11 @@ def notify_finished(st, done_list):
 
 def mac_reminder(st, chans, x, proj, mf):
     """You're at the Mac and a chat needs something done here: browser notification, else a macOS one."""
-    title, body = f"Needs you at the Mac · {proj}", mf["reason"] or "A step only you can do here."
+    title, body = f"Needs you at the {HOST_INFO['kind']} · {proj}", mf["reason"] or "A step only you can do here."
     if "app" in chans and has_device(st, "desktop"):
         return deliver(title, body, x["session_id"], only={"app"}, device="desktop")
+    if sys.platform != "darwin":
+        return {"skipped": "no browser notifications set up on this computer"}
     script = 'on run argv\n display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"\nend run'
     r = subprocess.run(["osascript", "-e", script, title, body], capture_output=True, text=True, timeout=10)
     return {"macos": r.returncode}
@@ -1754,7 +1775,10 @@ def session_info(sid):
     if s.get("agent") != "claude-code":
         info.update({k: v for k, v in providers.info(s).items() if v is not None})
     # memory / CPU of the agent plus its helper processes (MCP servers etc.)
-    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,%cpu="], capture_output=True, text=True).stdout
+    try:
+        out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,%cpu="], capture_output=True, text=True, timeout=5).stdout
+    except (OSError, subprocess.SubprocessError):  # Windows has no ps: memory/CPU are left out
+        out = ""
     rows = [l.split() for l in out.splitlines() if len(l.split()) == 4]
     kids = {}
     for pid, ppid, rss, cpu in rows:
@@ -2606,8 +2630,8 @@ class H(BaseHTTPRequestHandler):
             ok = self._authed()
             return self._send(200 if ok else 401, json.dumps({"ok": ok, "id": INSTANCE_ID if ok else ""}))
         if not self._authed():
-            return self._send(403, "This dashboard needs its key. Open the link with ?k=... from the Mac "
-                                   "(cat ~/.claude/dashboard-token).", "text/plain; charset=utf-8")
+            return self._send(403, f"This dashboard needs its key. Open the link with ?k=... from the {HOST_INFO['kind']} "
+                                   "(the key is in ~/.claude/dashboard-token).", "text/plain; charset=utf-8")
         self.path = url.path
         if self.path == "/api/conversation":
             q = parse_qs(url.query)
@@ -2703,7 +2727,7 @@ class H(BaseHTTPRequestHandler):
         except Exception as e:  # always answer, so the app never waits forever
             print(f"{time.strftime('%H:%M:%S')} POST {self.path} crashed: {e!r:.150}", flush=True)
             try:
-                self._send(500, json.dumps({"ok": False, "error": f"the Mac hit an error ({type(e).__name__})"}))
+                self._send(500, json.dumps({"ok": False, "error": f"the {HOST_INFO['kind']} hit an error ({type(e).__name__})"}))
             except Exception:
                 pass
 
@@ -2772,7 +2796,7 @@ class H(BaseHTTPRequestHandler):
             try:
                 text = json.load(urllib.request.urlopen(req, timeout=120)).get("text", "")
             except Exception:
-                return self._send(200, json.dumps({"ok": False, "error": "the voice service on the Mac isn't running"}))
+                return self._send(200, json.dumps({"ok": False, "error": f"the voice service on the {HOST_INFO['kind']} isn't running"}))
         text = re.sub(r"\[(BLANK_AUDIO|MUSIC|NOISE|SILENCE)[^\]]*\]|\((?:music|silence|noise)\)", "", text, flags=re.I)
         text = re.sub(r"\s+", " ", text).strip()
         return self._send(200, json.dumps({"ok": True, "text": text, "seconds": round(time.time() - t0, 1)}))
@@ -2909,7 +2933,7 @@ class H(BaseHTTPRequestHandler):
                 ok = set_mac_flag(sid, remind=True, reason=(cur.get("needs_mac") or {}).get("reason", ""))
                 return self._send(200, json.dumps({"ok": ok, "error": None if ok else "nothing to remind about"}))
             if action in ("skip", "done"):
-                res = send_text(cur.get("tty", ""), MAC_SKIP_MSG if action == "skip" else MAC_DONE_MSG)
+                res = send_text(cur.get("tty", ""), (MAC_SKIP_MSG if action == "skip" else MAC_DONE_MSG).format(kind=HOST_INFO["kind"]))
                 if res == "ok":
                     set_mac_flag(sid, remove=True)
                 return self._send(200, json.dumps({"ok": res == "ok", "error": None if res == "ok" else res}))

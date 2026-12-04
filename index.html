@@ -891,7 +891,7 @@
       <option value="dark">Theme: Dark</option>
       <option value="auto">Theme: Match Terminal</option>
     </select>
-    <select class="ctl" id="channel" aria-label="Notifications" title="Where to notify you when a session needs you and you're away from the Mac">
+    <select class="ctl" id="channel" aria-label="Notifications" title="Where to notify you when a session needs you and you're away from your computer">
       <option value="auto">Notify: automatic</option>
       <option value="app">Notify: this app</option>
       <option value="ntfy">Notify: ntfy</option>
@@ -919,7 +919,7 @@
       <div class="r-id"><div class="av r-av" id="r-av" aria-hidden="true"></div>
       <div class="r-title" id="r-title" role="button" tabindex="0" title="Session info"><b id="r-name"></b><span id="r-sub"></span><span id="r-where" hidden></span></div></div>
       <div class="pill" id="r-pill" hidden><span class="dot"></span><span></span></div>
-      <button class="linkbtn" id="r-open" hidden>Open tab on Mac</button>
+      <button class="linkbtn" id="r-open" hidden>Open the tab</button>
       <button class="endbtn" id="r-end" hidden>End session</button>
       <button class="linkbtn more" id="r-more" hidden>More</button>
       <button id="r-full" aria-label="Full screen" title="Full screen (F) · Esc to leave">
@@ -1153,7 +1153,7 @@ function approvalHTML(s) {
     const m = pt.screen_menu;
     return `<div class="appr"><div class="q"><b>${s.starting ? "Claude Code is asking before it starts:" : "Menu in the tab:"}</b> ${esc(m.question || "")}</div>
       <div class="btns">${m.options.map((o, i) => `<button data-choose="${i}" data-sid="${sid}"${i === m.selected ? ' class="cur" title="Selected in the tab now"' : ""}>${esc(o)}</button>`).join("")}</div>
-      <div class="tool" style="margin-top:6px">Tap an option to pick it in the tab.${m.selected >= 0 ? " Picking a different one than the highlighted needs the Mac unlocked." : ""}</div></div>`;
+      <div class="tool" style="margin-top:6px">Tap an option to pick it in the tab.${m.selected >= 0 ? ` Picking a different one than the highlighted needs the ${HK()} unlocked.` : ""}</div></div>`;
   }
   if (q && (pt.questions.length > 1 || q.multi)) {
     // several parts or several answers: a form here; the answers go to Claude as one message
@@ -1179,7 +1179,7 @@ function approvalHTML(s) {
   }
   return `<div class="appr"><div class="q"><b>Claude is showing a menu in the tab.</b></div>
     <div class="btns"><button data-key="1" data-sid="${sid}">1</button><button data-key="2" data-sid="${sid}">2</button>
-      <button data-key="3" data-sid="${sid}">3</button><button class="mac-only" data-open="${esc(s.tty)}">Open tab on Mac</button></div></div>`;
+      <button data-key="3" data-sid="${sid}">3</button><button class="mac-only" data-open="${esc(s.tty)}">Open the tab</button></div></div>`;
 }
 function chipsHTML(s) {
   const c = (s.choices || []).map(o => `<button data-fill="${esc(o.key)}" data-sid="${esc(s.session_id)}" title="${esc(o.label)}"><b>${esc(o.key)}</b>${esc(o.label)}</button>`);
@@ -1368,7 +1368,7 @@ function chatActions(sid, fromReader) {
     `<div class="label">Waiting on someone else?</div><div class="inrow"><input id="sh-park" placeholder="${s.parked ? esc(s.parked.who) : "e.g. a teammate"}" maxlength="60">
       <button id="sh-park-go">${s.parked ? "Change" : "Park"}</button></div>`,
     s.parked && ["Unpark (not waiting any more)", () => mark(sid, { park:null })],
-    onMac() && ["Open tab on Mac", () => focusTab(s.tty)],
+    onMac() && lastData?.terminal === "macos-terminal" && ["Open the tab", () => focusTab(s.tty)],
     ["End session…", () => { if (readingSid !== sid) openReader(sid); setTimeout(() => $("#r-end").click(), 300); }, { danger:true }],
   ], sh => {
     sh.querySelectorAll("[data-p]").forEach(b => b.onclick = () => { closeSheet(); mark(sid, { priority:b.dataset.p || null }); });
@@ -1665,7 +1665,7 @@ async function openScreen(sid) {
   sheet(`Screen · ${s.tab_title || s.name}`, [
     `<div id="scr-warn"></div><pre class="scr" id="scr" aria-live="polite">Loading…</pre>`,
     `<div class="keys">${KEYS.map(([k, l]) => `<button data-k="${k}" aria-label="Press ${l}">${l}</button>`).join("")}</div>`,
-    `<div class="hint">Keys are pressed in the real tab, so the Mac must be unlocked. Esc on your keyboard closes this panel; use the Esc button to press it in the tab.</div>`,
+    `<div class="hint">Keys are pressed in the real tab, so the ${HK()} must be unlocked. Esc on your keyboard closes this panel; use the Esc button to press it in the tab.</div>`,
   ], sh => {
     sh.classList.add("wide");
     const pull = async () => {
@@ -1676,7 +1676,7 @@ async function openScreen(sid) {
         const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
         pre.textContent = j.text || "(empty screen)";
         if (atEnd) pre.scrollTop = pre.scrollHeight;
-        $("#scr-warn").innerHTML = j.locked ? `<div class="warn">The Mac is locked: you can watch, but keys won't reach the tab until it's unlocked.</div>` : "";
+        $("#scr-warn").innerHTML = j.locked ? `<div class="warn">The ${HK()} is locked: you can watch, but keys won't reach the tab until it's unlocked.</div>` : "";
       } catch {}
     };
     sh.querySelectorAll("[data-k]").forEach(b => b.onclick = async () => {
@@ -1878,7 +1878,7 @@ function renderInfo(pg, sid, d) {
       ${d.agent_id === "claude-code" ? `<button class="set-row" data-ia="compact"><span class="ic" style="--icb:#4f86d9">${IC.archive}</span><span class="lbl">Compact now<small>Summarise the conversation to free context (/compact)</small></span><span class="chev">›</span></button>
       <button class="set-row" data-ia="clear"><span class="ic" style="--icb:#e0a040">${IC.check}</span><span class="lbl">Clear context<small>Start fresh in the same tab (/clear)</small></span><span class="chev">›</span></button>` :
         `<button class="set-row" data-ia="ctrlc"><span class="ic" style="--icb:#e06c6c">${IC.info}</span><span class="lbl">Stop (Ctrl-C)<small>Stop whatever is running in this tab</small></span><span class="chev">›</span></button>`}
-      ${onMac() ? `<button class="set-row" data-ia="tab"><span class="ic" style="--icb:#5a6472">${IC.mac}</span><span class="lbl">Open tab on Mac</span><span class="chev">›</span></button>` : ""}
+      ${onMac() && lastData?.terminal === "macos-terminal" ? `<button class="set-row" data-ia="tab"><span class="ic" style="--icb:#5a6472">${IC.mac}</span><span class="lbl">Open the tab</span><span class="chev">›</span></button>` : ""}
       <button class="set-row row-danger" data-ia="end"><span class="ic" style="--icb:#e06c6c">${IC.info}</span><span class="lbl">End session</span><span class="chev">›</span></button>
     </div>`;
   $("#info-back").onclick = () => pg.remove();
