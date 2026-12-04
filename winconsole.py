@@ -145,14 +145,16 @@ def read(pid, lines=0):
         info = CSBI()
         if not k32.GetConsoleScreenBufferInfo(h, ctypes.byref(info)):
             _fail("can't read the screen buffer")
-        top, bottom, width = info.srWindow.Top, info.srWindow.Bottom, info.dwSize.X
-        if lines:
-            top = max(0, bottom - int(lines) + 1)
+        # the visible window, down to the cursor row at least (a fresh console has blank rows below)
+        top, width = info.srWindow.Top, info.dwSize.X
+        bottom = max(info.srWindow.Bottom, info.dwCursorPosition.Y)
         out, buf, n = [], ctypes.create_unicode_buffer(width), W.DWORD()
         for y in range(top, bottom + 1):
             k32.ReadConsoleOutputCharacterW(h, buf, width, COORD(0, y), ctypes.byref(n))
             out.append(buf.value[:n.value].rstrip())
-        return "\n".join(out).rstrip("\n")
+        while out and not out[-1]:
+            out.pop()  # blank rows at the bottom aren't content
+        return "\n".join(out[-int(lines):] if lines else out)
     finally:
         k32.CloseHandle(h)
 
