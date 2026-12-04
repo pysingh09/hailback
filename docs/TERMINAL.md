@@ -36,14 +36,17 @@ Windows, `ReadConsoleOutputCharacter` on the agent's console (the visible window
 
 On Windows a tab is identified by its agent's process: `win:<pid>`, from Claude Code's session files.
 
-Session discovery outside Claude Code (`providers.other_tabs`: Codex, Gemini, Aider, shells) uses `ps` and `lsof`
+Session discovery outside Claude Code (`providers.other_tabs`: Codex, Gemini, Cursor, Antigravity, Copilot, OpenCode and the rest of `providers.KNOWN`, shells) uses `ps` and `lsof`
 on macOS. On Windows, `winproc.py` (stdlib ctypes) gives the same: the process tree (`CreateToolhelp32Snapshot`),
 command lines (`NtQueryInformationProcess`), working folders (read from the process parameters, like psutil),
 start and CPU times. `providers.windows_consoles()` turns that into tabs: a tab is the program a terminal
 started (a child of Windows Terminal or VS Code, or a shell/agent opened from Explorer or by a launcher that
 has exited), `win:<that pid>`, and the tree below it is what runs in it. Only consoles the helper can attach to
 are kept, and a tab whose tree holds a Claude Code session belongs to that session. npm agents are recognised by
-their package (`node …\node_modules\@openai\codex\…` is Codex). PowerShell's `Set-Location` doesn't change the
+their package (`node …\node_modules\@openai\codex\…` is Codex), a generic script by its folder (`…\cursor-agent\versions\…\index.js`
+is Cursor). An agent anywhere in a tab's foreground job wins over a wrapper (`headroom wrap codex`, `npx`). A name
+several agents share (`agent`: Cursor and Grok) is resolved by the program file (`proc_pidpath`, `/proc/<pid>/exe`,
+`QueryFullProcessImageName`). Agents not built in: config `agent_programs` `{"program": "Label"}`. PowerShell's `Set-Location` doesn't change the
 process folder, so a PowerShell tab shows the folder it started in.
 
 Background service and scripts on Windows: `windows\install-service.ps1` (Task Scheduler at sign-in, restart if

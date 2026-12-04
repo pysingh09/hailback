@@ -1,0 +1,118 @@
+"""Agent CLIs are recognised from the process list the same way on macOS, Linux and Windows.
+Run: python tools/test_agent_names.py   (CI runs it on all three)"""
+import os, subprocess, sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import providers as P  # noqa: E402
+
+WIN = os.name == "nt"
+cases = {  # command line -> program name
+    "codex": "codex",
+    "/opt/homebrew/bin/codex --config x": "codex",
+    "gemini": "gemini",
+    "/opt/homebrew/bin/node /opt/homebrew/bin/gemini": "gemini",
+    "python3 /x/aider --model y": "aider",
+    "cursor-agent": "cursor-agent",                      # Cursor CLI (bash launcher does exec -a "$0")
+    "agy": "agy",
+    "copilot --banner": "copilot",
+    "opencode": "opencode",
+    "qwen": "qwen",
+    "node /usr/lib/node_modules/@github/copilot/index.js": "copilot",
+    "node /usr/lib/node_modules/@qwen-code/qwen-code/cli.js": "qwen",
+    "node /opt/cursor-agent/versions/2026.12.02/index.js": "cursor-agent",
+}
+if WIN:
+    cases.update({
+        r'"C:\Program Files\nodejs\node.exe" C:\Users\u\AppData\Roaming\npm\node_modules\@openai\codex\bin\codex.js': "codex",
+        r'node C:\Users\u\AppData\Roaming\npm\node_modules\@google\gemini-cli\dist\index.js': "gemini",
+        r'"C:\Users\u\AppData\Local\cursor-agent\node.exe" C:\Users\u\AppData\Local\cursor-agent\versions\2026.12.02\index.js': "cursor-agent",
+        r'C:\Users\u\AppData\Local\Programs\agy\agy.exe': "agy",
+        r'"C:\Program Files\PowerShell\7\pwsh.exe" -NoLogo': "pwsh",
+        r'C:\Windows\system32\PING.EXE -t 127.0.0.1': "ping",
+    })
+bad = {a: (P._prog(a), want) for a, want in cases.items() if P._prog(a) != want}
+assert not bad, bad
+for prog in set(cases.values()) - {"pwsh", "ping", "claude"}:
+    assert prog in P.KNOWN, prog
+
+# `agent` is both Cursor's CLI and Grok's: told apart by the program file
+me = os.getpid()
+assert P._exe_path(me), "can't read this process's program file"
+real = P._exe_path(me)
+P.AMBIGUOUS["agent"] = [(os.path.basename(real).lower()[:6], "cursor-agent")]
+assert P.agent_prog(me, "agent") == "cursor-agent", (real, P.agent_prog(me, "agent"))
+assert P.agent_prog(me, "agent --model x") == "cursor-agent"
+P.AMBIGUOUS["agent"] = [("no-such-dir", "grok")]
+assert P.agent_prog(me, "agent") == "agent"
+
+# config "agent_programs"
+P.add_known({"my-agent.exe": "My agent", "bad name;rm": "x"})
+assert P.KNOWN["my-agent"] == ("my-agent", "My agent", 0) and "bad name;rm" not in P.KNOWN
+print(f"agent names: ok ({len(cases)} command lines, {'Windows' if WIN else sys.platform})")
+
+if not WIN and sys.platform == "darwin":  # a renamed process (exec -a) keeps its real program file
+    p = subprocess.Popen(["bash", "-c", "exec -a agent sleep 5"])
+    import time; time.sleep(0.3)
+    assert P._exe_path(p.pid).endswith("sleep"), P._exe_path(p.pid)
+    p.kill()
+    print("exec -a: program file still found")
+
+# menus drawn by other agents become buttons (screens captured from the real programs)
+AGY = """Accessing workspace:
+
+~/projects/demo
+
+Do you trust the contents of this project?
+
+Antigravity CLI requires permission to read, edit, and execute files here.
+
+  Yes, I trust this folder
+> No, exit
+
+  ↑/↓ Navigate · enter Confirm
+                                                                                   auto · Gemini · high"""
+GROK = """                                                  Grok Build
+
+                                            Choose a sign-in method
+
+                               Sign in with Cursor
+                               For Cursor and unified accounts, and work SSO
+
+                             ▶ Sign in with Grok last used
+                               For Grok and unified accounts
+
+                               Use a Cursor or xAI API key
+                               Billed to the account that owns the key
+
+    Select ↑/↓ | Continue Enter | Continue signed out Esc | Quit Ctrl+q"""
+CODEX_IDLE = """╭──────────────────────────────╮
+│ >_ OpenAI Codex              │
+╰──────────────────────────────╯
+› Summarize recent commits
+  default · ~/projects/demo"""
+m = P.screen_menu(AGY)
+assert m == {"question": "Do you trust the contents of this project?", "options": ["Yes, I trust this folder", "No, exit"],
+             "selected": 1}, m
+m = P.screen_menu(GROK)
+assert m["options"] == ["Sign in with Cursor", "Sign in with Grok last used", "Use a Cursor or xAI API key"], m
+assert m["selected"] == 1 and "sign-in method" in m["question"], m
+assert P.screen_menu(CODEX_IDLE) is None
+assert P.screen_menu("~/demo\n> ls\nfile.txt\n> ") is None  # a plain prompt is not a menu
+CLAUDE = """ Do you want to proceed?
+ ❯ 1. Yes
+   2. Yes, and don't ask again for rm commands in /x
+   3. No, and tell Claude what to do differently (esc)
+
+ Esc to cancel · Tab to amend"""
+MODEL = """ Select model
+
+   1. Default (recommended)  Opus for complex tasks
+ ❯ 2. Sonnet                 Fast everyday model
+     Good for most coding
+   3. Haiku                  Fastest
+
+ Enter to confirm · Esc to exit"""
+assert P.screen_menu(CLAUDE)["options"][0] == "Yes" and len(P.screen_menu(CLAUDE)["options"]) == 3
+assert P.screen_menu(MODEL)["options"] == ["Default (recommended) · Opus for complex tasks", "Sonnet · Fast everyday model",
+                                         "Haiku · Fastest"] and P.screen_menu(MODEL)["selected"] == 1
+print("menus (Claude Code, Antigravity, Grok/Cursor): ok")
