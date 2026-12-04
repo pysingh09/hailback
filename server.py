@@ -254,6 +254,73 @@ def _clean_prompt(t):
 _conv_cache = {}
 
 
+def _cap_lines(text, max_lines=60, max_chars=6000, tail=True):
+    """Keep the end of long output (like a terminal), or the start for file contents."""
+    text = (text or "").rstrip("\n")
+    lines = text.splitlines()
+    cut = len(lines) > max_lines
+    lines = lines[-max_lines:] if tail else lines[:max_lines]
+    out = "\n".join(lines)
+    if len(out) > max_chars:
+        out, cut = (out[-max_chars:] if tail else out[:max_chars]), True
+    return out, cut
+
+
+def _result_text(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(b.get("text", "") for b in content if isinstance(b, dict) and b.get("type") == "text")
+    return ""
+
+
+def _tool_detail(block, res):
+    """What the terminal shows for one step: the command and its output, an edit's diff, the to-do list…
+    res: {"text", "error", "tur"} from the matching tool_result (None while the step is still running)."""
+    name, inp = block.get("name", ""), block.get("input") or {}
+    tur = (res or {}).get("tur") if isinstance((res or {}).get("tur"), dict) else {}
+    text = (res or {}).get("text", "")
+    d = {"name": name, "done": res is not None, "error": bool((res or {}).get("error"))}
+    if name in ("Bash", "Monitor") or "command" in inp and isinstance(inp.get("command"), str):
+        d["cmd"] = str(inp.get("command", ""))[:2000]
+        out = (tur.get("stdout") or "") + (("\n" + tur["stderr"]) if tur.get("stderr") else "") if tur else text
+        if res is not None:
+            d["out"], d["cut"] = _cap_lines(out)
+    elif name in ("Edit", "MultiEdit", "Write", "NotebookEdit"):
+        d["file"] = inp.get("file_path") or inp.get("notebook_path") or ""
+        lines = []
+        for h in (tur.get("structuredPatch") or [])[:20]:
+            lines.append(f"@@ -{h.get('oldStart')},{h.get('oldLines')} +{h.get('newStart')},{h.get('newLines')} @@")
+            lines += [str(x) for x in h.get("lines") or []]
+        if not lines and name == "Write" and inp.get("content"):
+            lines = ["+" + x for x in str(inp["content"]).splitlines()]
+        if not lines and inp.get("old_string") is not None:
+            lines = ["-" + x for x in str(inp.get("old_string", "")).splitlines()] + ["+" + x for x in str(inp.get("new_string", "")).splitlines()]
+        d["diff"] = lines[:300]
+        d["cut"] = len(lines) > 300
+        if d["error"]:
+            d["out"], _ = _cap_lines(text, 20)
+    elif name == "TodoWrite":
+        d["todos"] = [{"text": str(t.get("content") or t.get("activeForm") or "")[:200], "status": t.get("status", "pending")}
+                      for t in (inp.get("todos") or [])[:40] if isinstance(t, dict)]
+    elif name in ("Read", "Glob", "Grep", "LS"):
+        d["arg"] = str(inp.get("file_path") or inp.get("pattern") or inp.get("path") or "")[:300]
+        if name != "Read" and res is not None:
+            d["out"], d["cut"] = _cap_lines(text, 40, tail=False)
+        elif name == "Read" and res is not None:
+            d["note"] = f"{len(text.splitlines())} lines read"
+    elif name in ("Task", "Agent"):
+        d["arg"] = str(inp.get("description") or "")[:200]
+        d["prompt"], _ = _cap_lines(str(inp.get("prompt", "")), 12, 1500, tail=False)
+        if res is not None:
+            d["out"], d["cut"] = _cap_lines(text, 40, 4000, tail=False)
+    else:
+        d["arg"] = json.dumps(inp, ensure_ascii=False)[:600] if inp else ""
+        if res is not None:
+            d["out"], d["cut"] = _cap_lines(text, 30, 3000, tail=False)
+    return d
+
+
 def conversation(session_id, limit=80):
     paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl") if SID_RE.match(session_id or "") else []
     if paths:
@@ -279,9 +346,29 @@ def _conversation_uncached(session_id, limit=80):
         return []
     path = max(paths, key=os.path.getmtime)
     size = os.path.getsize(path)
-    with open(path, "rb") as f:
-        f.seek(max(0, size - 3_000_000))
-        lines = f.read().decode("utf-8", "ignore").splitlines()
+    # Read the end of the log, going further back while it holds too few messages (screenshots and big
+    # tool results can fill megabytes with a handful of entries). Lines over 1 MB are skipped unparsed.
+    window = 3_000_000
+    while True:
+        with open(path, "rb") as f:
+            f.seek(max(0, size - window))
+            lines = [x for x in f.read().decode("utf-8", "ignore").splitlines() if len(x) < 1_000_000]
+        msgs = sum(1 for x in lines if '"type":"assistant"' in x or '"type":"user"' in x)
+        if msgs >= limit * 3 or window >= size or window >= 32_000_000:
+            break
+        window *= 2
+    results = {}  # tool_use_id -> what came back
+    for line in lines:
+        if '"tool_result"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        c = (e.get("message") or {}).get("content")
+        for b in c if isinstance(c, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id"):
+                results[b["tool_use_id"]] = {"text": _result_text(b.get("content")), "error": b.get("is_error"), "tur": e.get("toolUseResult")}
     out = []
     for line in lines:
         try:
@@ -306,7 +393,7 @@ def _conversation_uncached(session_id, limit=80):
                 if b.get("type") == "text" and b.get("text", "").strip():
                     out.append({"role": "claude", "text": b["text"].strip()[:40000], "ts": ts})
                 elif b.get("type") == "tool_use":
-                    out.append({"role": "tool", "text": _tool_brief(b), "ts": ts})
+                    out.append({"role": "tool", "text": _tool_brief(b), "ts": ts, "detail": _tool_detail(b, results.get(b.get("id")))})
     return out[-limit:]
 
 

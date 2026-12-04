@@ -12,6 +12,8 @@ desktop browser or your phone.
 - **Reply from anywhere:** what you type is sent into that Terminal tab. Messages sent while an agent is
   busy wait in a queue.
 - **Approve with a tap:** permission prompts and menus become buttons.
+- **See what the terminal sees:** every step with its command and output, edits as diffs, and the agent's
+  to-do list. You can also turn on a live copy of the Terminal tab while an agent works.
 - **Get pinged when you're away:** push notifications to your phone (installable web app) or via ntfy.
   You choose what notifies you (needs approval, needs an answer, finished), the hours, and how long
   you're away before it goes to the phone.
@@ -139,3 +141,7 @@ on 127.0.0.1 only by default. Read [SECURITY.md](SECURITY.md) before turning on 
 ## License
 
 [MIT](LICENSE)
+
+Hailback is an independent project. It is not affiliated with, endorsed by, or sponsored by Anthropic,
+OpenAI or Google. Claude, Claude Code, Codex and Gemini are trademarks of their respective owners and are
+named here only to say which tools Hailback works with.

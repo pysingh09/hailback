@@ -79,10 +79,17 @@ SESSIONS = [
 CONVERSATIONS = {
     "aaaaaaaa-0000-4000-8000-000000000001": [
         {"role": "you", "text": "Fix the failing checkout tests and run the suite", "ts": iso(400)},
-        {"role": "tool", "text": "Bash · pnpm test --filter checkout -- coupon", "ts": iso(380)},
+        {"role": "tool", "text": "Bash: pnpm test --filter checkout -- coupon", "ts": iso(380), "detail": {
+            "name": "Bash", "done": True, "error": True, "cmd": "pnpm test --filter checkout -- coupon",
+            "out": " FAIL  checkout/total.test.ts\n  ✕ coupon + tax (4 ms)\n    Expected: 54.45\n    Received: 54.40\n  ✕ free shipping threshold (2 ms)\n  ✓ plain total (1 ms)\n\nTests:  2 failed, 1 passed, 3 total"}},
         {"role": "claude", "text": "Two tests fail in `checkout/total.test.ts`:\n\n- **coupon + tax**: expected `€54.45`, got `€54.40`\n- **free shipping threshold**: off by one cent\n\nBoth come from rounding the discount before tax is added.", "ts": iso(300)},
-        {"role": "tool", "text": "Read src/checkout/applyDiscount.ts", "ts": iso(200)},
-        {"role": "tool", "text": "Edit src/checkout/applyDiscount.ts", "ts": iso(120)},
+        {"role": "tool", "text": "Read: src/checkout/applyDiscount.ts", "ts": iso(200), "detail": {
+            "name": "Read", "done": True, "error": False, "arg": "src/checkout/applyDiscount.ts", "note": "42 lines read"}},
+        {"role": "tool", "text": "Edit: src/checkout/applyDiscount.ts", "ts": iso(120), "detail": {
+            "name": "Edit", "done": True, "error": False, "file": "src/checkout/applyDiscount.ts", "diff": [
+                "@@ -12,5 +12,5 @@", " export function total(subtotal, discount, tax) {",
+                "-  const d = Math.round(discount * 100) / 100;", "-  return (subtotal - d) * (1 + tax);",
+                "+  const net = subtotal - discount;", "+  return Math.round(net * (1 + tax) * 100) / 100;", " }"]}},
         {"role": "claude", "text": "Fixed: the discount is now applied to the pre-tax total in cents and rounded once at the end.\n\n```ts\nconst net = subtotal - discount;\nreturn Math.round(net * (1 + tax)) / 100;\n```\n\nThe coupon tests pass. I want to run the whole checkout suite to be sure nothing else moved.", "ts": iso(40)},
     ],
     "aaaaaaaa-0000-4000-8000-000000000002": [
@@ -93,9 +100,15 @@ CONVERSATIONS = {
     "aaaaaaaa-0000-4000-8000-000000000003": [
         {"role": "you", "text": "Add per-key rate limiting to the public API", "ts": iso(900)},
         {"role": "claude", "text": "Plan:\n\n1. Token bucket per API key, 100 requests/minute, burst 20\n2. `429` with a `Retry-After` header\n3. Limits configurable per plan", "ts": iso(600)},
-        {"role": "tool", "text": "Write src/middleware/rateLimit.ts", "ts": iso(90)},
+        {"role": "tool", "text": "TodoWrite", "ts": iso(95), "detail": {"name": "TodoWrite", "done": True, "error": False, "todos": [
+            {"text": "Token bucket per API key", "status": "completed"}, {"text": "Wire into the router", "status": "in_progress"},
+            {"text": "429 + Retry-After", "status": "pending"}, {"text": "Tests for burst traffic", "status": "pending"}]}},
+        {"role": "tool", "text": "Write: src/middleware/rateLimit.ts", "ts": iso(90), "detail": {
+            "name": "Write", "done": True, "error": False, "file": "src/middleware/rateLimit.ts",
+            "diff": ["+export function rateLimit({ perMinute = 100, burst = 20 } = {}) {", "+  const buckets = new Map();", "+  return (req, res, next) => {", "+    // …", "+  };", "+}"]}},
         {"role": "claude", "text": "Token bucket is in place; now wiring it into the router.", "ts": iso(30)},
-        {"role": "tool", "text": "Edit src/middleware/rateLimit.ts", "ts": iso(3)},
+        {"role": "tool", "text": "Edit: src/router.ts", "ts": iso(3), "detail": {"name": "Edit", "done": False, "error": False, "file": "src/router.ts", "diff": [
+            "@@ -8,3 +8,4 @@", " const api = Router();", "+api.use(rateLimit({ perMinute: 100, burst: 20 }));", " api.get(\"/v1/invoices\", listInvoices);"]}},
     ],
     "aaaaaaaa-0000-4000-8000-000000000006": [
         {"role": "cmd", "text": "git pull --rebase", "ctx": "~/code/docs-site  main", "ts": ""},
@@ -137,9 +150,16 @@ def api(path, query):
                 "context_tokens": 48200, "context_window": 200000, "your_messages": 6, "claude_messages": 14, "tool_steps": 31,
                 "compactions": 0, "transcript_bytes": 412000, "git_branch": "fix/checkout-rounding", "last_activity": s["last_activity"],
                 "memory_mb": 310, "cpu": 2.5, "processes": 3}
+    if path == "/api/screen":
+        return {"locked": False, "state": "working", "text": "⏺ Update(src/router.ts)\n  ⎿  Updated src/router.ts with 1 addition\n\n✻ Wiring rate limiter into the router… (esc to interrupt · 1m 12s · ↓ 2.4k tokens)\n  ⎿  ☒ Token bucket per API key\n     ◼ Wire into the router\n     ☐ 429 + Retry-After\n     ☐ Tests for burst traffic\n\n╭──────────────────────────────────────────────╮\n│ >                                            │\n╰──────────────────────────────────────────────╯\n  ⏵⏵ accept edits on (shift+tab to cycle)"}
     if path == "/api/endpoints":
         return {"id": "demo", "endpoints": []}
     return {"ok": True}
+
+
+# open the last "Edit" step so the pictures show a diff, and scroll the chat to the end
+OPEN_EDIT = """() => { const e = [...document.querySelectorAll('details.step')].filter(x => x.querySelector('b')?.textContent === 'Edit').pop();
+  if (e) e.open = true; const th = document.querySelector('#thread'); th.scrollTop = th.scrollHeight; }"""
 
 
 def shoot():
@@ -180,6 +200,7 @@ def shoot():
         d.screenshot(path=f"{OUT}/desktop-board.png"); shots.append("desktop-board")
         d.click('button.tab[data-tab="chats"]'); d.wait_for_timeout(600)
         d.goto(ORIGIN + "/#s=" + SESSIONS[0]["session_id"]); d.wait_for_timeout(1500)
+        d.evaluate(OPEN_EDIT); d.wait_for_timeout(300)
         d.screenshot(path=f"{OUT}/desktop-chat.png"); shots.append("desktop-chat")
 
         iphone = dict(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True,
@@ -188,6 +209,7 @@ def shoot():
         m.screenshot(path=f"{OUT}/phone-chats.png"); shots.append("phone-chats")
         for name, i in (("phone-approval", 0), ("phone-question", 1), ("phone-shell", 5)):
             m.goto(ORIGIN + "/#s=" + SESSIONS[i]["session_id"]); m.wait_for_timeout(1500)
+            m.evaluate(OPEN_EDIT); m.wait_for_timeout(300)
             m.screenshot(path=f"{OUT}/{name}.png"); shots.append(name)
             m.goto(ORIGIN + "/"); m.wait_for_timeout(800)
         browser.close()
