@@ -164,6 +164,48 @@ def windows_consoles(max_age=1.0):
     return out
 
 
+# ---------- interactive prompts (REPLs and database shells) ----------
+# Waiting at its prompt they're idle, not "running a command": busy only while they compute (CPU).
+REPL_PROGRAMS = {  # always interactive
+    "ipython": "IPython", "bpython": "bpython", "ptpython": "ptpython", "irb": "Ruby (irb)", "pry": "Ruby (pry)",
+    "psql": "PostgreSQL", "pgcli": "PostgreSQL", "mysql": "MySQL", "mariadb": "MariaDB", "mycli": "MySQL",
+    "sqlite3": "SQLite", "litecli": "SQLite", "duckdb": "DuckDB", "sqlplus": "Oracle SQL*Plus", "sql": "Oracle SQLcl",
+    "sqlcl": "Oracle SQLcl", "mongosh": "MongoDB", "mongo": "MongoDB", "redis-cli": "Redis", "valkey-cli": "Valkey",
+    "clickhouse": "ClickHouse", "clickhouse-client": "ClickHouse", "cqlsh": "Cassandra", "sqlcmd": "SQL Server",
+    "usql": "usql", "snowsql": "Snowflake", "bq": "BigQuery", "ghci": "Haskell", "utop": "OCaml", "iex": "Elixir",
+    "erl": "Erlang", "R": "R", "julia": "Julia", "lua": "Lua", "luajit": "Lua", "scala": "Scala", "clj": "Clojure",
+    "racket": "Racket", "guile": "Guile", "gdb": "gdb", "lldb": "lldb", "bc": "bc", "sftp": "sftp", "ftp": "ftp",
+}
+INTERPRETERS = {"python": "Python", "python3": "Python", "pythonw": "Python", "py": "Python", "node": "Node.js",
+                "deno": "Deno", "bun": "Bun", "ruby": "Ruby", "php": "PHP", "perl": "Perl", "tclsh": "Tcl", "jshell": "Java"}
+REPL_SUBCOMMANDS = re.compile(r"(manage\.py|django-admin)\s+(shell|dbshell|shell_plus)\b|\brails\s+(c|console|db|dbconsole)\b"
+                              r"|\bflask\s+shell\b|\bphp\s+artisan\s+tinker\b|\b(bun|deno)\s+repl\b|\biex\s+-S\b")
+
+
+def repl_kind(args):
+    """Display name if this command line is an interactive prompt (REPL / database shell), else ""."""
+    parts = winproc.argv(args) if winproc else args.split()
+    if not parts:
+        return ""
+    name = re.split(r"[\\/]", parts[0])[-1]
+    name = name[:-4] if name.lower().endswith(".exe") else name
+    name = re.sub(r"(\d+(\.\d+)*)$", "", name) if re.match(r"^(python|pypy|lua|ruby|php|perl)\d", name) else name
+    m = REPL_SUBCOMMANDS.search(args)
+    if m:
+        return "Django shell" if "manage" in m.group(0) or "django" in m.group(0) else \
+            "Rails console" if "rails" in m.group(0) else m.group(0).split()[-1].capitalize()
+    if name in REPL_PROGRAMS:
+        return REPL_PROGRAMS[name]
+    if name in INTERPRETERS or name.lower() in INTERPRETERS:
+        rest = parts[1:]
+        if "-i" in rest or name.lower() == "php" and "-a" in rest:
+            return INTERPRETERS.get(name, INTERPRETERS.get(name.lower()))
+        # no script and no -c/-e/-m: the interactive prompt
+        if not [a for a in rest if not a.startswith("-")] and not {"-c", "-e", "-m", "-p", "--eval", "--print"} & set(rest):
+            return INTERPRETERS.get(name, INTERPRETERS.get(name.lower()))
+    return ""
+
+
 # npm packages whose script is a generic file name (Windows npm shims run node <package>/dist/index.js)
 NPM_PROGRAMS = {"@openai/codex": "codex", "@google/gemini-cli": "gemini", "@anthropic-ai/claude-code": "claude",
                 "@github/copilot": "copilot", "opencode-ai": "opencode", "@qwen-code/qwen-code": "qwen",
@@ -558,13 +600,17 @@ def other_tabs(claimed_ttys, tab_titles, show_idle=lambda tty: False):
         cwd = cwds.get(pid, HOME)
         started = _start_time(pid)
         running = prog not in SHELLS
-        busy = (cpu_sum > 3) if agent != "shell" else running  # agent TUIs sit idle waiting for you: busy = using CPU
+        repl = repl_kind(args) if agent == "shell" and running else ""
+        # agent TUIs and interactive prompts sit idle waiting for you: busy = using CPU
+        busy = (cpu_sum > 3) if agent != "shell" or repl else running
         d = {"pid": pid, "session_id": tab_id(tty, _TAB_ROOT.get(tty, pid)), "name": label, "cwd": cwd.replace(HOME, "~", 1),
              "raw_status": "busy" if busy else "idle", "since": started, "started": started, "tty": tty,
              "tab_title": _title(tab_titles.get(tty, ""), label, prog, cwd),
              "agent": agent, "agent_label": label, "level": level, "program": prog, "command": args[:200],
              "last_prompt": "", "last_reply": "", "last_tool": f"running {prog}" if running and agent == "shell" else "", "claude_ts": [], "last_prompt_ts": 0,
              "last_activity": started, "pending_tool": None, "choices": [], "background_job": False}
+        if repl:  # an interactive prompt: idle while it waits for you
+            d.update(repl=repl, last_tool=f"{repl} running" if busy else f"{repl} prompt")
         if starting:
             d.update(starting=True, raw_status="idle", last_tool="starting", tab_title=_title(tab_titles.get(tty, ""), "Claude Code", "claude", cwd))
         if agent != "shell":  # any agent's menu on screen becomes buttons in the chat

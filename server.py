@@ -870,6 +870,25 @@ def _submit_check(tty, text, enter):
     return "ok"
 
 
+def repl_lines(tab, text):
+    """Lines to type one by one into an interactive prompt (python, psql...), or None for one-line input.
+    Python's prompt ends a block at a blank line: blank lines inside are dropped and one is added where a block
+    ends (before the next top-level line, and after an indented last line), so pasted code runs as in a file."""
+    if not tab.get("repl") or "\n" not in text.strip():
+        return None
+    lines = [l.rstrip() for l in text.strip("\n").split("\n")]
+    if tab["repl"] in ("Python", "IPython", "bpython", "ptpython", "Django shell"):
+        out = []
+        for l in (l for l in lines if l.strip()):
+            # a top-level line after a block needs a blank line first (else/elif/except/finally continue it)
+            if out and out[-1][:1] in (" ", "\t") and l[:1] not in (" ", "\t") and \
+                    not re.match(r"(else|elif|except|finally|case)\b", l):
+                out.append("")
+            out.append(l)
+        lines = out + ([""] if out and out[-1][:1] in (" ", "\t") else [])
+    return lines[:200]
+
+
 @terminal_action(lambda *a, **k: NOT_AVAILABLE)
 def send_text(tty, text):
     """Type text into the session's Terminal tab, then Enter (like typing it there)."""
@@ -885,6 +904,13 @@ def send_text(tty, text):
     # Enter would confirm whatever the menu highlights. Slash commands are short, so one Enter is enough.
     if text.lstrip().startswith("/"):
         enter_twice = "0"
+    lines = repl_lines(tab, text)
+    if lines is not None:  # interactive prompt: each line with its own Enter, like typing it there
+        for line in lines:
+            if not _type_in_tab(tty, line):
+                return "couldn't type into the tab"
+            time.sleep(0.15)
+        return "ok"
     text = re.sub(r"\s*\n\s*", " ", text).strip()  # Enter would submit early
     if not text:
         return "empty message"
@@ -1860,6 +1886,15 @@ def _win_send_text(tty, text):
     text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
     if text.lstrip().startswith("/"):
         enter_twice = False  # a second Enter would confirm a slash command's menu
+    lines = repl_lines(tab, text)
+    if lines is not None:  # interactive prompt: each line with its own Enter
+        for line in lines:
+            ok, err = _win_type(tty, line) if line else (True, None)
+            ok = ok and _win_keys(tty, "enter")[0]
+            if not ok:
+                return err or "couldn't type into the tab"
+            time.sleep(0.15)
+        return "ok"
     text = re.sub(r"\s*\n\s*", " ", text).strip()
     if not text:
         return "empty message"
@@ -2159,8 +2194,9 @@ def end_session(sid):
     if not s:
         return {"ok": False, "error": "That session is no longer running."}
     pid, tty = s["pid"], s["tty"]
-    if s.get("agent") == "shell":
-        pid = None
+    if s.get("agent") == "shell" and not s.get("repl"):
+        pid = None  # a shell's running command (a dev server...) is never stopped by ending the chat
+    who = s.get("repl") or s.get("agent_label") or "Claude"  # python, psql... end with the chat
     # A launcher wrapper (e.g. `headroom wrap claude`) restarts Claude when it exits, so stop the
     # wrapper first, then Claude. Wrapper = Claude's parent, if it isn't the shell itself.
     # Resolve by tab, not by the recorded pid: a session can change ID/pid early on, and launchers
@@ -2187,9 +2223,9 @@ def end_session(sid):
             break
         time.sleep(0.2)
     else:
-        return {"ok": False, "error": "Claude didn't stop within 10 seconds. The tab is unchanged."}
+        return {"ok": False, "error": f"{who} didn't stop within 10 seconds. The tab is unchanged."}
     if not TTY_RE.match(tty or ""):
-        return {"ok": True, "closed": False, "detail": "Claude ended. Its tab couldn't be found."}
+        return {"ok": True, "closed": False, "detail": f"{who} ended. Its tab couldn't be found."}
     for _ in range(60):  # helpers (MCP servers, shell hooks) finish shortly after claude
         rest = _foreground_non_shell(tty)
         if not rest:
@@ -2197,7 +2233,7 @@ def end_session(sid):
         time.sleep(0.2)
     if rest:
         return {"ok": True, "closed": False,
-                "detail": f"Claude ended. The tab is still running {', '.join(sorted(set(rest)))}, so it was left open."}
+                "detail": f"{who} ended. The tab is still running {', '.join(sorted(set(rest)))}, so it was left open."}
     script = '''on run argv
       tell application "Terminal"
         repeat with w in windows
@@ -2443,6 +2479,9 @@ class H(BaseHTTPRequestHandler):
             cur = next((x for x in sessions() if x["session_id"] == sid), None)
             if not cur or cur.get("agent") != "shell":
                 return self._send(404, json.dumps({"error": "completion is for shell chats"}))
+            if cur.get("repl"):  # python, psql...: shell file/command completion and history don't apply
+                return self._send(200, json.dumps({"rest": ""} if self.path == "/api/suggest" else {"head": line, "word": "", "items": [], "common": ""}),
+                                  cache="no-store")
             if self.path == "/api/suggest":
                 return self._send(200, json.dumps({"rest": complete.suggest(line)}), cache="no-store")
             return self._send(200, json.dumps(complete.complete(line, cur.get("cwd", ""))), cache="no-store")

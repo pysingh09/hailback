@@ -1247,6 +1247,7 @@ function chatRow(s) {
   const k = lane(s), u = unreadOf(s);
   let prev;
   if (s.state === "approval") prev = `<span class="alert">Needs approval:</span> ${esc(s.pending_tool?.questions?.[0]?.question || s.pending_tool?.brief || "")}`;
+  else if (s.repl) prev = `${s.state === "working" ? '<span class="typing">running</span> ' : ""}<code class="c-cmd">${esc(s.repl)}</code> ${s.state === "working" ? "" : "prompt, ready"}`;
   else if (s.agent === "shell") prev = s.state === "working"
       ? `<span class="typing">running</span> <code class="c-cmd">${esc(s.last_cmd || s.program || "")}</code>`
       : s.last_cmd ? `<code class="c-cmd">❯ ${esc(s.last_cmd)}</code>${s.last_out ? " " + esc(s.last_out) : ""}` : "Ready for a command";
@@ -1427,6 +1428,10 @@ $("#r-text").addEventListener("blur", () => setTimeout(() => { $("#r-ghost").hid
 ["click", "keyup", "select"].forEach(ev => $("#r-text").addEventListener(ev, () => isShellChat() && ghostPaint()));
 $("#r-text").addEventListener("keydown", e => {
   if (!isShellChat() || e.isComposing) return;
+  if (findS(readingSid)?.repl) {  // python, psql...: Tab indents (no shell completion there)
+    if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { e.preventDefault(); document.execCommand("insertText", false, "    "); }
+    return;
+  }
   const ta = $("#r-text"), open = !$("#cmpl").hidden, atEnd = ta.selectionStart === ta.value.length && ta.selectionEnd === ta.value.length;
   if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { if (open) sh.pick(sh.at); else tabComplete(); }
   else if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) { sh.at += e.key === "ArrowDown" ? 1 : -1; paintCmpl(); }
@@ -2077,9 +2082,10 @@ function wireComposer(ta, sidOf) {
   const base = ta.id === "r-text" ? 42 : (touch ? 42 : 34);
   ta.oninput = () => { drafts[sidOf()] = ta.value; grow(ta, base); if (ta.id === "r-text") histAt = -1; };
   ta.onkeydown = e => {
-    const shell = ta.id === "r-text" && findS(sidOf())?.agent === "shell";
-    if (shell && e.key === "Enter" && !e.isComposing) { e.preventDefault(); histAt = -1; send(sidOf()); return; }
-    if (shell && (e.key === "ArrowUp" || e.key === "ArrowDown") && (!ta.value || histAt >= 0)) {
+    const cur = ta.id === "r-text" ? findS(sidOf()) : null, shell = cur?.agent === "shell", repl = !!cur?.repl;
+    // in python/psql..., Shift+Enter adds a line (sent line by line); Enter runs it
+    if (shell && e.key === "Enter" && !e.isComposing && !(repl && e.shiftKey)) { e.preventDefault(); histAt = -1; send(sidOf()); return; }
+    if (shell && !repl && (e.key === "ArrowUp" || e.key === "ArrowDown") && (!ta.value || histAt >= 0)) {
       if (e.key === "ArrowUp" ? shellRecall(1) : shellRecall(-1)) e.preventDefault();
       return;
     }
@@ -2370,7 +2376,8 @@ function updateReaderHead() {
       ta.setAttribute(k, shell ? on : off);
     setNote(readingSid, notes[readingSid] || null);
   }
-  if (shell) ta.placeholder = s.state === "working" ? `input for ${s.last_cmd || s.program || "the running command"}` : "command";
+  if (s.repl) ta.placeholder = `${s.repl}${touch ? "" : " (Shift+Enter: new line)"}`;
+  else if (shell) ta.placeholder = s.state === "working" ? `input for ${s.last_cmd || s.program || "the running command"}` : "command";
   else if (s.agent && s.agent !== "claude-code") $("#r-text").placeholder = `Message ${s.agent_label}`;
   const chipBox = $("#r-chips");
   if (chipBox.dataset.sig !== chips) { chipBox.dataset.sig = chips; chipBox.innerHTML = chips; wireActions(chipBox); }

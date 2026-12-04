@@ -22,7 +22,8 @@ desktop browser or your phone.
 - **Talk instead of typing:** the mic stays next to Stop while an agent works, so you can dictate the next
   instruction; it's queued until the agent is ready.
 - **Optional extras:** voice messages transcribed on your Mac (Whisper), file uploads, slash commands,
-  shell chats with Tab completion, and remote access via Tailscale or Cloudflare.
+  shell chats with Tab completion (also for interactive prompts like `python`, `psql`, `mysql`, `sqlite3`,
+  `sqlplus` or a Django shell: multi-line input is typed line by line), and remote access via Tailscale or Cloudflare.
 
 It's one small Python server and one HTML page. It needs no account and no cloud service, and nothing
 leaves your Mac unless you turn on remote access or push.
