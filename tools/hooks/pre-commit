@@ -1,0 +1,14 @@
+#!/bin/sh
+# Blocks a commit that contains personal data or secrets (tools/check_private.py), and commits made
+# under a personal email address. Install once per clone:  git config core.hooksPath tools/hooks
+root="$(git rev-parse --show-toplevel)"
+python3 "$root/tools/check_private.py" --staged || {
+  echo "\nCommit blocked. Fix the lines above (or bypass once with: git commit --no-verify)." >&2; exit 1; }
+email="$(git config user.email)"
+case "$email" in
+  *@users.noreply.github.com|*@example.com) ;;
+  *) [ -n "$HAILBACK_ALLOW_EMAIL" ] || {
+       echo "Commit blocked: author email '$email' would be published in the history." >&2
+       echo "Use your GitHub no-reply address: git config user.email <id>+<login>@users.noreply.github.com" >&2
+       echo "(or set HAILBACK_ALLOW_EMAIL=1 if this address is meant to be public)" >&2; exit 1; } ;;
+esac

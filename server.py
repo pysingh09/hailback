@@ -1210,7 +1210,6 @@ def add_event(x, kind):
 
 
 def push_watcher():
-    import urllib.request
     pushed, first = {}, True  # sid -> {"desktop", "phone"}: where we've already told you about this wait
     mac_seen = {}  # sid -> since of the "needs your Mac" flag we last acted on
     prev = {}  # sid -> (state, session snapshot) for the inbox

@@ -7,7 +7,7 @@ fixtures below, so no real session, folder or message can end up in a picture.
   pip install playwright pillow && playwright install chromium
   python3 tools/screenshots.py            # writes docs/screenshots/*.png
 """
-import json, os, re, sys, time
+import json, os, re, time
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

@@ -1,0 +1,114 @@
+name: checks
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 3 * * 1"   # weekly, so new secret-scanner rules also re-check old history
+
+permissions:
+  contents: read
+
+concurrency:
+  group: checks-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  privacy:
+    name: No personal data or secrets
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Personal data scan (files and full history)
+        env:
+          CI: "1"
+          # Private words (names, domains, clients), one per line. Kept as a secret so the list itself is never public.
+          # Pull requests from forks don't get secrets; the generic checks still run.
+          PRIVATE_TERMS: ${{ secrets.PRIVATE_TERMS }}
+        run: |
+          python3 tools/check_private.py
+          python3 tools/check_private.py --history
+      - name: Secret scan (gitleaks, full history)
+        uses: gitleaks/gitleaks-action@e0c47f4f8be36e29cdc102c57e68cb5cbf0e8d1e # v3.0.0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  python:
+    name: Python ${{ matrix.python }}
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python: ["3.9", "3.12"]   # 3.9 = the python3 that ships with macOS
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Compile every module
+        run: python -m compileall -q . -x '/\.git/'
+      - name: Lint (real errors only)
+        run: pipx run ruff check --select E9,F63,F7,F82,F401,F811,F841 --output-format github .
+
+  web:
+    name: Page JavaScript
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - run: python3 tools/check_web.py
+      - name: JSON files parse
+        run: for f in manifest.webmanifest config.example.json; do python3 -m json.tool "$f" > /dev/null; done
+
+  license:
+    name: Open-source hygiene
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Required files and MIT license
+        run: |
+          for f in LICENSE README.md SECURITY.md CONTRIBUTING.md CODE_OF_CONDUCT.md config.example.json; do
+            [ -f "$f" ] || { echo "::error::missing $f"; exit 1; }
+          done
+          head -1 LICENSE | grep -qx "MIT License" || { echo "::error::LICENSE is not the MIT license"; exit 1; }
+          grep -q "Permission is hereby granted, free of charge" LICENSE || { echo "::error::LICENSE text altered"; exit 1; }
+          grep -q "(LICENSE)" README.md || { echo "::error::README doesn't link the license"; exit 1; }
+      - name: No third-party runtime dependencies sneaked in
+        run: |
+          # The server must run on the stdlib alone; `cryptography` (Apache-2.0/BSD) is the one optional extra.
+          python3 - <<'PY'
+          import ast, glob, sys
+          local = {p[:-3] for p in glob.glob("*.py")} | {"cryptography"}
+          found = set()
+          for f in glob.glob("*.py"):
+              for n in ast.walk(ast.parse(open(f).read())):
+                  if isinstance(n, ast.Import):
+                      found |= {a.name.split(".")[0] for a in n.names}
+                  elif isinstance(n, ast.ImportFrom) and n.module and not n.level:
+                      found.add(n.module.split(".")[0])
+          bad = sorted(found - set(sys.stdlib_module_names) - local)
+          if bad:
+              print(f"::error::non-stdlib imports: {bad} (document them in the README and check their licenses)")
+              sys.exit(1)
+          print("stdlib only (+ optional cryptography)")
+          PY
+      - name: No large or unexpected files
+        run: |
+          big=$(git ls-files -z | xargs -0 du -k | awk '$1 > 3000 {print $2}')
+          [ -z "$big" ] || { echo "::error::files over 3 MB: $big"; exit 1; }
+          odd=$(git ls-files | grep -Ei '\.(env|pem|key|p12|token|aud|sqlite|db|log)$|(^|/)config\.json$' || true)
+          [ -z "$odd" ] || { echo "::error::files that look private: $odd"; exit 1; }
+
+  smoke:
+    name: Starts on macOS as a new user
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Start with no config and an empty home folder
+        run: /usr/bin/python3 --version && PATH="/usr/bin:$PATH" ./tools/smoke_test.sh
