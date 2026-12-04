@@ -706,6 +706,7 @@
   details.step .cut, details.step .note { color:var(--faint); font-size:12px; margin:0 0 6px; }
   details.step ul.todos { list-style:none; margin:0 0 6px; padding:0; } details.step ul.todos li { margin:2px 0; color:var(--dim); }
   details.step ul.todos li.done { text-decoration:line-through; color:var(--faint); } details.step ul.todos li.now { color:var(--fg); font-weight:600; }
+  #reader.dropping #thread { outline:2px dashed var(--work); outline-offset:-8px; }
   /* live copy of the Terminal tab while an agent works */
   .r-live { max-width:calc(76ch + 40px); margin:0 auto 6px; border:1px solid color-mix(in srgb, var(--work) 45%, var(--line)); border-radius:10px; overflow:hidden; }
   .r-live .h { display:flex; align-items:center; gap:7px; padding:4px 10px; font-size:11.5px; color:var(--work); background:color-mix(in srgb, var(--work) 10%, var(--panel)); user-select:none; -webkit-user-select:none; }
@@ -2539,9 +2540,29 @@ $("#r-stop").onclick = async () => {
 
 /* ---------- attach files / photos ---------- */
 $("#r-attach").onclick = () => $("#r-file").click();
-$("#r-file").onchange = async e => {
-  const sid = readingSid, files = [...e.target.files];
-  e.target.value = "";
+$("#r-file").onchange = e => { const files = [...e.target.files]; e.target.value = ""; uploadFiles(files); };
+// Paste an image (copied from WhatsApp, Photos, a screenshot…) into the message box: it's uploaded like 📎.
+$("#r-text").addEventListener("paste", e => {
+  const files = [...(e.clipboardData?.files || [])];
+  if (!files.length) {  // some browsers only expose items
+    for (const it of e.clipboardData?.items || []) if (it.kind === "file") { const f = it.getAsFile(); if (f) files.push(f); }
+  }
+  if (!files.length) return;  // plain text: normal paste
+  e.preventDefault();
+  uploadFiles(files.map((f, i) => f.name && f.name !== "image.png" ? f
+    : new File([f], `pasted-${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}${i ? "-" + i : ""}.${(f.type.split("/")[1] || "png").replace("jpeg", "jpg")}`, { type:f.type })));
+});
+// Drop files onto an open chat (desktop)
+$("#reader").addEventListener("dragover", e => { if ([...(e.dataTransfer?.types || [])].includes("Files")) { e.preventDefault(); $("#reader").classList.add("dropping"); } });
+$("#reader").addEventListener("dragleave", e => { if (e.target === $("#reader")) $("#reader").classList.remove("dropping"); });
+$("#reader").addEventListener("drop", e => {
+  $("#reader").classList.remove("dropping");
+  const files = [...(e.dataTransfer?.files || [])];
+  if (!files.length || !readingSid) return;
+  e.preventDefault(); uploadFiles(files);
+});
+async function uploadFiles(files) {
+  const sid = readingSid;
   const paths = [];
   for (const [i, f] of files.entries()) {
     if (f.size > 25 * 1024 * 1024) { setNote(sid, { ok:false, text:`${f.name} is over 25 MB` }); continue; }
@@ -2559,7 +2580,7 @@ $("#r-file").onchange = async e => {
     if (sid === readingSid) { $("#r-text").value = drafts[sid]; grow($("#r-text"), 42); syncSendMic(); $("#r-text").focus(); }
     setNote(sid, { ok:true, text:`${paths.length} file${paths.length > 1 ? "s" : ""} attached. Add a note and press Send.` });
   }
-};
+}
 $("#r-park-go").onclick = () => { const who = $("#r-park").value.trim(); if (who) { $("#r-park").value = ""; mark(readingSid, { park:who }); } };
 $("#r-park").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#r-park-go").click(); } };
 let firstPushSync = true;

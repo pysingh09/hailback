@@ -1,0 +1,20 @@
+#!/bin/sh
+# Optional auto-deploy: after a successful push to main (git updates refs/remotes/origin/main), run the
+# command in `git config hailback.deployCommand` in the background. Off unless you set it, e.g.:
+#   git config hailback.deployCommand "$HOME/bin/deploy-hailback.sh"
+# Its output goes to ~/Library/Logs/hailback-deploy.log, and macOS shows a notification with the result.
+[ "$1" = "committed" ] || exit 0
+cmd="$(git config hailback.deployCommand 2>/dev/null)" || exit 0
+[ -n "$cmd" ] || exit 0
+grep -q " refs/remotes/origin/main$" || exit 0
+log="$HOME/Library/Logs/hailback-deploy.log"
+(
+  sleep 1  # let git finish the push first
+  echo "=== $(date '+%Y-%m-%d %H:%M:%S') auto-deploy after push"
+  if out="$($cmd 2>&1)"; then ok=1; else ok=0; fi
+  echo "$out"
+  msg="$(printf '%s' "$out" | tail -1 | cut -c1-120)"
+  if [ "$ok" = 1 ]; then title="Hailback deployed"; else title="Hailback deploy FAILED"; fi
+  osascript -e "display notification \"$(printf '%s' "$msg" | tr -d '"\\')\" with title \"$title\"" >/dev/null 2>&1 || true
+) >>"$log" 2>&1 </dev/null &
+exit 0
