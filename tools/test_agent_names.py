@@ -116,3 +116,25 @@ assert P.screen_menu(CLAUDE)["options"][0] == "Yes" and len(P.screen_menu(CLAUDE
 assert P.screen_menu(MODEL)["options"] == ["Default (recommended) · Opus for complex tasks", "Sonnet · Fast everyday model",
                                          "Haiku · Fastest"] and P.screen_menu(MODEL)["selected"] == 1
 print("menus (Claude Code, Antigravity, Grok/Cursor): ok")
+
+# interactive prompts (issue #13): idle while waiting, typed line by line
+repls = {"python3": "Python", "python3.12": "Python", "python3 -i app.py": "Python", "ipython": "IPython",
+         "node": "Node.js", "psql -h db -U app shop": "PostgreSQL", "mysql -u root": "MySQL", "sqlite3 test.db": "SQLite",
+         "sqlplus scott@orcl": "Oracle SQL*Plus", "sql admin@db": "Oracle SQLcl", "mongosh": "MongoDB", "redis-cli": "Redis",
+         "python manage.py shell": "Django shell", "python3 manage.py dbshell": "Django shell",
+         "bin/rails c": "Rails console", "irb": "Ruby (irb)", "R": "R",
+         "python3 app.py": "", "python -m http.server": "", "node server.js": "", "python -c 'print(1)'": "", "ls -la": ""}
+if WIN:
+    repls.update({r'"C:\Python313\python.exe"': "Python", r'C:\pg\bin\psql.exe -U app': "PostgreSQL",
+                  r'"C:\Python313\python.exe" C:\app\main.py': ""})
+bad = {a: (P.repl_kind(a), want) for a, want in repls.items() if P.repl_kind(a) != want}
+assert not bad, bad
+import server  # noqa: E402
+py = {"repl": "Python"}
+assert server.repl_lines(py, "x = 1") is None
+assert server.repl_lines(py, "def f(x):\n    y = x\n\n    return y\nprint(f(2))\nfor i in range(2):\n    print(i)") == \
+    ["def f(x):", "    y = x", "    return y", "", "print(f(2))", "for i in range(2):", "    print(i)", ""]
+assert server.repl_lines(py, "if a:\n    b()\nelse:\n    c()") == ["if a:", "    b()", "else:", "    c()", ""]
+assert server.repl_lines({"repl": "SQLite"}, "select 1\n\nfrom t;") == ["select 1", "", "from t;"]
+assert server.repl_lines({}, "a\nb") is None
+print(f"interactive prompts: ok ({len(repls)} command lines)")
