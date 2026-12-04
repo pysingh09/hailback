@@ -649,6 +649,11 @@ def _sessions_uncached():
     qs = st.get("queue") or {}
     for x in out:
         x["queue"] = qs.get(x["session_id"], [])
+        # a name you gave the chat wins over the Terminal tab title everywhere (list, pushes, alerts)
+        custom = ((st.get("sessions") or {}).get(x["session_id"]) or {}).get("title")
+        x["terminal_title"] = x.get("tab_title", "")
+        if custom:
+            x["tab_title"], x["custom_title"] = custom, True
     order = {"approval": 0, "needs_you": 1, "working": 2, "waiting_others": 3, "done": 4}
     prio = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
     out.sort(key=lambda x: (order.get(x["state"], 9), prio.get(x["priority"], 5), -x["since"]))
@@ -1072,9 +1077,27 @@ def _local_hour():
 PUSH_HOURS = tuple(CONFIG.get("push_hours", (8, 23)))
 
 
-def _push_hours_ok(hour):
-    start, end = PUSH_HOURS
+def _push_hours_ok(hour, st=None):
+    """Inside the hours phone pushes may go out. Settings → Notifications overrides the config."""
+    ph = (st or {}).get("push_hours", PUSH_HOURS)
+    if ph == "always":
+        return True
+    start, end = ph
     return start <= hour < end if start <= end else (hour >= start or hour < end)
+
+
+# What pushes you (Settings → Notifications → Notify me when…). "finished" is off unless you turn it on.
+NOTIFY_DEFAULTS = {"approval": True, "needs_you": True, "finished": False}
+
+
+def notify_prefs(st):
+    return {**NOTIFY_DEFAULTS, **{k: bool(v) for k, v in (st.get("notify") or {}).items() if k in NOTIFY_DEFAULTS}}
+
+
+def away_after(st, p0=False):
+    """Seconds without keyboard or mouse before alerts go to the phone instead of the Mac's browser."""
+    sec = int(st.get("away_after", 120))
+    return min(sec, 60) if p0 else sec
 
 
 def _log(line):
@@ -1217,6 +1240,7 @@ def push_watcher():
         try:
             cur = sessions()
             now_by = {x["session_id"]: x for x in cur}
+            finished_now = []
             if prev:
                 for sid, x in now_by.items():
                     old = prev.get(sid, (None, None))[0]
@@ -1226,6 +1250,7 @@ def push_watcher():
                         add_event(x, x["state"])
                     elif x["state"] == "done" and old in ("working", "approval"):
                         add_event(x, "finished")
+                        finished_now.append(x)
                 for sid, (old, snap) in prev.items():
                     if sid not in now_by:
                         add_event(snap, "ended")
@@ -1238,7 +1263,12 @@ def push_watcher():
                     for sid in fresh:
                         st0["sessions"].setdefault(sid, {}).setdefault("seen", time.time())
                     save_state(st0)
-            needing = {x["session_id"]: x for x in cur if x["state"] in ("approval", "needs_you")}
+            st = load_state()
+            prefs = notify_prefs(st)
+            if finished_now and prefs["finished"]:
+                notify_finished(st, finished_now)
+            needing = {x["session_id"]: x for x in cur if x["state"] in ("approval", "needs_you")
+                       and (prefs[x["state"]] or x.get("needs_mac"))}
             pushed = {sid: v for sid, v in pushed.items() if sid in needing}  # moved on: the next wait pushes again
             for sid, x in needing.items():  # a new "needs your Mac" flag is a new wait, even on a chat already waiting
                 since = (x.get("needs_mac") or {}).get("since")
@@ -1250,7 +1280,6 @@ def push_watcher():
                 for sid in needing:  # don't push for what was already waiting when the server started
                     pushed[sid] = {"desktop", "phone"}
                 first = False
-            st = load_state()
             chans = channels(st)
             todo = [x for sid, x in needing.items() if pushed.get(sid) != {"desktop", "phone"}]
             if todo and chans:
@@ -1263,7 +1292,7 @@ def push_watcher():
                         done |= {"desktop", "phone"}  # muted, or escalate-watch.sh already pushes it
                         continue
                     # Route to where you are: at the Mac -> the Mac's browser; away -> your phone.
-                    at_mac = idle < (60 if p0 else 120)
+                    at_mac = idle < away_after(st, p0)
                     target = "desktop" if at_mac else "phone"
                     if target in done:
                         continue
@@ -1272,7 +1301,7 @@ def push_watcher():
                         proj = os.path.basename(x["cwd"].rstrip("/")) or "home"
                         if not at_mac:
                             done.add("phone")  # tell the phone once; the Mac reminder still comes when you're back
-                            if mf.get("remind") or esc_watch or (not p0 and not _push_hours_ok(hour)):
+                            if mf.get("remind") or esc_watch or (not p0 and not _push_hours_ok(hour, st)):
                                 continue
                             res = deliver("Needs your Mac" + (f" ({x['priority']})" if x["priority"] else ""),
                                           f"{proj} · {mf['reason'] or 'a step only you can do at the Mac'} · you can skip it from the app",
@@ -1287,7 +1316,7 @@ def push_watcher():
                             continue  # no browser notifications on the Mac; retried if you walk away
                         only = {"app"}
                     else:
-                        if not p0 and not _push_hours_ok(hour):
+                        if not p0 and not _push_hours_ok(hour, st):
                             continue  # quiet hours; retried on later ticks until 08:00
                         only = None
                     proj = os.path.basename(x["cwd"].rstrip("/")) or "home"
@@ -1302,6 +1331,26 @@ def push_watcher():
         except Exception as e:
             _log(f"push watcher error: {e!s:.120}")
         time.sleep(5)
+
+
+def notify_finished(st, done_list):
+    """A chat finished its work (opt-in): the Mac's browser while you're here, else your phone."""
+    chans = channels(st)
+    if not chans:
+        return
+    at_mac = _idle_seconds() < away_after(st)
+    if not at_mac and not _push_hours_ok(_local_hour(), st):
+        return
+    for x in done_list:
+        if x.get("muted"):
+            continue
+        if at_mac and ("app" not in chans or not has_device(st, "desktop")):
+            continue
+        proj = os.path.basename(x["cwd"].rstrip("/")) or "home"
+        who = x.get("agent_label") or "Claude"
+        res = deliver(f"{who} finished", f"{x.get('tab_title') or proj} · tap to read", x["session_id"],
+                      only={"app"} if at_mac else None, device="desktop" if at_mac else "phone")
+        _log(f"push finished {'desktop' if at_mac else 'phone'} {res} | {proj}")
 
 
 def mac_reminder(st, chans, x, proj, mf):
@@ -1723,7 +1772,8 @@ def attention(x):
 def _push_info():
     st = load_state()
     return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(st["webpush"]),
-            "app_push_available": bool(webpush), "active_channels": sorted(channels(st))}
+            "app_push_available": bool(webpush), "active_channels": sorted(channels(st)),
+            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120))}
 
 
 class H(BaseHTTPRequestHandler):
@@ -2065,6 +2115,8 @@ class H(BaseHTTPRequestHandler):
                     mine["muted"] = bool(body["mute"]) or None
                 if "seen" in body:
                     mine["seen"] = time.time()
+                if "title" in body:  # rename the chat; empty goes back to the Terminal tab title
+                    mine["title"] = re.sub(r"\s+", " ", str(body["title"] or "")).strip()[:80] or None
                 for k in [k for k, v in mine.items() if v is None]:
                     del mine[k]
                 if "park" in body:
@@ -2076,6 +2128,7 @@ class H(BaseHTTPRequestHandler):
                 live = {x["session_id"] for x in sessions()}
                 st["sessions"] = {k: v for k, v in st["sessions"].items() if v and k in live}
                 save_state(st)
+            invalidate_sessions()  # so a rename or pin shows on the next poll
             return self._send(200, json.dumps({"ok": True}))
         if self.path == "/api/events/read":
             ids, sid = body.get("ids"), body.get("sid")
@@ -2112,6 +2165,15 @@ class H(BaseHTTPRequestHandler):
                     st["push"] = bool(body["push"])
                 if body.get("channel") in ("auto", "ntfy", "app", "both"):
                     st["channel"] = body["channel"]
+                if isinstance(body.get("notify"), dict):
+                    st["notify"] = {**notify_prefs(st), **{k: bool(v) for k, v in body["notify"].items() if k in NOTIFY_DEFAULTS}}
+                ph = body.get("push_hours")
+                if ph == "always" or (isinstance(ph, list) and len(ph) == 2 and all(isinstance(h, int) and 0 <= h <= 23 for h in ph)):
+                    st["push_hours"] = ph
+                elif ph == "default":
+                    st.pop("push_hours", None)
+                if body.get("away_after") in (60, 120, 300, 600):
+                    st["away_after"] = body["away_after"]
                 save_state(st)
             return self._send(200, json.dumps({"ok": True, "push": st["push"]}))
         if self.path == "/api/new":

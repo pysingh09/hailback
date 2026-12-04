@@ -491,8 +491,9 @@
   .r-compose button { border:0; border-radius:10px; padding:0 18px; cursor:pointer; background:var(--c); color:var(--bg); font-weight:600; }
   .r-compose .row .stopbtn { width:44px; height:44px; flex:none; padding:0; display:grid; place-items:center; background:#e06c6c; color:#fff; border-radius:50%; }
   .r-compose .row .stopbtn svg { width:18px; height:18px; }
-  /* while working with an empty box: Stop replaces the mic; typing still shows Send (queued) */
-  .r-compose:not(.working) .stopbtn, .r-compose.working:not(.has-text) .mic, .r-compose.has-text .stopbtn { display:none; }
+  /* while working with an empty box: the mic AND Stop (dictate the next instruction, it's queued); typing shows Send (queued) */
+  .r-compose:not(.working) .stopbtn, .r-compose.has-text .stopbtn { display:none; }
+  .r-compose.working .row .mic { background:var(--line); color:var(--fg); }
   .r-compose .row .mic { width:44px; padding:0; display:grid; place-items:center; background:var(--c); color:var(--bg); }
   .r-compose .row .mic svg { width:21px; height:21px; }
   .r-compose.has-text .mic, .r-compose:not(.has-text) #r-send { display:none; }
@@ -1291,6 +1292,9 @@ function chatActions(sid, fromReader) {
   const s = findS(sid); if (!s) return;
   const prio = ["", "P0", "P1", "P2", "P3"];
   sheet(s.tab_title || s.name, [
+    `<div class="label">Name</div><div class="inrow"><input id="sh-name" value="${esc(s.tab_title || s.name || "")}" maxlength="80" aria-label="Chat name">
+      <button id="sh-name-go">Rename</button></div>`,
+    s.custom_title && ["Use the Terminal tab title" + (s.terminal_title ? ` (${s.terminal_title})` : ""), () => mark(sid, { title:"" })],
     !fromReader && ["Open chat", () => openReader(sid)],
     ["Session info", () => openInfo(sid)],
     s.agent === "claude-code" && ["Model…", () => openModel(sid)],
@@ -1308,6 +1312,9 @@ function chatActions(sid, fromReader) {
     ["End session…", () => { if (readingSid !== sid) openReader(sid); setTimeout(() => $("#r-end").click(), 300); }, { danger:true }],
   ], sh => {
     sh.querySelectorAll("[data-p]").forEach(b => b.onclick = () => { closeSheet(); mark(sid, { priority:b.dataset.p || null }); });
+    const rename = () => { const v = $("#sh-name").value.trim(); closeSheet(); if (v !== (s.tab_title || s.name)) mark(sid, { title:v }); };
+    $("#sh-name-go").onclick = rename;
+    $("#sh-name").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); rename(); } };
     const go = () => { const v = $("#sh-park").value.trim(); if (v) { closeSheet(); mark(sid, { park:v }); } };
     $("#sh-park-go").onclick = go;
     $("#sh-park").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); go(); } };
@@ -1743,6 +1750,17 @@ function row(icon, color, label, value, act, extra = "") {
   return `<button class="set-row" data-act="${act}"><span class="ic" style="--icb:${color}">${IC[icon]}</span>
     <span class="lbl">${label}</span>${value != null ? `<span class="val">${value}</span>` : ""}${extra || '<span class="chev">›</span>'}</button>`;
 }
+const NOTIFY_ROWS = [
+  ["approval", "A chat needs approval", "Permission prompts and menus"],
+  ["needs_you", "A chat needs your answer", "Questions, and replies that end with a question"],
+  ["finished", "A chat finishes", "When an agent is done with its work"],
+];
+const HOURS = { "always":"Any time", "8-23":"08:00–23:00", "7-22":"07:00–22:00", "9-21":"09:00–21:00", "9-18":"09:00–18:00 (work hours)" };
+const hoursKey = ph => ph === "always" ? "always" : Array.isArray(ph) ? ph.join("-") : "8-23";
+const hoursName = ph => HOURS[hoursKey(ph)] || (Array.isArray(ph) ? `${String(ph[0]).padStart(2, "0")}:00–${String(ph[1]).padStart(2, "0")}:00` : "08:00–23:00");
+const AWAY = { 60:"1 minute", 120:"2 minutes", 300:"5 minutes", 600:"10 minutes" };
+const awayName = s => AWAY[s] || "2 minutes";
+async function saveSetting(patch) { await postJSON("/api/settings", patch); await tick(); lastSig = ""; render(); }
 function settingsHTML() {
   const d = lastData || {}, ch = d.push ? d.channel : "off";
   const archivedN = (d.sessions || []).filter(s => s.archived).length;
@@ -1753,11 +1771,20 @@ function settingsHTML() {
       ${row("bell", "#e0a040", "Notify me via", CH_NAME[ch] + (ch === "auto" ? ` (${(d.active_channels || []).join(" + ") || "none"})` : ""), "channel")}
       ${row(DEVICE === "phone" ? "phone" : "mac", "#3aa76d", DEVICE === "phone" ? "Notifications on this phone" : "Notifications on this computer", thisPhone, "push")}
       ${row("send", "#4f86d9", "Send a test notification", null, "test")}
-    </div><div class="set-foot">When a chat needs you, the alert goes where you are: this browser on the Mac while you're using the Mac, your phone once you've been away for 2 minutes.</div></section>
+    </div><div class="set-foot">Alerts go where you are: this browser on the Mac while you're using it, your phone once you've been away for ${awayName(d.away_after)}.</div></section>
+    <section class="set-group"><h3>Notify me when</h3><div class="set-list">
+      ${NOTIFY_ROWS.map(([k, label, sub]) => `<label class="set-row"><span class="ic" style="--icb:${k === "finished" ? "#3aa76d" : "#e0a040"}">${IC.bell}</span><span class="lbl">${label}<small>${sub}</small></span>
+        <input type="checkbox" class="switch" data-notify="${k}" ${(d.notify || {})[k] ?? k !== "finished" ? "checked" : ""} aria-label="${label}"></label>`).join("")}
+      ${row("bell", "#7a6ad8", "Phone pushes", hoursName(d.push_hours), "hours")}
+      ${row("phone", "#4f86d9", "Send to the phone after", awayName(d.away_after) + " away", "away")}
+    </div><div class="set-foot">Muted chats never notify. Urgent (P0) chats notify at any hour.</div></section>
     <section class="set-group"><h3>Sounds</h3><div class="set-list">
-      <label class="set-row"><span class="ic" style="--icb:#c25b8f">${IC.sound}</span><span class="lbl">In-app sounds<small>Chime when a chat finishes, alert when one needs you</small></span>
+      <label class="set-row"><span class="ic" style="--icb:#c25b8f">${IC.sound}</span><span class="lbl">In-app sounds<small>While this app is open on this device</small></span>
         <input type="checkbox" class="switch" id="set-sound" ${soundOn() ? "checked" : ""} aria-label="In-app sounds"></label>
-    </div></section>
+      ${row("sound", "#e0a040", "When a chat needs you", SOUNDS[soundPick("blocked")].name, "snd-blocked")}
+      ${row("sound", "#3aa76d", "When a chat finishes", SOUNDS[soundPick("done")].name, "snd-done")}
+      ${row("sound", "#5a6472", "Volume", VOL_NAME[store.get("snd_vol", "medium")] || "Medium", "snd-vol")}
+    </div><div class="set-foot">Picking a sound plays it. Sounds are saved on this device.</div></section>
     <section class="set-group"><h3>Chats display</h3><div class="set-list">
       <label class="set-row"><span class="ic" style="--icb:#4f86d9">${IC.theme}</span><span class="lbl">Colourful output<small>Colours commands, terminal output and code like your terminal does</small></span>
         <input type="checkbox" class="switch" id="set-pretty" ${prettyOn() ? "checked" : ""} aria-label="Colourful output"></label>
@@ -1783,6 +1810,17 @@ function wireSettings(board) {
     const a = b.dataset.act;
     if (a === "channel") sheet("Notify me via", Object.entries(CH_NAME).map(([k, l]) => [l + ((d.push ? d.channel : "off") === k ? "  ✓" : ""), async () => {
       await postJSON("/api/settings", k === "off" ? { push:false } : { push:true, channel:k }); await tick(); lastSig = ""; render(); }]));
+    else if (a === "hours") sheet("Phone pushes", Object.entries(HOURS).map(([k, l]) => [l + (hoursKey(d.push_hours) === k ? "  ✓" : ""), () =>
+      saveSetting({ push_hours:k === "always" ? "always" : k.split("-").map(Number) })]));
+    else if (a === "away") sheet("Send to the phone after", Object.entries(AWAY).map(([k, l]) => [l + " away" + (String(d.away_after || 120) === k ? "  ✓" : ""), () =>
+      saveSetting({ away_after:Number(k) })]));
+    else if (a === "snd-blocked" || a === "snd-done") {
+      const kind = a === "snd-done" ? "done" : "blocked", [key] = SOUND_FOR[kind];
+      sheet(kind === "done" ? "When a chat finishes" : "When a chat needs you", Object.entries(SOUNDS).map(([k, x]) => [x.name + (soundPick(kind) === k ? "  ✓" : ""), () => {
+        store.set(key, k); preview(k); lastSig = ""; render(); }]));
+    }
+    else if (a === "snd-vol") sheet("Volume", Object.entries(VOL_NAME).map(([k, l]) => [l + (store.get("snd_vol", "medium") === k ? "  ✓" : ""), () => {
+      store.set("snd_vol", k); preview(soundPick("done")); lastSig = ""; render(); }]));
     else if (a === "theme") sheet("Theme", Object.entries(TH_NAME).map(([k, l]) => [l + (themePick() === k ? "  ✓" : ""), () => {
       store.set("theme", k); applyTheme(); lastSig = ""; render(); }]));
     else if (a === "push") {
@@ -1798,6 +1836,7 @@ function wireSettings(board) {
   if (pr) pr.onchange = () => { store.set("pretty", pr.checked ? "1" : "0"); threadSig = ""; toast(pr.checked ? "Colourful output on" : "Colourful output off"); };
   const sw = $("#set-sound");
   if (sw) sw.onchange = () => { if (sw.checked !== soundOn()) $("#sound").click(); };
+  board.querySelectorAll("[data-notify]").forEach(x => x.onchange = () => saveSetting({ notify:{ [x.dataset.notify]:x.checked } }));
 }
 
 /* ---------- board ---------- */
@@ -2769,7 +2808,10 @@ $("#sound").onclick = () => {
 // iOS only lets a page make sound after a tap: unlock on the first touch
 document.addEventListener("pointerdown", () => { if (soundOn()) { actx ||= new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); } }, { once:false, passive:true });
 syncSoundBtn();
+const VOLUME = { low:.4, medium:1, high:1.7 };
+const VOL_NAME = { low:"Low", medium:"Medium", high:"High" };
 function tone(freq, start, dur, vol = .22, type = "sine") {
+  vol = Math.min(.6, vol * (VOLUME[store.get("snd_vol", "medium")] || 1));
   const o = actx.createOscillator(), g = actx.createGain();
   o.type = type; o.frequency.value = freq;
   g.gain.setValueAtTime(0, actx.currentTime + start);
@@ -2778,10 +2820,25 @@ function tone(freq, start, dur, vol = .22, type = "sine") {
   o.connect(g).connect(actx.destination);
   o.start(actx.currentTime + start); o.stop(actx.currentTime + start + dur + .05);
 }
+// Sound choices (Settings → Sounds), per device. Made with Web Audio, so nothing to download.
+const SOUNDS = {
+  alarm:   { name:"Alarm",        f:() => [0, .5].forEach(t => { tone(880, t, .22, .25, "square"); tone(660, t + .25, .22, .25, "square"); }) },
+  chime:   { name:"Rising chime", f:() => [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * .12, .35)) },
+  bell:    { name:"Bell",         f:() => { tone(1318.5, 0, 1.4, .25); tone(2637, 0, .7, .07); tone(1975.5, 0, .9, .05); } },
+  ding:    { name:"Soft ding",    f:() => tone(1046.5, 0, .7, .2) },
+  marimba: { name:"Marimba",      f:() => [784, 988, 1175].forEach((f, i) => tone(f, i * .09, .28, .22, "triangle")) },
+  knock:   { name:"Knock knock",  f:() => [0, .16].forEach(t => tone(170, t, .12, .45, "triangle")) },
+  ping:    { name:"Ping-pong",    f:() => [0, .22].forEach((t, i) => tone(i ? 1318.5 : 987.8, t, .32, .2)) },
+  pop:     { name:"Pop",          f:() => tone(620, 0, .09, .32, "triangle") },
+  none:    { name:"None",         f:() => {} },
+};
+const SOUND_FOR = { blocked:["snd_need", "alarm"], done:["snd_done", "chime"] };  // event → [setting, default]
+const soundPick = kind => { const [k, d] = SOUND_FOR[kind]; const v = store.get(k, d); return SOUNDS[v] ? v : d; };
+function audioReady() { actx ||= new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); return actx; }
+function preview(key) { audioReady(); setTimeout(() => SOUNDS[key]?.f(), 60); }
 function play(kind) {
-  if (!soundOn() || !actx || actx.state !== "running") return;
-  if (kind === "done") [523.25, 659.25, 783.99, 1046.5].forEach((f, i) => tone(f, i * .12, .35));          // rising chime
-  else if (kind === "blocked") [0, .5].forEach(t => { tone(880, t, .22, .25, "square"); tone(660, t + .25, .22, .25, "square"); }); // alarm
+  if (!soundOn() || !actx || actx.state !== "running" || !SOUND_FOR[kind]) return;
+  SOUNDS[soundPick(kind)].f();
 }
 
 /* ---------- alerts ---------- */

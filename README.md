@@ -13,6 +13,11 @@ desktop browser or your phone.
   busy wait in a queue.
 - **Approve with a tap:** permission prompts and menus become buttons.
 - **Get pinged when you're away:** push notifications to your phone (installable web app) or via ntfy.
+  You choose what notifies you (needs approval, needs an answer, finished), the hours, and how long
+  you're away before it goes to the phone.
+- **Make it yours:** rename any chat, pin, mute or archive it, and pick the sounds and their volume.
+- **Talk instead of typing:** the mic stays next to Stop while an agent works, so you can dictate the next
+  instruction; it's queued until the agent is ready.
 - **Optional extras:** voice messages transcribed on your Mac (Whisper), file uploads, slash commands,
   shell chats with Tab completion, and remote access via Tailscale or Cloudflare.
 
