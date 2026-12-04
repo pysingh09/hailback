@@ -48,7 +48,11 @@ server.send_text(s["tty"], "ping -t 127.0.0.1")
 time.sleep(3)
 r = server.interrupt(sid)
 assert r["ok"], r
-time.sleep(1)
+for _ in range(60):  # wait for PowerShell's prompt to come back before typing the next command
+    last = [l for l in server.providers.screen_text(s["tty"], 40, max_age=0).splitlines() if l.strip()][-1:]
+    if last and last[0].startswith("PS ") and last[0].rstrip().endswith(">"):
+        break
+    time.sleep(0.25)
 assert ps.poll() is None, "PowerShell exited"
 assert server.send_text(s["tty"], "Set-Content -LiteralPath after.txt -Value ok") == "ok"
 assert wait_file("after.txt") == "ok"
