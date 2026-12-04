@@ -65,7 +65,7 @@ SESSIONS = [
             name="Codex", level=1, cwd="~/code/mobile-app", tab_title="Mobile · Vitest migration",
             last_reply="Migrated 14 of 22 test files to Vitest.", last_tool="running tests", since=ago(900),
             claude_ts=[ago(50)], seen=ago(40)),
-    session("aaaaaaaa-0000-4000-8000-000000000006", state="working", raw_status="busy", agent="shell", agent_label="Shell",
+    session("aaaaaaaa-0000-4000-8000-000000000006", state="working", raw_status="busy", agent="shell", agent_label="Terminal",
             name="Shell", level=0, cwd="~/code/docs-site", tab_title="docs-site · dev server", last_tool="running pnpm",
             last_cmd="pnpm dev", program="pnpm", since=ago(1800)),
     session("aaaaaaaa-0000-4000-8000-000000000007", state="done", raw_status="idle", cwd="~/code/infra",
