@@ -58,7 +58,19 @@ helper("keys", ps.pid, "enter")
 time.sleep(3)
 assert "127.0.0.1" in helper("read", ps.pid, 6), "ping didn't start"
 helper("ctrlc", ps.pid)
-time.sleep(1)
+
+
+def wait_prompt(secs=15):
+    """ping prints its statistics after Ctrl-C; type only once PowerShell shows its prompt again."""
+    for _ in range(secs * 4):
+        last = [l for l in helper("read", ps.pid).splitlines() if l.strip()][-1:]
+        if last and last[0].startswith("PS ") and last[0].rstrip().endswith(">"):
+            return
+        time.sleep(0.25)
+    raise AssertionError("PowerShell's prompt didn't come back after Ctrl-C:\n" + helper("read", ps.pid))
+
+
+wait_prompt()
 assert ps.poll() is None, "PowerShell exited on Ctrl-C"
 helper("type", ps.pid, "-", stdin=b"Set-Content -LiteralPath after.txt -Value ok")
 helper("keys", ps.pid, "enter")
