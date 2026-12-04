@@ -178,7 +178,7 @@ lst = P.new_chat_agents(recent=["opencode", "codex", "opencode"])          # rec
 assert [a["id"] for a in lst][:2] == ["opencode", "codex"], lst
 lst = P.new_chat_agents([{"id": "claude-code", "name": "Claude Code", "command": "my-wrap claude"},
                          {"id": "gemini", "name": "Gemini", "command": "gemini"}, {"id": "shell", "name": "Shell", "command": ""}])
-assert lst[0]["command"] == "my-wrap claude" and "gemini" not in [a["id"] for a in lst], lst   # gemini isn't installed
+assert lst[0]["command"] == "my-wrap claude" and "gemini" in [a["id"] for a in lst], lst   # configured: offered even if not found
 assert len(lst) <= 5 and lst[-1]["id"] == "shell"
 assert P._title("⠏ plotaara", "Codex", "codex", "/x") == "plotaara" and P._title("✳ fix bug", "Claude", "claude", "/x") == "fix bug"
 print("New chat agent list: ok")

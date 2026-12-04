@@ -792,7 +792,7 @@ def installed(commands):
     return out
 
 
-def new_chat_agents(configured=None, recent=()):
+def new_chat_agents(configured=None, recent=(), limit=NEW_CHAT_MAX):
     """The choices New chat offers: agents installed here (config "agents" can set their launch commands or add
     your own), the ones you used recently first, at most NEW_CHAT_MAX with the terminal last."""
     by_id = {i: {"id": i, "name": n, "command": c} for i, n, c in AGENT_CANDIDATES}
@@ -806,8 +806,11 @@ def new_chat_agents(configured=None, recent=()):
             order.insert(0, a["id"])  # an agent of your own comes first
     prog = lambda a: (a.get("command") or "").split()[0] if (a.get("command") or "").split() else ""
     have = installed({prog(a) for a in by_id.values() if prog(a)})
-    found = [i for i in order if have.get(prog(by_id[i]))]
+    mine = {a.get("id") for a in configured or [] if a.get("id")} | \
+        {re.sub(r"[^a-z0-9]+", "-", str(a.get("name", "")).lower()).strip("-") for a in configured or [] if not a.get("id")}
+    # agents in your config are your choice: always offered (their command may be a shell function or cmdlet)
+    found = [i for i in order if i in mine or have.get(prog(by_id[i]))]
     rank = {aid: n for n, aid in enumerate(dict.fromkeys(recent))}
     found.sort(key=lambda i: (rank.get(i, len(rank)), order.index(i)))
-    picked = [by_id[i] for i in found[:NEW_CHAT_MAX - 1]]
+    picked = [by_id[i] for i in (found[:limit - 1] if limit else found)]
     return picked + [{"id": "shell", "name": terminal_label(), "command": ""}]
