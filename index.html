@@ -1609,6 +1609,10 @@ async function newChat() {
     toast(path ? `Starting a new chat in ${name}…` : "Opening a new tab…");
     const r = await postJSON("/api/new", { path, prompt, agent });
     if (!r.ok) { toast("Couldn't start: " + r.error); return; }
+    if (r.opened) {  // Windows: no tab id to follow; the chat appears once the agent has started
+      toast(`Opened a ${r.opened}${r.first_message_sent ? " with your first message" : ""}. It shows up here once it's running.`);
+      return;
+    }
     pendingNew = { tty:r.tty, at:Date.now(), name:name || "the new tab" };
   };
   sheet("New chat", [
@@ -1616,7 +1620,9 @@ async function newChat() {
       `<button data-agent="${esc(a.id)}" aria-pressed="${a.id === agent}">${esc(a.name)}</button>`).join("")}</div>`,
     `<textarea class="nc-msg" id="nc-msg" placeholder="First message (optional)" autocapitalize="sentences"></textarea>`,
     `<button class="nc-go" id="nc-go">Open new tab</button>`,
-    `<div class="nc-foot">Opens like a new Terminal tab (⌘T), using your Terminal settings for its profile and starting folder.
+    `<div class="nc-foot">${lastData?.terminal === "macos-terminal" || !lastData?.terminal && hostKind() === "Mac"
+      ? "Opens like a new Terminal tab (⌘T), using your Terminal settings for its profile and starting folder."
+      : hostKind() === "PC" ? "Opens a new Windows Terminal tab (or a PowerShell window) in your home folder." : "Opens a new terminal window."}
       <button class="linkbtn" id="nc-folder">Choose a folder instead</button></div>`,
   ], sh => {
     const placeholder = () => $("#nc-msg").placeholder = agent === "shell" ? "Command to run (optional), e.g. ls -la" : "First message (optional)";
