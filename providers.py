@@ -16,7 +16,8 @@ import uuid
 from datetime import datetime
 
 HOME = os.path.expanduser("~")
-SHELLS = {"zsh", "-zsh", "bash", "-bash", "login", "fish", "-fish", "sh", "-sh"}
+SHELLS = {"zsh", "-zsh", "bash", "-bash", "login", "fish", "-fish", "sh", "-sh",
+          "pwsh", "powershell", "cmd"}  # Windows shells (process names without .exe)
 CODEX_DIR = os.environ.get("CODEX_HOME", f"{HOME}/.codex") + "/sessions"
 
 # program name -> (agent id, display name, level)
@@ -61,7 +62,7 @@ def _prog(args):
     # interpreters: look at the script (node .../bin/gemini, python .../aider)
     if name in ("node", "python", "python3", "Python") and len(args.split()) > 1:
         name = os.path.basename(args.split()[1])
-    return name
+    return name[:-4] if name.lower().endswith(".exe") else name  # Windows: pwsh.exe -> pwsh
 
 
 def _cwds(pids):

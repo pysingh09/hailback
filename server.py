@@ -139,6 +139,30 @@ def access_ok(jwt):
 HERE = os.path.dirname(os.path.abspath(__file__))
 TTY_RE = re.compile(r"^/dev/ttys\d{3}$")
 
+# ---------- terminal backend ----------
+# Every action that drives the terminal app is marked @terminal_action. Together they are the interface a
+# terminal backend must provide (docs/TERMINAL.md). Today the only backend is macOS Terminal.app (AppleScript /
+# System Events). Elsewhere each action returns its usual failure with NOT_AVAILABLE, so the dashboard still
+# runs (sessions, transcripts, push) without pretending it can type into a terminal. Windows: issue #1.
+TERMINAL = "macos-terminal" if sys.platform == "darwin" else None
+NOT_AVAILABLE = (f"controlling the terminal isn't available on {sys.platform} yet "
+                 "(macOS Terminal only for now; see github.com/pysingh09/hailback/issues/1)")
+TERMINAL_ACTIONS = []
+
+
+def terminal_action(fallback):
+    """Mark a function as a terminal-backend action; without a backend it returns fallback() instead."""
+    def wrap(fn):
+        import functools
+        TERMINAL_ACTIONS.append(fn.__name__)
+
+        @functools.wraps(fn)
+        def inner(*a, **k):
+            return fn(*a, **k) if TERMINAL else fallback()
+        return inner
+    return wrap
+
+
 _tabs_cache = {"t": 0, "v": {}}
 _tr_cache = {}  # path -> (mtime, size, info)
 
@@ -176,6 +200,7 @@ def pid_ttys():
     return m
 
 
+@terminal_action(lambda: {})
 def terminal_tabs():
     """tty -> tab title, cached 3s (osascript is ~100ms)."""
     if time.time() - _tabs_cache["t"] < 3:
@@ -760,6 +785,7 @@ def _sessions_uncached():
     return out
 
 
+@terminal_action(lambda: False)
 def focus_tab(tty):
     if not TTY_RE.match(tty):
         return False
@@ -782,6 +808,7 @@ def focus_tab(tty):
     return r.stdout.strip() == "ok"
 
 
+@terminal_action(lambda: NOT_AVAILABLE)
 def send_text(tty, text):
     """Type text into the session's Terminal tab, then Enter (like typing it there)."""
     if not TTY_RE.match(tty):
@@ -959,6 +986,7 @@ KEY_CODES = {"up": 126, "down": 125, "left": 123, "right": 124, "enter": 36, "es
              "space": 49, "backspace": 51}
 
 
+@terminal_action(lambda: False)
 def mac_locked():
     try:
         out = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=3).stdout
@@ -967,6 +995,7 @@ def mac_locked():
     return '"CGSSessionScreenIsLocked"=Yes' in out
 
 
+@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
 def press_keys(sid, key):
     """A real key press in the session's tab (System Events): arrows, Enter, Esc, Tab, Shift+Tab, Space,
     Backspace, or one digit/letter. Focuses the tab, presses, then gives focus back to the app you were in.
@@ -1018,6 +1047,7 @@ def press_keys(sid, key):
     return {"ok": True}
 
 
+@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
 def screen_choose(sid, index):
     """Pick option `index` of the menu on the tab's screen: arrow to it, then Enter (System Events).
     When the option is already the selected one, a plain Enter (do script) does it, which works locked too."""
@@ -1065,6 +1095,7 @@ def screen_choose(sid, index):
     return press_keys(sid, "enter")
 
 
+@terminal_action(lambda: False)
 def _type_in_tab(tty, text):
     """do script: types text plus Enter. Works while the Mac is locked (no System Events)."""
     r = subprocess.run(["osascript", "-e", '''on run argv
@@ -1132,6 +1163,7 @@ def answer_questions(sid, answers):
     return {"ok": res.get("ok", False), "error": res.get("error"), "via": how}
 
 
+@terminal_action(lambda: NOT_AVAILABLE)
 def press_key(sid, key):
     """Answer an open menu (permission prompt / question) by its option number."""
     if not re.match(r"^[1-9]$", key or ""):
@@ -1579,6 +1611,7 @@ def agents():
     return CONFIG.get("agents") or providers.DEFAULT_AGENTS
 
 
+@terminal_action(lambda: ('', NOT_AVAILABLE))
 def system_new_tab(command):
     """Open a tab the way the terminal itself does (Terminal: Shell > New Tab, i.e. Cmd-T), so its own
     settings decide the profile and the starting folder ("New tabs open with"). With no window open,
@@ -1617,6 +1650,7 @@ def system_new_tab(command):
     return r.stdout.strip(), r.stderr.strip()[:160]
 
 
+@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
 def new_session(path, prompt, agent_id="claude-code"):
     agent = next((a for a in agents() if a["id"] == agent_id), None)
     if not agent:
@@ -1699,6 +1733,7 @@ def _after_open(tty, prompt, agent_id, command):
     return {"ok": True, "tty": tty}
 
 
+@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
 def stop(sid):
     """Stop the current step. Claude Code: a real Esc key press (focus the tab, press Esc via
     System Events; needs Accessibility permission and an unlocked Mac). Anything else: Ctrl-C."""
@@ -1744,6 +1779,7 @@ def stop(sid):
     return {"ok": False, "error": "Esc was pressed but Claude is still working. Is the Mac locked?"}
 
 
+@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
 def interrupt(sid):
     """Stop what's running in a tab, like pressing Ctrl-C (SIGINT to its foreground process group)."""
     s = next((x for x in sessions() if x["session_id"] == sid), None)
@@ -1777,6 +1813,7 @@ def _foreground_non_shell(tty):
     return procs
 
 
+@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
 def end_session(sid):
     """Stop one Claude session (SIGTERM, like closing it normally) and close its tab
     when only the shell is left. Never force-kills anything."""
@@ -1881,7 +1918,7 @@ def attention(x):
 def _push_info():
     st = load_state()
     return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(st["webpush"]),
-            "app_push_available": bool(webpush), "active_channels": sorted(channels(st)),
+            "app_push_available": bool(webpush), "active_channels": sorted(channels(st)), "terminal": TERMINAL,
             "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120))}
 
 
