@@ -53,6 +53,7 @@ ntdll.NtQueryInformationProcess.argtypes = [W.HANDLE, ctypes.c_int, ctypes.c_voi
 shell32.CommandLineToArgvW.restype = ctypes.POINTER(W.LPWSTR)
 shell32.CommandLineToArgvW.argtypes = [W.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
 k32.LocalFree.argtypes = [ctypes.c_void_p]
+k32.QueryFullProcessImageNameW.argtypes = [W.HANDLE, W.DWORD, W.LPWSTR, ctypes.POINTER(W.DWORD)]
 
 EPOCH_DIFF = 11644473600  # seconds between 1601-01-01 (FILETIME) and 1970-01-01
 
@@ -107,6 +108,18 @@ def cmdline(pid):
             return ""
         us = UNICODE_STRING.from_buffer(buf)
         return ctypes.wstring_at(us.Buffer, us.Length // 2) if us.Buffer else ""
+    finally:
+        k32.CloseHandle(h)
+
+
+def exe_path(pid):
+    """Full path of the process's program file ("" if it can't be read)."""
+    h = _open(pid, QUERY_LIMITED)
+    if not h:
+        return ""
+    try:
+        buf, n = ctypes.create_unicode_buffer(1024), W.DWORD(1024)
+        return buf.value if k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(n)) else ""
     finally:
         k32.CloseHandle(h)
 

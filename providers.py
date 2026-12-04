@@ -26,7 +26,37 @@ SHELLS = {"zsh", "-zsh", "bash", "-bash", "login", "fish", "-fish", "sh", "-sh",
 CODEX_DIR = os.environ.get("CODEX_HOME", f"{HOME}/.codex") + "/sessions"
 
 # program name -> (agent id, display name, level)
-KNOWN = {"codex": ("codex", "Codex", 1), "gemini": ("gemini", "Gemini", 0), "aider": ("aider", "Aider", 0)}
+# Coding agents that run in a terminal, by the program name they show (same on macOS, Linux and Windows,
+# where ".exe" is dropped). Level 1 = Hailback also reads its transcript; the rest are level 0 (status from CPU,
+# screen, menus as buttons, typing and keys). Add yours with config "agent_programs": {"name": "Label"}.
+KNOWN = {
+    "codex": ("codex", "Codex", 1),
+    "gemini": ("gemini", "Gemini", 0),
+    "aider": ("aider", "Aider", 0),
+    "cursor-agent": ("cursor", "Cursor", 0),     # Cursor CLI (also installed as `agent`, see AMBIGUOUS)
+    "agy": ("antigravity", "Antigravity", 0),    # Google Antigravity CLI
+    "copilot": ("copilot", "Copilot", 0),        # GitHub Copilot CLI
+    "opencode": ("opencode", "OpenCode", 0),
+    "qwen": ("qwen", "Qwen Code", 0),
+    "amp": ("amp", "Amp", 0),
+    "crush": ("crush", "Crush", 0),
+    "goose": ("goose", "Goose", 0),
+    "grok": ("grok", "Grok", 0),
+    "kiro-cli": ("kiro", "Kiro", 0),
+    "droid": ("droid", "Droid", 0),
+    "auggie": ("auggie", "Augment", 0),
+    "kimi": ("kimi", "Kimi", 0),
+}
+# generic program names several agents use: told apart by the program file they run from
+AMBIGUOUS = {"agent": [("cursor", "cursor-agent"), ("grok", "grok")]}
+
+
+def add_known(programs):
+    """Extra agents from config: {"program": "Label"} (level 0)."""
+    for prog, label in (programs or {}).items():
+        prog = str(prog).lower().removesuffix(".exe")
+        if prog and prog not in KNOWN and re.match(r"^[\w.@+-]{1,40}$", prog):
+            KNOWN[prog] = (re.sub(r"[^a-z0-9-]", "-", prog), str(label)[:40] or prog, 0)
 
 
 def _ts(s):
@@ -70,7 +100,7 @@ def _foreground():
 # actually attach to (winconsole.py title), so GUI programs never show up.
 WIN_HOSTS = {"windowsterminal", "openconsole", "code", "cursor"}       # their children are terminal tabs
 WIN_LAUNCHERS = {"explorer", "wt"}  # console windows started from these (or from a launcher that has exited)
-WIN_CONSOLE_PROGS = {"node", "python", "python3", "py", "bun", "deno", "claude", "codex", "gemini", "aider", "bash", "wsl"}
+WIN_CONSOLE_PROGS = {"node", "python", "python3", "py", "bun", "deno", "claude", "bash", "wsl", "agent"}  # + KNOWN
 WIN_SKIP = {"conhost", "openconsole", "windowsterminal"}
 _win_cache = {"t": 0.0, "v": {}}
 _win_cpu = {}    # pid -> (wall time, cpu seconds) from the previous look
@@ -135,7 +165,10 @@ def windows_consoles(max_age=1.0):
 
 
 # npm packages whose script is a generic file name (Windows npm shims run node <package>/dist/index.js)
-NPM_PROGRAMS = {"@openai/codex": "codex", "@google/gemini-cli": "gemini", "@anthropic-ai/claude-code": "claude"}
+NPM_PROGRAMS = {"@openai/codex": "codex", "@google/gemini-cli": "gemini", "@anthropic-ai/claude-code": "claude",
+                "@github/copilot": "copilot", "opencode-ai": "opencode", "@qwen-code/qwen-code": "qwen",
+                "@sourcegraph/amp": "amp", "@charmland/crush": "crush", "@augmentcode/auggie": "auggie"}
+GENERIC_SCRIPTS = {"index", "main", "cli", "entry", "run", "bin", "app"}
 
 
 def _prog(args):
@@ -152,7 +185,34 @@ def _prog(args):
         m = re.search(r"node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)", script)
         pkg = m.group(1).replace("\\", "/") if m else ""
         name = NPM_PROGRAMS.get(pkg) or re.sub(r"\.(js|mjs|cjs|py)$", "", base(script))
+        if name.lower() in GENERIC_SCRIPTS:  # ...\cursor-agent\versions\1.2\index.js -> cursor-agent
+            name = next((c for c in reversed(re.split(r"[\\/]", script.lower())) if c in KNOWN), name)
     return name
+
+
+def _exe_path(pid):
+    """Full path of the program file a process runs ("" if unknown): tells apart agents sharing a name."""
+    try:
+        if winproc:
+            return winproc.exe_path(pid)
+        if os.path.exists(f"/proc/{pid}/exe"):
+            return os.readlink(f"/proc/{pid}/exe")
+        import ctypes
+        buf = ctypes.create_string_buffer(4096)
+        n = ctypes.CDLL("/usr/lib/libproc.dylib").proc_pidpath(int(pid), buf, 4096)
+        return buf.value[:n].decode("utf-8", "replace") if n > 0 else ""
+    except Exception:
+        return ""
+
+
+def agent_prog(pid, args):
+    """The program's name, with a generic one (`agent`) resolved to the agent it really is."""
+    prog = _prog(args)
+    low = prog.lower()
+    if low in AMBIGUOUS:
+        where = (_exe_path(pid) + " " + args).lower()
+        prog = next((real for hint, real in AMBIGUOUS[low] if hint in where), prog)
+    return prog
 
 
 def _cwds(pids):
@@ -367,19 +427,23 @@ def _title(raw, label, prog, cwd):
 # Terminal UIs built on Ink draw a select menu as a block of option lines, the chosen one marked "❯",
 # with a footer like "Enter to confirm · Esc to cancel". Requiring the footer keeps prompts like
 # starship's "❯" from looking like a menu.
-MENU_FOOTER = re.compile(r"Enter to (confirm|select|continue)|↑/?↓ to (navigate|select|move)|Esc to (cancel|go back|exit)", re.I)
+MENU_FOOTER = re.compile(r"Enter (to )?(confirm|select|continue)|↑/?↓ (to )?(navigate|select|move)|Esc to (cancel|go back|exit)"
+                         r"|select ↑/?↓|continue enter", re.I)  # Claude/Codex, Antigravity, Grok/Cursor styles
+MENU_MARKS = "❯>▶›"  # how the chosen option is marked
 BOX = " │┃╭╮╰╯─━"
 
 
 def screen_menu(text):
-    """{question, options, selected} for a menu on screen, else None."""
+    """{question, options, selected} for a menu on screen, else None.
+    Two layouts: one option per line (descriptions indented further), or options in groups separated by blank
+    lines, each an option line plus description lines at the same indent (Grok, Cursor)."""
     lines = (text or "").split("\n")
     foot = max((i for i, l in enumerate(lines) if MENU_FOOTER.search(l)), default=-1)
     if foot < 0:
         return None
     sel = None
     for i in range(foot - 1, max(-1, foot - 40), -1):
-        m = re.match(r"^([ │┃]*)❯\s+(\S.*)$", lines[i])
+        m = re.match(rf"^([ │┃]*)[{MENU_MARKS}]\s+(\S.*)$", lines[i])
         if m:
             sel = (i, len(m.group(1)))
             break
@@ -392,23 +456,43 @@ def screen_menu(text):
         if len(l) <= col or not l[col:].strip():
             return None
         pre = l[:col].strip(" │┃")
-        if pre not in ("", "❯"):
+        if pre not in ("",) and not (len(pre) == 1 and pre in MENU_MARKS):
             return None
         return "desc" if (pre == "" and l[col] == " ") else "opt"
 
-    start, end = i0, i0
-    while start - 1 >= 0 and kind(lines[start - 1]):
-        start -= 1
-    while end + 1 < foot and kind(lines[end + 1]):
-        end += 1
+    def clean(l):
+        t = re.sub(r"^\d+[.)]\s+", "", l[col:].strip().strip(BOX).strip())
+        return re.sub(r"\s{2,}", " · ", t)
+
+    def block(at):  # the run of menu lines around line `at`
+        a, b = at, at
+        while a - 1 >= 0 and kind(lines[a - 1]):
+            a -= 1
+        while b + 1 < foot and kind(lines[b + 1]):
+            b += 1
+        return a, b
+
+    start, end = block(i0)
+    groups = [(start, end)]
+    while groups[0][0] >= 2 and not lines[groups[0][0] - 1].strip() and kind(lines[groups[0][0] - 2]):
+        groups.insert(0, block(groups[0][0] - 2))
+    while groups[-1][1] + 2 < foot and not lines[groups[-1][1] + 1].strip() and kind(lines[groups[-1][1] + 2]):
+        groups.append(block(groups[-1][1] + 2))
+    groups = [g for g in groups if kind(lines[g[0]]) == "opt" or g[0] <= i0 <= g[1]]  # a title above isn't one
     options, selected = [], 0
-    for j in range(start, end + 1):
-        if kind(lines[j]) != "opt":
-            continue
-        if lines[j][ind:ind + 1] == "❯":
-            selected = len(options)
-        t = re.sub(r"^\d+[.)]\s+", "", lines[j][col:].strip().strip(BOX).strip())
-        options.append(re.sub(r"\s{2,}", " · ", t))
+    if len(groups) > 1:  # grouped layout: the first line of each group is the option
+        for a, b in groups:
+            if a <= i0 <= b:
+                selected = len(options)
+            options.append(clean(lines[a]))
+        start = groups[0][0]
+    else:
+        for j in range(start, end + 1):
+            if kind(lines[j]) != "opt":
+                continue
+            if lines[j][ind:ind + 1] in MENU_MARKS:
+                selected = len(options)
+            options.append(clean(lines[j]))
     if len(options) < 2:
         return None
     above = [l.strip(BOX) for l in lines[max(0, start - 14):start] if l.strip(BOX)]
@@ -460,12 +544,12 @@ def other_tabs(claimed_ttys, tab_titles, show_idle=lambda tty: False):
         pids = {p[0] for p in progs}
         main = next((p for p in progs if p[1] not in pids), progs[0])  # top of the foreground job
         # an agent started through a wrapper or alias (`headroom wrap codex`, `npx`, a script) is the agent's chat
-        main = next((p for p in progs if _prog(p[3]) in KNOWN), main)
+        main = next((p for p in progs if agent_prog(p[0], p[3]) in KNOWN), main)
         found.append((tty, main, sum(p[2] for p in progs)))
     cwds = _cwds([m[0] for _, m, _ in found])
     out = []
     for tty, (pid, ppid, cpu, args), cpu_sum in found:
-        prog = _prog(args)
+        prog = agent_prog(pid, args)
         # a plain command running in a shell tab is still a "Shell" chat; known agents get their own identity
         agent, label, level = KNOWN.get(prog, ("shell", "Shell", 0))
         starting = prog == "claude"
@@ -474,7 +558,7 @@ def other_tabs(claimed_ttys, tab_titles, show_idle=lambda tty: False):
         cwd = cwds.get(pid, HOME)
         started = _start_time(pid)
         running = prog not in SHELLS
-        busy = (cpu_sum > 3) if agent in ("codex", "gemini", "aider") else running
+        busy = (cpu_sum > 3) if agent != "shell" else running  # agent TUIs sit idle waiting for you: busy = using CPU
         d = {"pid": pid, "session_id": tab_id(tty, _TAB_ROOT.get(tty, pid)), "name": label, "cwd": cwd.replace(HOME, "~", 1),
              "raw_status": "busy" if busy else "idle", "since": started, "started": started, "tty": tty,
              "tab_title": _title(tab_titles.get(tty, ""), label, prog, cwd),

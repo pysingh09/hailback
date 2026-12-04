@@ -8,5 +8,6 @@
     {"name": "Shell", "command": ""}
   ],
   "show_idle_shells": false,
-  "push_hours": [8, 23]
+  "push_hours": [8, 23],
+  "agent_programs": {"my-agent": "My agent"}
 }

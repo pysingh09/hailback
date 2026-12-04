@@ -7,8 +7,9 @@
 See every AI coding agent running in your Mac's Terminal tabs on one page, and answer them from your
 desktop browser or your phone.
 
-- **Chats for every tab:** Claude Code, Codex CLI, Gemini CLI, Aider or a plain shell, each shown as
-  *Needs you*, *Working* or *Idle*.
+- **Chats for every tab:** Claude Code, Codex CLI, Gemini CLI, Cursor CLI, Antigravity, Copilot CLI, OpenCode,
+  Aider and more (or a plain shell), each shown as *Needs you*, *Working* or *Idle*. Started through an alias
+  or wrapper works too; add your own with config `agent_programs`.
 - **Reply from anywhere:** what you type is sent into that Terminal tab. Messages sent while an agent is
   busy wait in a queue.
 - **Approve with a tap:** permission prompts and menus become buttons.
@@ -109,7 +110,7 @@ python server.py        # then open http://127.0.0.1:7788
 ```
 
 Every console tab is listed, like on the Mac: Claude Code sessions (reply, approve, menus, Stop, New chat),
-Codex, Gemini and Aider, and shells running a command. It types into each console directly, so no window has
+Codex, Gemini, Cursor and the other agent CLIs, and shells running a command. It types into each console directly, so no window has
 to be in front. To start it whenever you sign in (and restart it if it stops), run once:
 
 ```powershell
@@ -175,5 +176,6 @@ on 127.0.0.1 only by default. Read [SECURITY.md](SECURITY.md) before turning on 
 [MIT](LICENSE)
 
 Hailback is an independent project. It is not affiliated with, endorsed by, or sponsored by Anthropic,
-OpenAI or Google. Claude, Claude Code, Codex and Gemini are trademarks of their respective owners and are
+OpenAI, Google, Anysphere, GitHub or any other agent's maker. Claude, Claude Code, Codex, Gemini, Cursor, Copilot
+and the other tools named are trademarks of their respective owners and are
 named here only to say which tools Hailback works with.

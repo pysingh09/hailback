@@ -46,6 +46,7 @@ try:
     CONFIG = json.load(open(CONFIG_FILE))
 except Exception:
     CONFIG = {}
+providers.add_known(CONFIG.get("agent_programs"))  # your own agent CLIs: {"program": "Label"}
 PHONE_MARK = f"{HOME}/.claude/dashboard-phone-active"
 # ffmpeg for voice messages: config "ffmpeg", else PATH, else Homebrew (Apple silicon, then Intel).
 import shutil
