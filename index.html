@@ -1835,6 +1835,7 @@ function settingsHTML() {
     <section class="set-group"><h3>About</h3><div class="set-list">
       ${row("mac", "#5a6472", hostName() || hostKind().replace(/^./, c => c.toUpperCase()), $("#stale").hidden ? "Connected" : "Not reachable", "none", " ")}
       ${row("info", "#5a6472", "Connection", viaNow().label + (conn.base && conn.ms ? ` (${conn.ms} ms)` : ""), "none", " ")}
+      ${conn.list.length ? row("info", "#5a6472", "Direct address", conn.base ? "in use" : conn.lastError ? "fell back · " + esc(conn.lastError) : "not reachable from here", "none", " ") : ""}
       ${row("info", "#5a6472", "Sessions running", String((d.sessions || []).length), "none", " ")}
       ${row("info", "#5a6472", "Version", APP_VERSION, "none", " ")}
     </div></section>
@@ -3025,14 +3026,21 @@ const isLoopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
 async function api(path, opts = {}) {
   const base = conn.base;
   if (!base) return fetch(path, opts);
+  // A direct address must answer quickly; a stalled one must never hang the app. Give up after 4 s
+  // (uploads and voice get longer) and use this page's own address instead.
+  const ctl = new AbortController(), limit = /\/api\/(upload|transcribe)/.test(path) ? 60000 : 4000;
+  const timer = setTimeout(() => ctl.abort(), limit);
+  if (opts.signal) opts.signal.addEventListener("abort", () => ctl.abort(), { once:true });
   try {
-    const r = await fetch(base + path, directOpts(opts));
-    if (r.status === 401 || r.status === 403) throw new Error("direct address refused");
+    const r = await fetch(base + path, directOpts({ ...opts, signal:ctl.signal }));
+    if (r.status === 401 || r.status === 403) throw new Error(`refused (${r.status})`);
     return r;
   } catch (e) {
+    if (opts.signal?.aborted) throw e;  // the caller cancelled it
+    conn.lastError = `${new Date().toLocaleTimeString()}: ${e.name === "AbortError" ? "no answer within " + limit / 1000 + " s" : e.message || e}`;
     if (conn.base === base) { conn.base = ""; conn.name = ""; setTimeout(probeConn, 15000); }
     return fetch(path, opts);  // this page's own address
-  }
+  } finally { clearTimeout(timer); }
 }
 async function pingOne(url, ms = 1500) {
   const ctl = new AbortController(), t0 = performance.now(), timer = setTimeout(() => ctl.abort(), ms);
