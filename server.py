@@ -882,6 +882,10 @@ def send_text(tty, text):
 # that steers the current turn, since Claude Code reads typed text at its next step).
 QUEUE_MAX = 20
 QUEUE_READY = ("done", "needs_you", "waiting_others")  # not "approval": typed text can't reach an open menu
+# Agents that take messages while they work and hold them themselves (Claude Code reads them at its next step;
+# Codex queues them): for these a message sent while working goes in right away, like typing it in the tab.
+NATIVE_QUEUE = {"claude-code", "codex"}
+NATIVE_GAP = 1.5      # seconds between two messages typed into a working agent
 QUEUE_SETTLE = 3.0    # seconds a session must stay idle before the next message goes in
 QUEUE_RETRY = 30.0    # still idle this long after a send (it didn't start)? allow the next one
 QUEUE_ORPHAN = 600.0  # session gone this long: drop its queue
@@ -948,8 +952,18 @@ def _activity_mark(x):
     return (x.get("last_prompt_ts"), x.get("last_prompt"), x.get("last_cmd"), x.get("last_activity"))
 
 
+def _menu_on_screen(x):
+    """An open menu (permission prompt, question, selector) on the tab's screen right now? Then typing must wait:
+    an Enter would pick whatever the menu highlights."""
+    try:
+        return bool(providers.screen_menu(providers.screen_text(x["tty"], lines=60, max_age=0)))
+    except Exception:
+        return True  # can't tell: be safe
+
+
 def queue_worker():
     idle_since, sent_at, gone_since = {}, {}, {}  # sent_at: sid -> (time, activity mark at send)
+    native_at = {}  # sid -> when a message was last typed into the working agent
     while True:
         time.sleep(1)
         try:
@@ -968,6 +982,29 @@ def queue_worker():
                         _log(f"queue: dropped {len(q)} for ended session {sid[:8]}")
                     continue
                 gone_since.pop(sid, None)
+                if q and x.get("agent") in NATIVE_QUEUE and x["state"] == "working" and TTY_RE.match(x.get("tty") or ""):
+                    # the agent queues it itself: deliver now (one at a time), unless a menu just opened
+                    if now - native_at.get(sid, 0) < NATIVE_GAP or _menu_on_screen(x):
+                        continue
+                    fresh = next((y for y in sessions(max_age=0) if y["session_id"] == sid), None)
+                    if not fresh or fresh["state"] != "working":
+                        continue  # it just changed (finished, or asked something): the normal rules apply next tick
+                    head = q[0]
+                    res = send_text(x["tty"], head["text"])
+                    native_at[sid] = now
+                    if res == "ok":
+                        with _state_lock:
+                            st = load_state()
+                            cur = st.get("queue", {}).get(sid, [])
+                            cur[:] = [y for y in cur if y["id"] != head["id"]]
+                            if not cur:
+                                st.get("queue", {}).pop(sid, None)
+                            save_state(st)
+                        invalidate_sessions()
+                        _log(f"queue: typed 1 into working {x.get('agent')} {sid[:8]} ({len(q) - 1} left)")
+                    else:
+                        _log(f"queue: typing into working {sid[:8]} failed: {res}")
+                    continue
                 if x["state"] not in QUEUE_READY or not q:
                     idle_since.pop(sid, None)
                     sent_at.pop(sid, None)  # it picked up the last one: the next idle spell may send again

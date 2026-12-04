@@ -711,7 +711,8 @@
   .r-live { max-width:calc(76ch + 40px); margin:0 auto 6px; border:1px solid color-mix(in srgb, var(--work) 45%, var(--line)); border-radius:10px; overflow:hidden; }
   .r-live .h { display:flex; align-items:center; gap:7px; padding:4px 10px; font-size:11.5px; color:var(--work); background:color-mix(in srgb, var(--work) 10%, var(--panel)); user-select:none; -webkit-user-select:none; }
   .r-live .h .dot { width:7px; height:7px; border-radius:50%; background:var(--work); animation:breathe 1.4s infinite; }
-  .r-live pre { margin:0; padding:6px 10px; font:11.5px/1.4 ui-monospace, "SF Mono", Menlo, monospace; color:var(--fg); background:var(--bg); white-space:pre; overflow:auto; max-height:30vh; }
+  .r-live pre { margin:0; padding:6px 10px; font:11.5px/1.4 ui-monospace, "SF Mono", Menlo, monospace; color:var(--fg); background:var(--bg);
+                white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:34vh; }
   .sh-ready { max-width:76ch; margin:4px auto 12px; display:flex; align-items:center; gap:8px; font:13px ui-monospace, "SF Mono", Menlo, monospace; color:var(--faint); }
   .sh-caret { display:inline-block; width:8px; height:15px; background:var(--idle); animation:blink 1.1s steps(1) infinite; }
   .sh-hint { font-family:inherit; font-size:11.5px; }
@@ -2338,7 +2339,9 @@ function updateReaderHead() {
   $("#r-where").textContent = s.cwd + (s.background_job ? "  ·  background job running" : "");
   $("#r-pill").className = "pill " + k;
   $("#r-pill span:last-child").textContent = LANE_NAME[k];
-  $("#r-text").placeholder = k === "work" || s.state === "approval" ? "Message (queued until it finishes)" : (s.queue?.length ? "Message (joins the queue)" : "Message");
+  $("#r-text").placeholder = s.state === "approval" ? "Message (sent after you answer)"
+    : k === "work" ? (["claude-code", "codex"].includes(s.agent) ? "Message (it reads it at its next step)" : "Message (queued until it finishes)")
+    : (s.queue?.length ? "Message (joins the queue)" : "Message");
   $("#r-pill span:last-child").textContent = STATE_NAME(s);
   if (document.activeElement !== $("#r-prio")) $("#r-prio").value = s.priority || "";
   $("#r-park-box").hidden = !!s.parked;
@@ -2657,8 +2660,18 @@ async function liveTick() {
   liveBusy = true;
   try {
     const r = await (await api(`/api/screen?sid=${encodeURIComponent(s.session_id)}`, { cache:"no-store" })).json();
-    const lines = (r.text || "").replace(/\s+$/, "").split("\n").slice(-16);
-    box.querySelector("pre").innerHTML = paintOutput(lines.join("\n") || " ");
+    let lines = (r.text || "").replace(/\s+$/, "").split("\n");
+    // Claude Code keeps its input box and footer at the bottom ("────", "❯ …", "────", "⏵⏵ …"): not output
+    const prompt = lines.map((l, i) => /^\s*(❯|>)\s?/.test(l) || /^\s*│\s*>/.test(l) ? i : -1).filter(i => i >= 0).pop();
+    if (prompt !== undefined && prompt >= lines.length - 8) {
+      let top = prompt;
+      while (top > 0 && !/^\s*[─━╭]{8,}/.test(lines[top - 1]) && prompt - top < 4) top--;
+      if (top > 0 && /^\s*[─━╭]{8,}/.test(lines[top - 1])) lines = lines.slice(0, top - 1);
+      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    }
+    const pre = box.querySelector("pre"), pinned = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
+    pre.innerHTML = paintOutput(lines.slice(-80).join("\n") || " ");
+    if (pinned) pre.scrollTop = pre.scrollHeight;  // follow the end, unless you scrolled up to read
   } catch {} finally { liveBusy = false; }
 }
 function syncLive() { clearInterval(liveTimer); liveTimer = readingSid && liveOn() ? setInterval(liveTick, 1000) : null; liveTick(); }
@@ -2722,7 +2735,11 @@ async function loadThread(force) {
   if (s.state === "working" && s.agent !== "shell") html.push(`<div class="working-now"><span class="dot"></span>Working${s.last_tool ? ": " + esc(s.last_tool) : "…"}</div>`);
   if (s.queue?.length) {
     const who = esc(s.agent_label || "Claude");
-    html.push(`<div class="q-head">${s.queue.length} queued · ${s.state === "working" || s.state === "approval" ? `sent one at a time when ${who} finishes` : "sending…"}</div>`);
+    const native = ["claude-code", "codex"].includes(s.agent);
+    html.push(`<div class="q-head">${s.queue.length} queued · ${
+      s.state === "approval" ? "sent once you've answered the question above"
+      : s.state === "working" && native ? `going to ${who} now; it reads them at its next step`
+      : s.state === "working" ? `sent one at a time when ${who} finishes` : "sending…"}</div>`);
     for (const q of s.queue) html.push(`<div class="turn you queued" data-qid="${esc(q.id)}"><div class="who">Queued<time>${clock(q.at * 1000)}</time></div>
       <div class="md">${md(q.text)}</div>
       <div class="q-acts"><button class="q-now" data-qact="now" title="Type it in now; Claude Code reads it at its next step">Send now</button><button data-qact="edit">Edit</button><button data-qact="cancel" aria-label="Cancel this message">✕</button></div></div>`);
