@@ -2,7 +2,7 @@
 
 **Answer your terminal AI agents from anywhere.**
 
-![Hailback on a desktop browser with the phone app in front: Claude Code asks for permission to run the test suite, with Yes / No buttons](docs/screenshots/hero.png)
+![Demo: a Claude Code chat needs approval, you tap Yes, the test run shows live with its output, and the agent reports all tests passing](docs/screenshots/demo.gif)
 
 See every AI coding agent running in your Mac's Terminal tabs on one page, and answer them from your
 desktop browser or your phone.
@@ -32,6 +32,8 @@ leaves your Mac unless you turn on remote access or push.
 ## What it looks like
 
 *All screenshots use made-up demo data ([`tools/screenshots.py`](tools/screenshots.py) regenerates them).*
+
+![Hailback on a desktop browser with the phone app in front: Claude Code asks for permission to run the test suite, with Yes / No buttons](docs/screenshots/hero.png)
 
 **Desktop: every agent on one board**, grouped by *Needs you*, *Working* and *Idle*. Approve, answer and
 reply right from the card.
