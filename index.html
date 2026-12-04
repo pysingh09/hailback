@@ -1030,7 +1030,7 @@ function ago(sec) {
 }
 const lane = s => (s.state === "needs_you" || s.state === "approval") ? "need" : s.state === "working" ? "work" : "idle";
 const LANE_NAME = { need:"Needs you", work:"Working", idle:"Idle" };
-const STATE_NAME = s => macFlag(s) ? "Needs your Mac" : s.state === "approval" ? "Needs approval" : s.state === "waiting_others" ? `Waiting on ${s.parked?.who || "others"}` : LANE_NAME[lane(s)];
+const STATE_NAME = s => macFlag(s) ? `Needs your ${HK()}` : s.state === "approval" ? "Needs approval" : s.state === "waiting_others" ? `Waiting on ${s.parked?.who || "others"}` : LANE_NAME[lane(s)];
 const project = s => s.cwd.replace(/^~\/workspace\/?/, "").replace(/^~$/, "home") || "workspace";
 const findS = sid => lastData?.sessions.find(x => x.session_id === sid);
 const clock = ts => ts ? new Date(ts).toLocaleTimeString([], { hour:"2-digit", minute:"2-digit" }) : "";
@@ -1250,7 +1250,7 @@ function chatRow(s) {
       ? `<span class="typing">running</span> <code class="c-cmd">${esc(s.last_cmd || s.program || "")}</code>`
       : s.last_cmd ? `<code class="c-cmd">❯ ${esc(s.last_cmd)}</code>${s.last_out ? " " + esc(s.last_out) : ""}` : "Ready for a command";
   else if (s.state === "working") prev = `<span class="typing">working…</span> ${esc(s.last_tool || "")}`;
-  else if (macFlag(s)) prev = `<span class="mac-chip">${ICON_MAC}Needs your Mac${s.needs_mac.remind ? " · reminder set" : ""}:</span> ${esc(s.needs_mac.reason || s.last_reply)}`;
+  else if (macFlag(s)) prev = `<span class="mac-chip">${ICON_MAC}Needs your ${HK()}${s.needs_mac.remind ? " · reminder set" : ""}:</span> ${esc(s.needs_mac.reason || s.last_reply)}`;
   else if (s.state === "needs_you") prev = `<span class="alert">Needs you:</span> ${esc(s.last_reply)}`;
   else if (s.state === "waiting_others") prev = `Waiting on ${esc(s.parked?.who || "others")}`;
   else prev = esc(s.last_reply || s.last_prompt || "");
@@ -1656,7 +1656,7 @@ function trackNewChat(data) {
   const s = data.sessions.find(x => x.tty === pendingNew.tty);
   if (s && pendingNew.sid !== s.session_id) { pendingNew.sid = s.session_id; pendingNew.seenAt = Date.now(); }   // may be a launcher's first start
   if (s && Date.now() - pendingNew.seenAt >= 4000) { pendingNew = null; view = "chats"; openReader(s.session_id); toast("New chat started"); }
-  else if (Date.now() - pendingNew.at > 90000) { toast(`Still starting in ${pendingNew.name}. Check the Mac if it doesn't appear.`); pendingNew = null; }
+  else if (Date.now() - pendingNew.at > 90000) { toast(`Still starting in ${pendingNew.name}. Check the ${HK()} if it doesn't appear.`); pendingNew = null; }
 }
 
 /* ---------- session info (tap the chat header) ---------- */
@@ -1712,7 +1712,7 @@ function renderInfo(pg, sid, d) {
       ${st("Running for", fmtAge(now - (d.started || now)))}${st("Last activity", d.last_activity ? fmtAge(now - d.last_activity) + " ago" : "–")}
       ${st("Your messages", d.your_messages)}${st("Claude's replies", d.claude_messages)}
       ${st("Tool steps", d.tool_steps)}${st("Compactions", d.compactions)}</div></div>
-    <div class="info-card"><h3>On the Mac</h3><div class="stats">
+    <div class="info-card"><h3>On the ${HK()}</h3><div class="stats">
       ${st("Memory", d.memory_mb >= 1024 ? (d.memory_mb / 1024).toFixed(1) + " GB" : d.memory_mb + " MB")}${st("CPU", d.cpu + "%")}
       ${st("Processes", d.processes)}${st("Transcript", (d.transcript_bytes / 1048576).toFixed(1) + " MB")}
       ${st("Model", esc(d.model || "–"))}${st("Claude Code", esc(d.version || "–"))}</div></div>
@@ -1801,7 +1801,7 @@ function settingsHTML() {
       ${row("bell", "#e0a040", "Notify me via", CH_NAME[ch] + (ch === "auto" ? ` (${(d.active_channels || []).join(" + ") || "none"})` : ""), "channel")}
       ${row(DEVICE === "phone" ? "phone" : "mac", "#3aa76d", DEVICE === "phone" ? "Notifications on this phone" : "Notifications on this computer", thisPhone, "push")}
       ${row("send", "#4f86d9", "Send a test notification", null, "test")}
-    </div><div class="set-foot">Alerts go where you are: this browser on the Mac while you're using it, your phone once you've been away for ${awayName(d.away_after)}.</div></section>
+    </div><div class="set-foot">Alerts go where you are: this browser on the ${HK()} while you're using it, your phone once you've been away for ${awayName(d.away_after)}.</div></section>
     <section class="set-group"><h3>Notify me when</h3><div class="set-list">
       ${NOTIFY_ROWS.map(([k, label, sub]) => `<label class="set-row"><span class="ic" style="--icb:${k === "finished" ? "#3aa76d" : "#e0a040"}">${IC.bell}</span><span class="lbl">${label}<small>${sub}</small></span>
         <input type="checkbox" class="switch" data-notify="${k}" ${(d.notify || {})[k] ?? k !== "finished" ? "checked" : ""} aria-label="${label}"></label>`).join("")}
@@ -1837,6 +1837,7 @@ function settingsHTML() {
       ${row("info", "#5a6472", "Connection", viaNow().label + (conn.base && conn.ms ? ` (${conn.ms} ms)` : ""), "none", " ")}
       ${conn.list.length ? row("info", "#5a6472", "Direct address", conn.base ? "in use" : conn.lastError ? "fell back · " + esc(conn.lastError) : "not reachable from here", "none", " ") : ""}
       ${row("info", "#5a6472", "Sessions running", String((d.sessions || []).length), "none", " ")}
+      ${row("info", "#5a6472", "Terminal control", d.terminal === "macos-terminal" ? "macOS Terminal" : d.terminal ? esc(d.terminal) : "not available on this system yet", "none", " ")}
       ${row("info", "#5a6472", "Version", APP_VERSION, "none", " ")}
     </div></section>
   </div>`;
@@ -2141,13 +2142,13 @@ async function postJSON(url, body) {
                            signal:ctl.signal, cache:"no-store", credentials:"same-origin" });
   } catch (e) {
     clearTimeout(timer);
-    if (e.name === "AbortError") return { ok:false, error:"no answer from the Mac after 20 s. Try again" };
+    if (e.name === "AbortError") return { ok:false, error:`no answer from the ${HK()} after 20 s. Try again` };
     return { ok:false, error:navigator.onLine ? `can't reach ${hostLabel()} (is it awake?)` : `this ${DEVICE === "phone" ? "phone" : "device"} is offline` };
   }
   clearTimeout(timer);
   if (r.redirected || r.type === "opaqueredirect" || r.status === 401) return { ok:false, error:"your login expired. Reload the app to log in again" };
   const txt = await r.text();
-  try { return JSON.parse(txt); } catch { return { ok:false, error:`the Mac refused it (${r.status} ${txt.slice(0, 40)})` }; }
+  try { return JSON.parse(txt); } catch { return { ok:false, error:`the ${HK()} refused it (${r.status} ${txt.slice(0, 40)})` }; }
 }
 
 
@@ -2324,7 +2325,7 @@ function updateReaderHead() {
   const sub = $("#r-sub");
   sub.className = s.state === "working" ? "work" : lane(s) === "need" ? "need" : "";
   sub.textContent = s.state === "working" ? `working${s.last_tool ? ": " + s.last_tool : "…"}`
-    : s.state === "approval" ? "needs your approval" : macFlag(s) ? "needs you at the Mac" : s.state === "needs_you" ? "needs your answer"
+    : s.state === "approval" ? "needs your approval" : macFlag(s) ? `needs you at the ${HK()}` : s.state === "needs_you" ? "needs your answer"
     : s.state === "waiting_others" ? `waiting on ${s.parked?.who || "others"}` : `idle · ${project(s)}`;
   if (s.agent && s.agent !== "claude-code") sub.textContent = `${s.agent_label} · ` + sub.textContent;
 
@@ -2374,14 +2375,14 @@ function renderMacFlag(s) {
   if (box.dataset.sig === sig) return;
   box.dataset.sig = sig; box.hidden = !f;
   if (!f) { box.innerHTML = ""; return; }
-  box.innerHTML = `<div class="mac-t">${ICON_MAC}<div><b>Needs your Mac.</b> ${esc(f.reason || "This step can only be done at the computer.")}</div></div>
-    <div class="mac-sub">${f.remind ? "Reminder set: you'll get an alert when you're back at the Mac." : "You can't do this from your phone. Get a reminder at the Mac, or let the agent skip it and carry on."}</div>
-    <div class="mac-b">${f.remind ? "" : `<button class="primary" data-mac="remind">Remind me at the Mac</button>`}<button data-mac="skip">Skip for now</button><button data-mac="done">Done</button></div>`;
+  box.innerHTML = `<div class="mac-t">${ICON_MAC}<div><b>Needs your ${HK()}.</b> ${esc(f.reason || "This step can only be done at the computer.")}</div></div>
+    <div class="mac-sub">${f.remind ? `Reminder set: you'll get an alert when you're back at the ${HK()}.` : `You can't do this from your phone. Get a reminder at the ${HK()}, or let the agent skip it and carry on.`}</div>
+    <div class="mac-b">${f.remind ? "" : `<button class="primary" data-mac="remind">Remind me at the ${HK()}</button>`}<button data-mac="skip">Skip for now</button><button data-mac="done">Done</button></div>`;
   box.querySelectorAll("[data-mac]").forEach(b => b.onclick = async () => {
     const action = b.dataset.mac; b.disabled = true;
     const r = await postJSON("/api/needs-mac", { sid:s.session_id, action });
     toast(!r.ok ? "Couldn't do that: " + (r.error || "error")
-      : action === "remind" ? "OK, you'll be reminded when you're back at the Mac"
+      : action === "remind" ? `OK, you'll be reminded when you're back at the ${HK()}`
       : action === "skip" ? "Asked it to skip this step and carry on" : "Told it you're done");
     b.disabled = false; tick();
   });
@@ -2494,7 +2495,7 @@ async function finishRec() {
   try {
     const resp = await api("/api/transcribe", { method:"POST", headers:{ "X-Dash":"1", "Content-Type":blob.type || "application/octet-stream" }, body:blob });
     res = await resp.json();
-  } catch { res = { ok:false, error:"can't reach the Mac" }; }
+  } catch { res = { ok:false, error:`can't reach the ${HK()}` }; }
   done();
   if (!res.ok) { setNote(r.sid, { ok:false, text:`Voice not converted: ${res.error}` }); return; }
   if (!res.text) { setNote(r.sid, { ok:false, text:"Didn't catch any words. Try again a little closer to the mic." }); return; }
@@ -2531,7 +2532,7 @@ async function finishRec() {
 $("#r-stop").onclick = async () => {
   const sid = readingSid, s = findS(sid); if (!s) return;
   const b = $("#r-stop"); b.disabled = true;
-  setNote(sid, { ok:true, text:s.agent === "claude-code" ? "Stopping… (pressing Esc on the Mac)" : "Stopping… (Ctrl-C)" });
+  setNote(sid, { ok:true, text:s.agent === "claude-code" ? `Stopping… (pressing Esc on the ${HK()})` : "Stopping… (Ctrl-C)" });
   const r = await postJSON("/api/stop", { sid });
   b.disabled = false;
   setNote(sid, r.ok ? { ok:true, text:"Stopped. Tell it what to do instead, or send a new instruction." } : { ok:false, text:`Couldn't stop: ${r.error}` });
@@ -2573,7 +2574,7 @@ async function uploadFiles(files) {
                                                                        "Content-Type":"application/octet-stream" }, body:f });
       const j = await r.json();
       if (j.ok) paths.push(j.path); else setNote(sid, { ok:false, text:`Upload failed: ${j.error}` });
-    } catch { setNote(sid, { ok:false, text:"Upload failed: can't reach the Mac" }); }
+    } catch { setNote(sid, { ok:false, text:`Upload failed: can't reach the ${HK()}` }); }
   }
   if (paths.length) {
     const add = paths.map(p => `[Attached file: ${p}]`).join(" ");
@@ -3000,6 +3001,8 @@ let etag = null, clockSkew = 0, failures = 0, lastOkAt = 0;
 // The connected computer, by its own name ("Sam's MacBook Air"), remembered so offline messages can use it.
 function hostName() { try { return JSON.parse(store.get("host", "null"))?.name || ""; } catch { return ""; } }
 function hostKind() { try { return JSON.parse(store.get("host", "null"))?.kind || "computer"; } catch { return "computer"; } }
+// "Mac", "PC" or "computer": UI text names the machine the dashboard runs on
+const HK = () => hostKind();
 const hostLabel = () => hostName() || `your ${hostKind()}`;
 // Say what's actually wrong: this device offline, the login expired, or the computer not answering.
 function showOffline(err) {
