@@ -2,6 +2,8 @@
 
 **Answer your terminal AI agents from anywhere.**
 
+![Hailback on a desktop browser with the phone app in front: Claude Code asks for permission to run the test suite, with Yes / No buttons](docs/screenshots/hero.png)
+
 See every AI coding agent running in your Mac's Terminal tabs on one page, and answer them from your
 desktop browser or your phone.
 
@@ -19,6 +21,38 @@ leaves your Mac unless you turn on remote access or push.
 
 > **Status:** early, shared with a few testers. macOS + Terminal.app only for now.
 > Feedback is very welcome: please open an issue.
+
+## What it looks like
+
+*All screenshots use made-up demo data ([`tools/screenshots.py`](tools/screenshots.py) regenerates them).*
+
+**Desktop: every agent on one board**, grouped by *Needs you*, *Working* and *Idle*. Approve, answer and
+reply right from the card.
+
+![Board view: three columns. Needs you holds a permission request, a multiple-choice question and a quick reply; Working shows Claude Code, Codex and a shell dev server; Idle shows finished sessions](docs/screenshots/desktop-board.png)
+
+**On your phone**, it works like a chat app: a list of chats with unread counts, then a conversation
+with tap-to-approve buttons.
+
+| Chats | Permission prompt | Claude asks a question | Shell tab |
+|:---:|:---:|:---:|:---:|
+| ![Chat list with status, badges and a pinned P1 chat](docs/screenshots/phone-chats.png) | ![Conversation ending in "Claude wants permission to run" with Yes / No](docs/screenshots/phone-approval.png) | ![Multiple-choice question rendered as buttons](docs/screenshots/phone-question.png) | ![Shell chat: command history, live dev-server output and a terminal prompt](docs/screenshots/phone-shell.png) |
+
+### How it works
+
+```
+ Terminal tabs on your Mac         Hailback                       You
+ (claude, codex, gemini,     ──▶   python3 server.py       ──▶   desktop browser
+  aider, zsh, bash)          ◀──   on 127.0.0.1:7788       ◀──   phone app (Tailscale,
+                                         │                        Cloudflare or LAN)
+                                         └──▶ push (Web Push / ntfy) ──▶ your phone
+```
+
+1. It reads the status files and transcripts the agents already write (`~/.claude/`, `~/.codex/`) and asks
+   Terminal which tab runs what.
+2. It works out each session's state: working, needs approval, needs you, or idle.
+3. When you reply, approve or press a key, it types into that Terminal tab, as if you were at the keyboard.
+4. If something needs you while you're away from the Mac, it pushes a notification to your phone.
 
 ## Requirements
 
