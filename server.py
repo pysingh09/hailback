@@ -619,7 +619,7 @@ FLAG_DIR = f"{HOME}/.claude/dashboard-flags"
 def mac_flag(sid, last_prompt_ts):
     path = f"{FLAG_DIR}/{sid}.json"
     try:
-        f = json.load(open(path))
+        f = json.load(open(path, encoding="utf-8-sig"))  # also written by needs-mac.ps1 on Windows
     except Exception:
         return None
     if float(f.get("ts", 0)) < float(last_prompt_ts or 0):
@@ -1779,8 +1779,14 @@ def _win_type(tty, text):
 def _win_terminal_tabs():
     if time.time() - _win_titles["t"] < 3:
         return _win_titles["v"]
-    ttys = list(pid_ttys().values())
-    v = {}
+    claude = list(pid_ttys().values())
+    try:  # every other console tab (Codex, Gemini, shells...): only those the helper can attach to are kept
+        others = [t for t in providers.windows_consoles() if t not in claude]
+    except Exception as e:  # noqa: BLE001
+        print(f"windows consoles error: {e!r:.200}", flush=True)
+        others = []
+    ttys = claude + others
+    v = {t: "" for t in claude}
     if ttys:
         ok, out, _ = _win("title", ttys[0], *[t[4:] for t in ttys[1:]])
         for line in out.splitlines():
@@ -1910,6 +1916,24 @@ def _win_end_session(sid):
     return {"ok": True, "closed": False, "detail": "Ended. Windows Terminal closes the tab if its profile is set to close when the program exits."}
 
 
+def _win_track_new_tab(since):
+    """Remember the console tab New chat just opened (the first one that starts after `since`), so it's listed
+    even while it's an idle shell, like tabs started from the app on macOS."""
+    def watch():
+        for _ in range(30):
+            time.sleep(0.5)
+            new = [t for t, c in providers.windows_consoles(max_age=0).items() if c["started"] >= since]
+            if new:
+                with _state_lock:
+                    st = load_state()
+                    st["tracked_ttys"] = ([t for t in st.get("tracked_ttys", []) if t not in new] + new)[-30:]
+                    save_state(st)
+                _win_titles["t"] = 0
+                invalidate_sessions()
+                return
+    __import__("threading").Thread(target=watch, daemon=True).start()
+
+
 def windows_new_session(path, prompt, agent_id="claude-code"):
     """New chat on Windows: a new Windows Terminal tab (or a PowerShell window) in the folder, running the agent.
     The first message is passed on the command line (claude "message"), since typing into a Windows console
@@ -1948,6 +1972,7 @@ def windows_new_session(path, prompt, agent_id="claude-code"):
     except OSError as e:
         return {"ok": False, "error": f"couldn't open a terminal ({e})"}
     _log(f"new {agent_id} chat in a {how}")
+    _win_track_new_tab(time.time() - 1)
     return {"ok": True, "tty": "", "opened": how, "first_message_sent": bool(command and prompt and agent_id != "shell")}
 
 

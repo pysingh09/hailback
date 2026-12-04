@@ -8,7 +8,7 @@ must never lose its own.
   python winconsole.py type   <pid> <text | ->     type text (no Enter); "-" reads the text from stdin (UTF-8)
   python winconsole.py keys   <pid> <key> [...]    press keys: enter esc tab shift-tab up down left right space backspace 0-9
   python winconsole.py read   <pid> [lines]        print the last N lines of the visible screen (default: whole window)
-  python winconsole.py title  <pid> [...]          print "pid<TAB>title" for each pid
+  python winconsole.py title  <pid> [...]          print "pid<TAB>title" for each pid that has a console
   python winconsole.py ctrlc  <pid>                send Ctrl-C to the console's foreground programs
 Exit code 0 on success; errors go to stderr.
 """
@@ -187,11 +187,11 @@ def main(argv):
         elif cmd == "read":
             sys.stdout.buffer.write(read(pid, rest[0] if rest else 0).encode("utf-8"))
         elif cmd == "title":
-            for p in [pid] + rest:
+            for p in [pid] + rest:  # a pid whose console can't be attached to (no console) is left out
                 try:
                     t = title(p)
                 except OSError:
-                    t = ""
+                    continue
                 sys.stdout.buffer.write(f"{p}\t{t}\n".encode("utf-8"))
         elif cmd == "ctrlc":
             ctrl_c(pid)

@@ -15,6 +15,11 @@ import time
 import uuid
 from datetime import datetime
 
+try:
+    import winproc  # Windows: process list, command lines, folders (stdlib ctypes)
+except ImportError:
+    winproc = None
+
 HOME = os.path.expanduser("~")
 SHELLS = {"zsh", "-zsh", "bash", "-bash", "login", "fish", "-fish", "sh", "-sh",
           "pwsh", "powershell", "cmd"}  # Windows shells (process names without .exe)
@@ -42,6 +47,8 @@ _TAB_ROOT = {}
 def _foreground():
     """tty -> foreground processes [(pid, ppid, cpu, args)] for every terminal tty.
     Also records each tty's oldest process (its login), which identifies the tab itself."""
+    if winproc:
+        return {tty: c["procs"] for tty, c in windows_consoles().items()}
     out = subprocess.run(["ps", "-axo", "pid=,ppid=,stat=,%cpu=,tty=,args="], capture_output=True, text=True).stdout
     fg = {}
     _TAB_ROOT.clear()
@@ -56,18 +63,103 @@ def _foreground():
     return fg
 
 
+# ---------- Windows: console tabs from the process tree ----------
+# A Windows "tab" is the program a terminal started (its root): a child of Windows Terminal (or VS Code's
+# terminal), or a shell/agent whose launcher has exited or is Explorer (a console window). Its tab id is
+# "win:<root pid>", the whole tree below it is what runs in the tab. The server keeps only roots it can
+# actually attach to (winconsole.py title), so GUI programs never show up.
+WIN_HOSTS = {"windowsterminal", "openconsole", "code", "cursor"}       # their children are terminal tabs
+WIN_LAUNCHERS = {"explorer", "wt"}  # console windows started from these (or from a launcher that has exited)
+WIN_CONSOLE_PROGS = {"node", "python", "python3", "py", "bun", "deno", "claude", "codex", "gemini", "aider", "bash", "wsl"}
+WIN_SKIP = {"conhost", "openconsole", "windowsterminal"}
+_win_cache = {"t": 0.0, "v": {}}
+_win_cpu = {}    # pid -> (wall time, cpu seconds) from the previous look
+_WIN_START = {}  # pid -> start time
+
+
+def _exe(name):
+    n = name.lower()
+    return n[:-4] if n.endswith(".exe") else n
+
+
+def windows_consoles(max_age=1.0):
+    """tty -> {"root": pid, "started": t, "procs": [(pid, ppid, cpu %, command line)]} for every candidate tab."""
+    if time.time() - _win_cache["t"] < max_age:
+        return _win_cache["v"]
+    procs = winproc.processes()
+    by = {pid: (ppid, _exe(name)) for pid, ppid, name in procs}
+    kids = {}
+    for pid, (ppid, _) in by.items():
+        kids.setdefault(ppid, []).append(pid)
+    start = lambda pid: _WIN_START.get(pid) or _WIN_START.setdefault(pid, winproc.times(pid)[0])
+    roots = []
+    for pid, (ppid, name) in by.items():
+        if name in WIN_SKIP or pid == 0:
+            continue
+        parent = by.get(ppid)
+        if parent and parent[1] in WIN_HOSTS:
+            roots.append(pid)
+        elif name in SHELLS or name in KNOWN or name in WIN_CONSOLE_PROGS:
+            # parent gone (or its pid reused by a newer process), or a launcher that isn't itself in a tab
+            gone = not parent or (start(ppid) and start(pid) and start(ppid) > start(pid))
+            launched = parent and parent[1] in WIN_LAUNCHERS
+            if gone or launched:
+                roots.append(pid)
+    now, out, alive = time.time(), {}, set()
+    for root in roots:
+        tree, todo = [], [root]
+        while todo:
+            p = todo.pop()
+            if by[p][1] in WIN_SKIP and p != root:
+                continue
+            tree.append(p)
+            todo += kids.get(p, [])
+        rows = []
+        for p in tree:
+            alive.add(p)
+            t0, cpu_s = winproc.times(p)
+            _WIN_START.setdefault(p, t0)
+            prev = _win_cpu.get(p)
+            pct = 100 * (cpu_s - prev[1]) / max(now - prev[0], 0.1) if prev else 0.0
+            _win_cpu[p] = (now, cpu_s)
+            rows.append((p, by[p][0], round(max(pct, 0.0), 1), winproc.cmdline(p) or by[p][1]))
+        out[f"win:{root}"] = {"root": root, "started": _WIN_START.get(root, 0.0), "procs": rows}
+    for p in [p for p in _win_cpu if p not in alive]:
+        _win_cpu.pop(p, None)
+    for p in [p for p in _WIN_START if p not in by]:
+        _WIN_START.pop(p, None)
+    _TAB_ROOT.clear()
+    _TAB_ROOT.update({tty: c["root"] for tty, c in out.items()})
+    _win_cache.update(t=time.time(), v=out)
+    return out
+
+
+# npm packages whose script is a generic file name (Windows npm shims run node <package>/dist/index.js)
+NPM_PROGRAMS = {"@openai/codex": "codex", "@google/gemini-cli": "gemini", "@anthropic-ai/claude-code": "claude"}
+
+
 def _prog(args):
-    first = args.split()[0] if args.split() else ""
-    name = os.path.basename(first)
+    parts = winproc.argv(args) if winproc else args.split()
+    if not parts:
+        return ""
+    base = lambda p: re.split(r"[\\/]", p)[-1]
+    name = base(parts[0])
+    if name.lower().endswith(".exe"):
+        name = name[:-4].lower()  # Windows: pwsh.exe -> pwsh, PING.EXE -> ping
     # interpreters: look at the script (node .../bin/gemini, python .../aider)
-    if name in ("node", "python", "python3", "Python") and len(args.split()) > 1:
-        name = os.path.basename(args.split()[1])
-    return name[:-4] if name.lower().endswith(".exe") else name  # Windows: pwsh.exe -> pwsh
+    if name.lower() in ("node", "python", "python3", "pythonw", "py", "bun") and len(parts) > 1:
+        script = next((a for a in parts[1:] if not a.startswith("-")), parts[1])
+        m = re.search(r"node_modules[\\/]((?:@[^\\/]+[\\/])?[^\\/]+)", script)
+        pkg = m.group(1).replace("\\", "/") if m else ""
+        name = NPM_PROGRAMS.get(pkg) or re.sub(r"\.(js|mjs|cjs|py)$", "", base(script))
+    return name
 
 
 def _cwds(pids):
     if not pids:
         return {}
+    if winproc:
+        return {p: c for p in pids if (c := winproc.cwd(p))}
     out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, pids))],
                          capture_output=True, text=True).stdout
     res, cur = {}, None
@@ -80,6 +172,8 @@ def _cwds(pids):
 
 
 def _start_time(pid):
+    if winproc:
+        return _WIN_START.get(pid) or winproc.times(pid)[0]
     out = subprocess.run(["ps", "-o", "lstart=", "-p", str(pid)], capture_output=True, text=True).stdout.strip()
     try:
         return time.mktime(time.strptime(out, "%a %b %d %H:%M:%S %Y"))
@@ -347,9 +441,10 @@ def screen_questions(text):
 def other_tabs(claimed_ttys, tab_titles, show_idle=lambda tty: False):
     """Tabs not owned by a Claude Code session, as session-like dicts."""
     fg = _foreground()
+    claimed_pids = {int(t[4:]) for t in claimed_ttys if str(t).startswith("win:") and t[4:].isdigit()}
     found = []
     for tty, procs in fg.items():
-        if tty in claimed_ttys or tty not in tab_titles:
+        if tty in claimed_ttys or tty not in tab_titles or any(p[0] in claimed_pids for p in procs):
             continue
         claude = next(((pid, ppid, cpu, a) for pid, ppid, cpu, a in procs if _prog(a) == "claude"), None)
         if claude:

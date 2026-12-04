@@ -11,7 +11,7 @@ screen needed). Windows implementations are registered with `@windows_action`. O
 push notifications, history), and each action returns its normal failure with a clear "isn't available on this
 system yet" message. Settings → About → Terminal control shows which backend is active.
 
-Windows support is tracked in [issue #1](https://github.com/pysingh09/hailback/issues/1).
+Windows support: [#1](https://github.com/pysingh09/hailback/issues/1) (console backend) and [#5](https://github.com/pysingh09/hailback/issues/5) (other programs' tabs, service).
 
 ## The interface
 
@@ -36,9 +36,19 @@ Windows, `ReadConsoleOutputCharacter` on the agent's console (the visible window
 
 On Windows a tab is identified by its agent's process: `win:<pid>`, from Claude Code's session files.
 
-Session discovery outside Claude Code (`providers.other_tabs`: Codex, Gemini, shells) uses `ps` and `lsof`, so on
-Windows only Claude Code sessions are listed for now. Listing other programs' consoles is the next Windows step
-(processes, folders and names; `pwsh.exe` → `pwsh`; PowerShell and cmd are already in `providers.SHELLS`).
+Session discovery outside Claude Code (`providers.other_tabs`: Codex, Gemini, Aider, shells) uses `ps` and `lsof`
+on macOS. On Windows, `winproc.py` (stdlib ctypes) gives the same: the process tree (`CreateToolhelp32Snapshot`),
+command lines (`NtQueryInformationProcess`), working folders (read from the process parameters, like psutil),
+start and CPU times. `providers.windows_consoles()` turns that into tabs: a tab is the program a terminal
+started (a child of Windows Terminal or VS Code, or a shell/agent opened from Explorer or by a launcher that
+has exited), `win:<that pid>`, and the tree below it is what runs in it. Only consoles the helper can attach to
+are kept, and a tab whose tree holds a Claude Code session belongs to that session. npm agents are recognised by
+their package (`node …\node_modules\@openai\codex\…` is Codex). PowerShell's `Set-Location` doesn't change the
+process folder, so a PowerShell tab shows the folder it started in.
+
+Background service and scripts on Windows: `windows\install-service.ps1` (Task Scheduler at sign-in, restart if
+it stops; falls back to a Startup-folder shortcut), `windows\run-server.pyw` (no window, logs to
+`%LOCALAPPDATA%\Hailback\hailback.log`), `windows\run-tunnel.ps1`, `bin\needs-mac.cmd` / `.ps1`.
 
 ## Fallbacks if console input proves unreliable
 

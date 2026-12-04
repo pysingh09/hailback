@@ -108,11 +108,17 @@ git clone https://github.com/pysingh09/hailback.git; cd hailback
 python server.py        # then open http://127.0.0.1:7788
 ```
 
-Claude Code sessions are listed and you can reply, approve, use menus, Stop and start New chats; it types
-into each agent's console directly, so no window has to be in front. Not yet on Windows: listing other
-programs' tabs (Codex, Gemini, shells) and the background service. To start it at login, run once:
-`schtasks /Create /SC ONLOGON /TN Hailback /TR "pythonw C:\path\to\hailback\server.py"`.
-Feedback in [issue #1](https://github.com/pysingh09/hailback/issues/1) is very welcome.
+Every console tab is listed, like on the Mac: Claude Code sessions (reply, approve, menus, Stop, New chat),
+Codex, Gemini and Aider, and shells running a command. It types into each console directly, so no window has
+to be in front. To start it whenever you sign in (and restart it if it stops), run once:
+
+```powershell
+.\windows\install-service.ps1            # add -Tunnel for the Cloudflare Tunnel (windows\run-tunnel.ps1)
+.\windows\install-service.ps1 -Uninstall
+```
+
+Agents can raise the "Needs your computer" flag with `bin\needs-mac.cmd "<reason>"`.
+Windows is new: reports in [issues](https://github.com/pysingh09/hailback/issues) are very welcome.
 
 ### Permissions
 
