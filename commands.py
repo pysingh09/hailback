@@ -44,15 +44,46 @@ BUILTIN = {
         {"name": "login", "desc": "Sign in", "kind": "menu"},
         {"name": "logout", "desc": "Sign out", "kind": "menu"},
     ],
-    "codex": [
+    "codex": [  # Codex CLI 0.174 (codex-rs/tui/src/slash_command.rs); pickers are "menu": they show as buttons
         {"name": "model", "desc": "Choose the model and reasoning effort", "kind": "menu"},
-        {"name": "approvals", "desc": "Choose what Codex may do without asking", "kind": "menu"},
+        {"name": "permissions", "desc": "Choose what Codex is allowed to do", "kind": "menu"},
         {"name": "status", "desc": "Session configuration and token usage", "kind": "send"},
+        {"name": "usage", "desc": "Account usage, or use a usage limit reset", "kind": "menu"},
+        {"name": "review", "desc": "Review your current changes and find issues", "kind": "menu"},
+        {"name": "plan", "desc": "Switch to Plan mode", "kind": "send"},
+        {"name": "goal", "desc": "Set or view the goal for a long-running task", "args": "[goal]", "kind": "send"},
         {"name": "compact", "desc": "Summarise the conversation to free up context", "kind": "send"},
-        {"name": "new", "desc": "Start a new conversation", "kind": "send"},
-        {"name": "diff", "desc": "Show the git diff", "kind": "send"},
-        {"name": "init", "desc": "Create an AGENTS.md", "kind": "send"},
+        {"name": "recap", "desc": "Summarise the conversation now", "kind": "send"},
+        {"name": "new", "desc": "Start a new chat", "kind": "send"},
+        {"name": "clear", "desc": "Clear the terminal and start a new chat", "kind": "send"},
+        {"name": "resume", "desc": "Resume a saved chat", "kind": "menu"},
+        {"name": "fork", "desc": "Fork the current chat", "kind": "send"},
+        {"name": "side", "desc": "Start a side conversation", "args": "[message]", "kind": "send"},
+        {"name": "rename", "desc": "Rename the current thread", "args": "<name>", "kind": "send"},
+        {"name": "diff", "desc": "Show the git diff (including untracked files)", "kind": "send"},
         {"name": "mention", "desc": "Mention a file", "kind": "menu"},
+        {"name": "init", "desc": "Create an AGENTS.md with instructions for Codex", "kind": "send"},
+        {"name": "skills", "desc": "Use skills for specific tasks", "kind": "menu"},
+        {"name": "agents", "desc": "Open the agent command center", "kind": "menu"},
+        {"name": "mcp", "desc": "List MCP tools", "kind": "send"},
+        {"name": "apps", "desc": "Manage apps", "kind": "menu"},
+        {"name": "plugins", "desc": "Browse plugins", "kind": "menu"},
+        {"name": "hooks", "desc": "View and manage lifecycle hooks", "kind": "menu"},
+        {"name": "memories", "desc": "Configure memory use and generation", "kind": "menu"},
+        {"name": "experimental", "desc": "Toggle experimental features", "kind": "menu"},
+        {"name": "config", "desc": "Configure Codex preferences", "kind": "menu"},
+        {"name": "statusline", "desc": "Choose what the status line shows", "kind": "menu"},
+        {"name": "title", "desc": "Choose what the terminal title shows", "kind": "menu"},
+        {"name": "theme", "desc": "Choose a syntax highlighting theme", "kind": "menu"},
+        {"name": "cd", "desc": "Change the working folder", "args": "<folder>", "kind": "send"},
+        {"name": "pwd", "desc": "Show the working folder", "kind": "send"},
+        {"name": "ps", "desc": "List background terminals", "kind": "send"},
+        {"name": "stop", "desc": "Stop all background terminals", "kind": "send"},
+        {"name": "copy", "desc": "Copy the last response", "kind": "send"},
+        {"name": "export", "desc": "Export the conversation as markdown", "kind": "send"},
+        {"name": "warnings", "desc": "View warnings and diagnostic details", "kind": "send"},
+        {"name": "feedback", "desc": "Send logs to the maintainers", "kind": "menu"},
+        {"name": "logout", "desc": "Log out of Codex", "kind": "send"},
         {"name": "quit", "desc": "Exit Codex", "kind": "send"},
     ],
 }
@@ -123,6 +154,12 @@ def list_commands(agent, cwd):
         for base, where in bases:
             items += _custom_commands(base, where)
             items += _skills(base, where + " skill")
+    if agent == "codex":  # your own prompts: ~/.codex/prompts/<name>.md, run as /prompts:<name>
+        pdir = os.path.join(os.environ.get("CODEX_HOME", os.path.join(HOME, ".codex")), "prompts")
+        for path in sorted(glob.glob(os.path.join(pdir, "*.md")))[:100]:
+            meta, _ = _frontmatter(path)
+            items.append({"name": "prompts:" + os.path.basename(path)[:-3], "desc": (meta.get("description") or "Your prompt")[:120],
+                          "args": meta.get("argument-hint", ""), "kind": "send", "source": "personal"})
     seen, out = set(), []
     for c in items:  # first one wins, like Claude Code (built-in, then personal, then project)
         if c["name"] in seen:

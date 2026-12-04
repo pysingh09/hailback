@@ -19,6 +19,8 @@ desktop browser or your phone.
   You choose what notifies you (needs approval, needs an answer, finished), the hours, and how long
   you're away before it goes to the phone.
 - **Make it yours:** rename any chat, pin, mute or archive it, and pick the sounds and their volume.
+- **The agent's status line:** under the reply box, the line the agent shows under its input in the terminal
+  (Codex: model and folder; Claude Code: mode or your statusline), kept up to date.
 - **Talk instead of typing:** the mic stays next to Stop while an agent works, so you can dictate the next
   instruction; it's queued until the agent is ready.
 - **Optional extras:** voice messages transcribed on your Mac (Whisper), file uploads, slash commands,

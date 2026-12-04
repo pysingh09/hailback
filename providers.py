@@ -539,8 +539,47 @@ def screen_menu(text):
         return None
     above = [l.strip(BOX) for l in lines[max(0, start - 14):start] if l.strip(BOX)]
     asks = [l for l in above if "?" in l]
-    q = asks[-1:] if asks else above[-2:]
+    block, k = [], start - 1  # else the title: the lines right above the options, up to a blank line
+    while k >= 0 and not lines[k].strip(BOX):
+        k -= 1
+    while k >= 0 and lines[k].strip(BOX) and len(block) < 2:
+        block.insert(0, lines[k].strip(BOX))
+        k -= 1
+    q = asks[-1:] if asks else block
     return {"question": " ".join(q)[:300], "options": options[:15], "selected": selected}
+
+
+# ---------- the agent's status line (under its input box) ----------
+INPUT_ROW = re.compile(r"^[\s│┃]*[›❯>](\s|$)")
+RULE_ROW = re.compile(r"^[\s─━┄┈═╌╍╰╯╭╮│┃]+$")
+HINT = re.compile(r"\?\s*for shortcuts|for agents|f\d+ to view|esc to (interrupt|cancel)|ctrl\+\w|"
+                  r"shift\+tab|tab to (cycle|switch)|for (help|commands)|^\(.*\)$", re.I)
+
+
+def status_line(text):
+    """The status line an agent TUI draws under its input box (Codex: "model effort · folder"; Claude Code:
+    "⏵⏵ auto mode on" or your statusline), without key hints. "" if there's none."""
+    rows = (text or "").split("\n")
+    while rows and not rows[-1].strip():
+        rows.pop()
+    start = max(0, len(rows) - 14)
+    at = max((i for i in range(start, len(rows)) if INPUT_ROW.match(rows[i])), default=-1)
+    if at < 0:
+        return ""
+    i = at + 1
+    while i < len(rows) and rows[i].strip() and not RULE_ROW.match(rows[i]):
+        i += 1  # the rest of a long input
+    parts = []
+    for r in rows[i:]:
+        if not r.strip() or RULE_ROW.match(r):
+            continue
+        for n, seg in enumerate(re.split(r"\s{3,}|\s+[·|]\s+", r.strip(" │┃"))):
+            seg = re.sub(r"\s*\((shift\+tab|tab|ctrl)[^)]*\)", "", seg).strip()
+            if n == 0 and parts and parts[-1].endswith(("/", "\\", "-", "_")):
+                parts[-1] += seg  # a long folder wrapped onto the next row
+            elif seg and not HINT.search(seg):
+                parts.append(seg)
+    return " · ".join(parts)[:200]
 
 
 def screen_questions(text):

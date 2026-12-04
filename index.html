@@ -722,6 +722,10 @@
 
   /* ---------- shell chats: the composer becomes the terminal prompt ---------- */
   #r-prompt, #r-keys, #r-shctx { display:none; }
+  /* the agent's own status line (model · mode · folder), under the input like in its terminal */
+  .r-status { font:11.5px/1.35 ui-monospace, "SF Mono", Menlo, monospace; color:var(--muted); padding:2px 8px 0;
+    white-space:nowrap; overflow:hidden; text-overflow:ellipsis; user-select:text; }
+  .r-status:empty, #reader.shell .r-status { display:none; }
   #reader.shell .r-compose { background:var(--bg); border-top:1px solid var(--line); }
   #reader.shell .r-compose .attach, #reader.shell .r-compose .mic, #reader.shell #r-send { display:none !important; }
   #reader.shell #r-prompt { display:block; align-self:center; font:700 15px ui-monospace, "SF Mono", Menlo, monospace; padding:0 2px 0 4px; }
@@ -942,6 +946,7 @@
           <svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><rect x="7" y="7" width="10" height="10" rx="2"/></svg></button>
         <button id="r-send" aria-label="Send">Send</button>
       </div>
+      <div id="r-status" class="r-status" title="The agent's status line, as shown in its terminal"></div>
       <div class="recbar" id="r-rec" hidden>
         <button class="rec-x" id="r-rec-x" aria-label="Cancel recording">✕</button>
         <span class="rec-dot" aria-hidden="true"></span><span class="rec-spin" aria-hidden="true"></span><span id="r-rec-t">0:00</span>
@@ -1330,6 +1335,9 @@ function chatActions(sid, fromReader) {
     ["Session info", () => openInfo(sid)],
     s.agent === "claude-code" && ["Model…", () => openModel(sid)],
     s.agent === "claude-code" && ["Permissions…", () => openPerms(sid)],
+    // Codex keeps these in its own config: its pickers open in the tab and show here as buttons
+    s.agent === "codex" && ["Model… (Codex /model)", () => agentCommand(sid, "/model")],
+    s.agent === "codex" && ["Permissions… (Codex /permissions)", () => agentCommand(sid, "/permissions")],
     s.agent !== "shell" && ["Screen + keys (drive a menu in the tab)", () => openScreen(sid)],
     [s.pinned ? "Unpin chat" : "Pin chat", () => mark(sid, { pin:!s.pinned })],
     [s.muted ? "Unmute" : "Mute (no push or sound)", () => mark(sid, { mute:!s.muted })],
@@ -1505,6 +1513,14 @@ function opensMenu(sid, text) {
   return c?.kind === "menu";
 }
 
+// type a slash command into the agent; its picker shows in the chat as buttons (approval state)
+async function agentCommand(sid, cmd) {
+  const s = findS(sid); if (!s) return;
+  if (s.state === "working") return toast(`${s.agent_label || "It"} is working: try again when it's done`);
+  const r = await postJSON("/api/send", { tty:s.tty, text:cmd });
+  toast(r.ok ? `${cmd} opened in the tab: pick an option below` : `Couldn't open ${cmd}: ${r.error}`);
+  if (r.ok) setTimeout(tick, 1500);  // pick up the picker (approval state) sooner than the next poll
+}
 async function openModel(sid) {
   const s = findS(sid); if (!s) return;
   if (slash.sid !== sid) await loadCommands(sid);
@@ -2305,7 +2321,7 @@ function closeReader() {
 function showReader(sid) {
   const changed = sid !== readingSid;
   readingSid = sid;
-  if (changed) { stepOpen.clear(); syncLive(); }
+  if (changed) { stepOpen.clear(); syncLive(); syncStatus(); }
   $("#reader").hidden = !sid;
   $("#app").classList.toggle("reading", !!sid);
   document.body.classList.toggle("reading", !!sid);
@@ -2681,6 +2697,18 @@ async function liveTick() {
     if (pinned) pre.scrollTop = pre.scrollHeight;  // follow the end, unless you scrolled up to read
   } catch {} finally { liveBusy = false; }
 }
+// the agent's status line can change without new messages (after /model, a mode switch): refresh it while open
+let statusTimer = null;
+async function statusTick() {
+  const sid = readingSid, s = findS(sid);
+  if (document.hidden) return;
+  if (!s || s.agent === "shell") { $("#r-status").textContent = ""; return; }
+  try {
+    const j = await (await api(`/api/status-line?sid=${encodeURIComponent(sid)}`, { cache:"no-store" })).json();
+    if (sid === readingSid) $("#r-status").textContent = j.status_line || "";
+  } catch {}
+}
+function syncStatus() { clearInterval(statusTimer); $("#r-status").textContent = ""; statusTimer = readingSid ? setInterval(statusTick, 4000) : null; if (readingSid) statusTick(); }
 function syncLive() { clearInterval(liveTimer); liveTimer = readingSid && liveOn() ? setInterval(liveTick, 1000) : null; liveTick(); }
 
 async function loadThread(force) {
@@ -2695,6 +2723,7 @@ async function loadThread(force) {
   try { data = await (await api(`/api/conversation?sid=${encodeURIComponent(sid)}&limit=120`, { cache:"no-store" })).json(); }
   catch { return; }
   if (sid !== readingSid || !data.turns) return;
+  if ("status_line" in data) $("#r-status").textContent = data.status_line || "";
   const sig = JSON.stringify(data.turns) + s.state + prettyOn() + qsig;
   if (sig === threadSig) return;
   threadSig = sig;
