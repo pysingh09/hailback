@@ -1723,6 +1723,7 @@ document.addEventListener("keydown", e => { if (e.key === "Escape") document.que
 /* ---------- settings (WhatsApp-style) ---------- */
 const APP_VERSION = "2026.12.03";
 const IC = {
+  mic:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>',
   bell:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 16V11a6 6 0 0 1 12 0v5l1.5 2h-15z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>',
   phone:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="7" y="2.5" width="10" height="19" rx="2"/><path d="M11 18h2"/></svg>',
   send:'<svg viewBox="0 0 24 24" fill="currentColor"><path d="M3 20l18-8L3 4v6l12 2-12 2z"/></svg>',
@@ -1788,6 +1789,9 @@ function settingsHTML() {
       ${row("sound", "#3aa76d", "When a chat finishes", SOUNDS[soundPick("done")].name, "snd-done")}
       ${row("sound", "#5a6472", "Volume", VOL_NAME[store.get("snd_vol", "medium")] || "Medium", "snd-vol")}
     </div><div class="set-foot">Picking a sound plays it. Sounds are saved on this device.</div></section>
+    <section class="set-group"><h3>Microphone</h3><div class="set-list">
+      ${row("mic", "#c25b8f", "Microphone for voice messages", { granted:"Allowed", prompt:"Asks when you record", denied:"Blocked", unknown:"Asks when you record" }[micState] || "Asks when you record", "mic")}
+    </div><div class="set-foot">The app only uses the microphone while you record a voice message. ${micState === "granted" ? "" : "Allow it here once, so a recording isn't interrupted by the question."}</div></section>
     <section class="set-group"><h3>Chats display</h3><div class="set-list">
       <label class="set-row"><span class="ic" style="--icb:#4f86d9">${IC.theme}</span><span class="lbl">Colourful output<small>Colours commands, terminal output and code like your terminal does</small></span>
         <input type="checkbox" class="switch" id="set-pretty" ${prettyOn() ? "checked" : ""} aria-label="Colourful output"></label>
@@ -1821,6 +1825,11 @@ function wireSettings(board) {
       const kind = a === "snd-done" ? "done" : "blocked", [key] = SOUND_FOR[kind];
       sheet(kind === "done" ? "When a chat finishes" : "When a chat needs you", Object.entries(SOUNDS).map(([k, x]) => [x.name + (soundPick(kind) === k ? "  ✓" : ""), () => {
         store.set(key, k); preview(k); lastSig = ""; render(); }]));
+    }
+    else if (a === "mic") {
+      if (micState === "denied") sheet("Microphone is blocked", [`<div class="nc-foot" style="text-align:left">${esc(micHelp())}</div>`]);
+      else if (micState === "granted") sheet("Microphone allowed", [`<div class="nc-foot" style="text-align:left">This browser already allows it. If it still asks after a reload, make it permanent: ${esc(micHelp())}</div>`]);
+      else askMic();
     }
     else if (a === "snd-vol") sheet("Volume", Object.entries(VOL_NAME).map(([k, l]) => [l + (store.get("snd_vol", "medium") === k ? "  ✓" : ""), () => {
       store.set("snd_vol", k); preview(soundPick("done")); lastSig = ""; render(); }]));
@@ -2362,12 +2371,40 @@ const rc = () => document.querySelector(".r-compose");
 function syncSendMic() { rc().classList.toggle("has-text", !!$("#r-text").value.trim()); }
 $("#r-text").addEventListener("input", syncSendMic);
 let rec = null;  // { mr, chunks, stream, t0, timer, cancelled, sid, held }
+let micDown = false;  // is a finger / mouse button on the mic right now
+// Microphone permission: the app only asks when you record (or press "Allow" in Settings), never on load.
+let micState = "unknown";  // granted | prompt | denied | unknown
+async function refreshMicState() {
+  try {
+    const st = await navigator.permissions.query({ name:"microphone" });
+    micState = st.state; st.onchange = () => { micState = st.state; if (view === "settings") { lastSig = ""; render(); } };
+  } catch { /* this browser can't tell; it asks when you record */ }
+}
+refreshMicState();
+function micHelp() {
+  const ua = navigator.userAgent, safariMac = /Macintosh/.test(ua) && /Safari/.test(ua) && !/Chrome|Chromium|Edg/.test(ua);
+  if (isIOS) return "On iPhone or iPad: open the Settings app → Apps → Safari → Microphone (under Settings for Websites) → Allow. "
+    + "If you use the Home Screen app and it still asks after a restart, that's iOS: allow it once per launch.";
+  if (safariMac) return "In Safari on the Mac: Safari → Settings → Websites → Microphone → set this site to Allow.";
+  return "In Chrome or Edge: click the icon left of the address → Microphone → Allow. It's then remembered for this site.";
+}
+async function askMic() {
+  try {
+    const st = await navigator.mediaDevices.getUserMedia({ audio:true });
+    st.getTracks().forEach(t => t.stop());  // only asking: nothing is recorded
+    micState = "granted"; toast("Microphone allowed");
+  } catch { micState = "denied"; toast("Microphone is blocked. " + micHelp()); }
+  lastSig = ""; render();
+}
 async function startRec(held) {
   if (rec) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { setNote(readingSid, { ok:false, text:"This browser can't record audio." }); return; }
   let stream;
   try { stream = await navigator.mediaDevices.getUserMedia({ audio:{ echoCancellation:true, noiseSuppression:true } }); }
-  catch { setNote(readingSid, { ok:false, text:"Microphone is blocked. Allow it in Settings → Safari (or the app) → Microphone." }); return; }
+  catch { setNote(readingSid, { ok:false, text:"Microphone is blocked. Settings → Microphone shows how to allow it." }); return; }
+  micState = "granted";
+  // The permission prompt may have taken the press: if the finger is already up, keep recording in tap mode (Done / ✕).
+  if (held && !micDown) held = false;
   const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find(t => MediaRecorder.isTypeSupported?.(t)) || "";
   const mr = new MediaRecorder(stream, type ? { mimeType:type } : undefined);
   rec = { mr, chunks:[], stream, t0:Date.now(), cancelled:false, sid:readingSid, held };
@@ -2434,7 +2471,7 @@ async function finishRec() {
   const mic = $("#r-mic");
   let downAt = 0, holdTimer = null, startX = 0;
   mic.addEventListener("pointerdown", e => {
-    e.preventDefault();
+    e.preventDefault(); micDown = true;
     if (rec) return;                       // a tap-started recording is stopped with Done / ✕
     downAt = Date.now(); startX = e.clientX;
     try { mic.setPointerCapture(e.pointerId); } catch {}
@@ -2442,12 +2479,13 @@ async function finishRec() {
   });
   mic.addEventListener("pointermove", e => { if (rec?.held && Math.abs(e.clientX - startX) > 90) stopRec(true); });
   const up = () => {
+    micDown = false;
     clearTimeout(holdTimer);
     if (rec?.held) stopRec(false);         // released after holding: finish
     else if (!rec && Date.now() - downAt < 280) startRec(false);  // quick tap: start, stop with Done
   };
   mic.addEventListener("pointerup", up);
-  mic.addEventListener("pointercancel", () => { clearTimeout(holdTimer); if (rec?.held) stopRec(true); });
+  mic.addEventListener("pointercancel", () => { micDown = false; clearTimeout(holdTimer); if (rec?.held) stopRec(true); });
   mic.addEventListener("contextmenu", e => e.preventDefault());
   $("#r-rec-stop").onclick = () => stopRec(false);
   $("#r-rec-x").onclick = () => stopRec(true);
