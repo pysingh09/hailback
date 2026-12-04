@@ -46,3 +46,8 @@ assert not server.app_open("phone")
 server.load_state = lambda: {"channel": "off"}
 assert "skipped" not in server.deliver("t", "b", "", device="phone", endpoint="x")
 print("no push while the app is open: ok")
+
+# away detection works on every platform (it used to call macOS's ioreg everywhere, so pushes never went out)
+idle = server._idle_seconds()
+assert isinstance(idle, int) and idle >= 0, idle
+print(f"idle time: ok ({'unknown, counted as away' if idle == server.AWAY_UNKNOWN else str(idle) + ' s'})")

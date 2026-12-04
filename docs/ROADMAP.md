@@ -152,25 +152,22 @@ already come from config.)*
 - **Keep heavy work off the request path:** Whisper runs as a warm background service; slow terminal calls are cached (tab list for 3 s).
 - **Measure before and after** any performance change, and note the numbers in the commit message.
 
-## 8. Platform compatibility (checked 2026-12-04)
+## 8. Platform compatibility (updated 2026-12-05)
 
-**Today it runs on macOS with Terminal.app only.** It was built and tested there; nothing has been tried on Linux or Windows, and the server would not start on either (it calls `scutil` at import).
+**Runs on macOS, Windows and Linux** (CI starts the server on all three on every change; Windows also runs real
+console tests). What works where is in the README's *Platform support* table. In short:
 
-| Piece | macOS | Linux | Windows |
+| Piece | macOS | Windows | Linux |
 |---|---|---|---|
-| Web UI / PWA (any browser, phone) | ✅ | ✅ (browser side is portable) | ✅ |
-| Server core (stdlib HTTP, caching, auth, push, uploads) | ✅ | ✅ once the macOS calls below are behind adapters | ⚠️ mostly; paths and `os.killpg` need care |
-| Finding Claude Code sessions (`~/.claude/sessions`, transcripts) | ✅ | ✅ same files | ✅ same files under `%USERPROFILE%` |
-| Tab list, type text, press keys, open/close tabs | ✅ Terminal.app via AppleScript (13 `osascript` calls) | ❌ needs the **tmux adapter** (`list-panes`, `send-keys`, `new-window`, `capture-pane`) | ❌ needs a Windows Terminal/ConPTY adapter, or tmux inside WSL |
-| Stop (Esc) | ✅ System Events key code (needs Accessibility) | tmux `send-keys Escape` | WSL + tmux |
-| New tab "like the system" | ✅ Cmd-T via System Events, falls back to a new window when locked | tmux `new-window` (follows tmux's default-path) | `wt.exe new-tab` (follows Windows Terminal's profile settings) |
-| Away detection (idle time) | ✅ `ioreg` HIDIdleTime | `xprintidle` / logind `IdleHint`; headless servers: last dashboard activity | `GetLastInputInfo` |
-| Process info (`ps`, `lsof`) | ✅ | ✅ (`/proc` is simpler) | ❌ needs `psutil` or WMI |
-| Auto-start | ✅ launchd | systemd user units | Task Scheduler / a service |
-| Voice (whisper.cpp), Cloudflare tunnel | ✅ | ✅ | ✅ |
-| Mac-only sounds hook (`sound.sh`, phone-quiet marker) | owner hook | via hooks module | via hooks module |
+| Web UI / PWA, push, voice, history, server core | ✅ | ✅ | ✅ |
+| Claude Code sessions (`~/.claude/sessions`, transcripts) | ✅ | ✅ | ✅ |
+| Terminal control (type, keys, menus, Stop, Ctrl-C, open/close tabs) | ✅ Terminal.app (AppleScript, System Events) | ✅ `winconsole.py` (console API) | ❌ **tmux backend** next (`send-keys`, `capture-pane -e`, `new-window`) |
+| Other programs' tabs (Codex, Gemini, Cursor…, shells) | ✅ `ps`, `lsof` | ✅ `winproc.py` (process tree, folders) | ❌ with the tmux backend |
+| Away detection | `ioreg` HIDIdleTime | `GetLastInputInfo` | `xprintidle`, else "away" |
+| Auto-start | launchd | Task Scheduler (`windows/install-service.ps1`) | systemd user unit (manual) |
 
-**Plan:** (1) move every `osascript`/`ioreg`/`scutil` call behind the `terminal` and `system` adapters (Phase 1), so the server starts anywhere and degrades to read-only when no adapter fits; (2) tmux adapter = Linux, servers, SSH and WSL in one go (Phase 4 moves up to right after Phase 1); (3) native Windows Terminal adapter last, since WSL + tmux already covers most Windows users of Claude Code. Add CI on macOS + Ubuntu for the parsers and the server start-up.
+**Next:** the tmux backend gives Linux, SSH servers and WSL full control in one go, and `capture-pane -e` gives the
+terminal's real colours for an exact live view (also an option on macOS). Then iTerm2.
 
 ## 9. Still open
 

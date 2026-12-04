@@ -30,7 +30,7 @@ desktop browser or your phone.
 It's one small Python server and one HTML page. It needs no account and no cloud service, and nothing
 leaves your Mac unless you turn on remote access or push.
 
-> **Status:** early, shared with a few testers. macOS + Terminal.app only for now.
+> **Status:** early. Full control on macOS (Terminal.app) and Windows (early); read-only with notifications on Linux. See [Platform support](#platform-support).
 > Feedback is very welcome: please open an issue.
 
 ## What it looks like
@@ -65,11 +65,28 @@ with tap-to-approve buttons.
    Terminal which tab runs what.
 2. It works out each session's state: working, needs approval, needs you, or idle.
 3. When you reply, approve or press a key, it types into that Terminal tab, as if you were at the keyboard.
-4. If something needs you while you're away from the Mac, it pushes a notification to your phone.
+4. If something needs you while you're away from the computer, it pushes a notification to your phone.
+
+## Platform support
+
+Hailback runs on the computer where your agents run; you use it from any browser, or the installable app on
+your phone. CI starts it on macOS, Linux and Windows on every change.
+
+| | macOS | Windows (early) | Linux |
+|---|---|---|---|
+| Sessions, status, history, phone app, push notifications, voice | ✅ | ✅ | ✅ |
+| Reply, approve, menus as buttons, keys, Stop, Ctrl-C | ✅ Terminal.app | ✅ Windows Terminal and console windows | ❌ not yet (tmux backend planned) |
+| Other agents' tabs (Codex, Gemini, Cursor…, shells) | ✅ | ✅ | ❌ not yet |
+| New chat in a new tab | ✅ Terminal.app | ✅ Windows Terminal | ❌ not yet |
+| Away detection (alerts follow you to the phone) | ✅ | ✅ | ✅ with `xprintidle` (X11), else always counted as away |
+| Start at login | launchd | `windows\install-service.ps1` | a systemd user unit (by hand) |
+
+On Linux it works today as a read-only dashboard with notifications; typing into terminals needs the tmux
+backend ([roadmap](docs/ROADMAP.md)). iTerm2 isn't supported yet.
 
 ## Requirements
 
-- macOS with **Terminal.app** (iTerm2 and tmux aren't supported yet), or Windows with Windows Terminal (early, see below)
+- macOS with **Terminal.app**, Windows 10/11 with Windows Terminal (see below), or Linux (read-only for now)
 - **Python 3.9+**. The one that comes with macOS (`/usr/bin/python3`) is enough for the core.
 - At least one agent CLI, e.g. [Claude Code](https://docs.claude.com/en/docs/claude-code) or Codex
 

@@ -262,6 +262,14 @@ def _cwds(pids):
         return {}
     if winproc:
         return {p: c for p in pids if (c := winproc.cwd(p))}
+    if os.path.isdir("/proc/self"):  # Linux: no lsof needed
+        res = {}
+        for p in pids:
+            try:
+                res[p] = os.readlink(f"/proc/{p}/cwd")
+            except OSError:
+                pass
+        return res
     out = subprocess.run(["lsof", "-a", "-d", "cwd", "-Fpn", "-p", ",".join(map(str, pids))],
                          capture_output=True, text=True).stdout
     res, cur = {}, None

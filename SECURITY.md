@@ -3,14 +3,14 @@
 ## What this tool can do
 
 The dashboard **types into your Terminal tabs and presses keys**. Anyone who can use it can run commands
-on your Mac with your user's permissions: through an agent, or directly in a shell tab. Treat access to it
+on your computer with your user's permissions: through an agent, or directly in a shell tab. Treat access to it
 like SSH access to your computer.
 
 ## Safe defaults
 
 - The server listens on `127.0.0.1` only. Nothing on your network can reach it unless you turn on an access
   option (see [docs/ACCESS.md](docs/ACCESS.md)).
-- Any request that isn't from this Mac needs the dashboard key (`~/.claude/dashboard-token`, created on first
+- Any request that isn't from this computer needs the dashboard key (`~/.claude/dashboard-token`, created on first
   run with mode 600). Requests that arrive through a proxy (cloudflared, `tailscale serve`) always need it or a
   verified identity, even though they connect from 127.0.0.1.
 - POST requests need the `X-Dash: 1` header and a same-origin `Origin`, which blocks cross-site requests and
