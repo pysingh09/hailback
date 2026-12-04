@@ -1898,8 +1898,13 @@ def pick_folder_native():
 
 
 def agents():
-    """Agents offered by New chat: config "agents" (e.g. a wrapper command) or generic defaults."""
-    return CONFIG.get("agents") or providers.DEFAULT_AGENTS
+    """Agents offered by New chat: the ones installed on this computer (config "agents" sets launch commands or
+    adds your own), recently used first, at most 5 with the terminal last."""
+    try:
+        recent = [x.get("agent") for x in sorted(sessions(), key=lambda x: -(x.get("last_activity") or 0)) if x.get("agent")]
+    except Exception:
+        recent = []
+    return providers.new_chat_agents(CONFIG.get("agents"), [a for a in recent if a != "shell"])
 
 
 @terminal_action(lambda *a, **k: ('', NOT_AVAILABLE))
@@ -1948,7 +1953,7 @@ def system_new_tab(command):
 
 @terminal_action(lambda *a, **k: windows_new_session(*a, **k) if os.name == "nt" else {'ok': False, 'error': NOT_AVAILABLE})
 def new_session(path, prompt, agent_id="claude-code"):
-    agent = next((a for a in agents() if a["id"] == agent_id), None)
+    agent = next((a for a in providers.new_chat_agents(CONFIG.get("agents"), limit=0) if a["id"] == agent_id), None)  # any offered or configured agent
     if not agent:
         return {"ok": False, "error": "unknown agent"}
     command = agent.get("command") or ""
@@ -2186,7 +2191,7 @@ def windows_new_session(path, prompt, agent_id="claude-code"):
     isn't implemented yet (docs/TERMINAL.md). The PowerShell script is sent Base64-encoded (-EncodedCommand),
     so quotes, ; & % in the message can't break the command line."""
     import base64, shutil
-    agent = next((a for a in agents() if a["id"] == agent_id), None)
+    agent = next((a for a in providers.new_chat_agents(CONFIG.get("agents"), limit=0) if a["id"] == agent_id), None)  # any offered or configured agent
     if not agent:
         return {"ok": False, "error": "unknown agent"}
     if path:  # any real folder; Claude Code asks to trust a new one (shown in the chat as buttons)

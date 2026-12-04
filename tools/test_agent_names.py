@@ -168,3 +168,20 @@ lines = {
 bad = {k: P.status_line(k) for k, want in lines.items() if P.status_line(k) != want}
 assert not bad, bad
 print("Codex pickers and status lines: ok")
+
+# New chat offers installed agents only, at most 5 with the terminal last (issue #27)
+P.installed = lambda cmds: {c: c in {"claude", "codex", "cursor-agent", "agy", "opencode", "my-wrap", "copilot"} for c in cmds}
+lst = P.new_chat_agents()
+assert [a["id"] for a in lst] == ["claude-code", "codex", "cursor", "antigravity", "shell"], lst
+assert lst[-1]["name"] == ("PowerShell" if WIN else "Terminal") and lst[-1]["command"] == ""
+lst = P.new_chat_agents(recent=["opencode", "codex", "opencode"])          # recently used first
+assert [a["id"] for a in lst][:2] == ["opencode", "codex"], lst
+lst = P.new_chat_agents([{"id": "claude-code", "name": "Claude Code", "command": "my-wrap claude"},
+                         {"id": "gemini", "name": "Gemini", "command": "gemini"}, {"id": "shell", "name": "Shell", "command": ""}])
+assert lst[0]["command"] == "my-wrap claude" and "gemini" in [a["id"] for a in lst], lst   # configured: offered even if not found
+assert len(lst) <= 5 and lst[-1]["id"] == "shell"
+assert P._title("⠏ plotaara", "Codex", "codex", "/x") == "plotaara" and P._title("✳ fix bug", "Claude", "claude", "/x") == "fix bug"
+print("New chat agent list: ok")
+lst = P.new_chat_agents([{"name": "Claude Code", "command": "claude"}, {"name": "My bot", "command": "my-wrap bot"}, {"name": "Shell", "command": ""}])
+assert [a["id"] for a in lst][:2] == ["my-bot", "claude-code"] and lst[-1]["id"] == "shell", lst   # old configs without ids
+print("configs without ids: ok")

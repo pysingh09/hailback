@@ -457,7 +457,7 @@ CLEAR_RE = re.compile(r"^(?:clear|reset|cls|tput (?:clear|reset)|printf\s+['\"]\
 
 def _title(raw, label, prog, cwd):
     """Tab title, unless it's just the terminal's default (then: the folder name)."""
-    title = re.sub(r"^[✳◐◑◒◓⠂⠐·✻✽✶✢*]\s*", "", raw or "").strip()
+    title = re.sub(r"^[\u2800-\u28ff✳◐◑◒◓·✻✽✶✢*]\s*", "", raw or "").strip()  # spinners agents put in the title (any braille dot pattern)
     generic = {"", "terminal", "zsh", "-zsh", "bash", "login", prog.lower(), label.lower()}
     if title.lower() in generic or title.lower().startswith(("terminal", "zsh")):
         return os.path.basename(cwd.rstrip("/")) or "home"
@@ -632,7 +632,7 @@ def other_tabs(claimed_ttys, tab_titles, show_idle=lambda tty: False):
     for tty, (pid, ppid, cpu, args), cpu_sum in found:
         prog = agent_prog(pid, args)
         # a plain command running in a shell tab is still a "Shell" chat; known agents get their own identity
-        agent, label, level = KNOWN.get(prog, ("shell", "Shell", 0))
+        agent, label, level = KNOWN.get(prog, ("shell", terminal_label(), 0))  # "Terminal" / "PowerShell"
         starting = prog == "claude"
         if starting:
             agent, label, level = "claude-code", "Claude Code", 0
@@ -744,9 +744,73 @@ def info(d):
     return res
 
 
-DEFAULT_AGENTS = [
+DEFAULT_AGENTS = [  # what New chat offers when nothing is detected (and the order agents are offered in)
     {"id": "claude-code", "name": "Claude Code", "command": "claude"},
     {"id": "codex", "name": "Codex", "command": "codex"},
     {"id": "gemini", "name": "Gemini", "command": "gemini"},
-    {"id": "shell", "name": "Shell", "command": ""},
+    {"id": "shell", "name": "Terminal", "command": ""},
 ]
+# Agent CLIs New chat can offer, in default order: (id, name, command). Only those installed are shown.
+AGENT_CANDIDATES = [("claude-code", "Claude Code", "claude"), ("codex", "Codex", "codex"), ("gemini", "Gemini", "gemini"),
+                    ("cursor", "Cursor", "cursor-agent"), ("antigravity", "Antigravity", "agy"), ("copilot", "Copilot", "copilot"),
+                    ("opencode", "OpenCode", "opencode"), ("qwen", "Qwen Code", "qwen"), ("amp", "Amp", "amp"),
+                    ("crush", "Crush", "crush"), ("goose", "Goose", "goose"), ("grok", "Grok", "grok"), ("kiro", "Kiro", "kiro-cli"),
+                    ("droid", "Droid", "droid"), ("auggie", "Augment", "auggie"), ("kimi", "Kimi", "kimi"), ("aider", "Aider", "aider")]
+NEW_CHAT_MAX = 5  # choices in New chat, the terminal included (it's always last)
+
+
+def terminal_label():
+    """What people call the plain terminal on this platform."""
+    return "PowerShell" if os.name == "nt" else "Terminal"
+
+
+def _search_path():
+    """PATH plus the usual places agent CLIs install to (a background service starts with a minimal PATH)."""
+    extra = [f"{HOME}/.local/bin", "/opt/homebrew/bin", "/usr/local/bin", f"{HOME}/.npm-global/bin", f"{HOME}/.bun/bin",
+             f"{HOME}/.cargo/bin", f"{HOME}/.volta/bin", f"{HOME}/bin", f"{HOME}/.grok/bin"]
+    if os.name == "nt":
+        extra = [os.path.join(os.environ.get("APPDATA", ""), "npm"), os.path.join(os.environ.get("LOCALAPPDATA", ""), "Programs"),
+                 os.path.join(os.environ.get("LOCALAPPDATA", ""), "Microsoft", "WinGet", "Links"),
+                 os.path.join(os.environ.get("USERPROFILE", HOME), ".local", "bin"), os.path.join(os.environ.get("USERPROFILE", HOME), ".bun", "bin")]
+    nvm = sorted(glob.glob(f"{HOME}/.nvm/versions/node/*/bin"))[-1:]  # the newest nvm node
+    return os.pathsep.join([os.environ.get("PATH", "")] + extra + nvm)
+
+
+_installed_cache = {"t": 0.0, "v": {}}
+
+
+def installed(commands):
+    """{command: True/False}: is each program on this computer (cached for a minute)?"""
+    import shutil
+    if time.time() - _installed_cache["t"] > 60:
+        _installed_cache.update(t=time.time(), v={})
+    path, out = _search_path(), {}
+    for c in commands:
+        if c not in _installed_cache["v"]:
+            _installed_cache["v"][c] = bool(shutil.which(c, path=path))
+        out[c] = _installed_cache["v"][c]
+    return out
+
+
+def new_chat_agents(configured=None, recent=(), limit=NEW_CHAT_MAX):
+    """The choices New chat offers: agents installed here (config "agents" can set their launch commands or add
+    your own), the ones you used recently first, at most NEW_CHAT_MAX with the terminal last."""
+    by_id = {i: {"id": i, "name": n, "command": c} for i, n, c in AGENT_CANDIDATES}
+    order = [i for i, _, _ in AGENT_CANDIDATES]
+    for a in configured or []:  # your launch command (e.g. a wrapper) or an agent of your own
+        a = {**a, "id": a.get("id") or re.sub(r"[^a-z0-9]+", "-", str(a.get("name", "")).lower()).strip("-")}
+        if a["id"] in ("shell", "terminal", "powershell", "") or not a.get("command"):
+            continue  # the terminal is always added last, with this platform's name
+        by_id[a["id"]] = {**by_id.get(a["id"], {}), **{k: a[k] for k in ("id", "name", "command") if a.get(k)}}
+        if a["id"] not in order:
+            order.insert(0, a["id"])  # an agent of your own comes first
+    prog = lambda a: (a.get("command") or "").split()[0] if (a.get("command") or "").split() else ""
+    have = installed({prog(a) for a in by_id.values() if prog(a)})
+    mine = {a.get("id") for a in configured or [] if a.get("id")} | \
+        {re.sub(r"[^a-z0-9]+", "-", str(a.get("name", "")).lower()).strip("-") for a in configured or [] if not a.get("id")}
+    # agents in your config are your choice: always offered (their command may be a shell function or cmdlet)
+    found = [i for i in order if i in mine or have.get(prog(by_id[i]))]
+    rank = {aid: n for n, aid in enumerate(dict.fromkeys(recent))}
+    found.sort(key=lambda i: (rank.get(i, len(rank)), order.index(i)))
+    picked = [by_id[i] for i in (found[:limit - 1] if limit else found)]
+    return picked + [{"id": "shell", "name": terminal_label(), "command": ""}]
