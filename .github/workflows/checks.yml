@@ -144,6 +144,9 @@ jobs:
       - name: Windows — type into, read and Ctrl-C a real console (winconsole.py)
         if: runner.os == 'Windows'
         run: python tools/ci_winconsole_test.py
+      - name: Windows — Hailback's terminal actions on a console registered as a session
+        if: runner.os == 'Windows'
+        run: python tools/ci_windows_backend_test.py
       - name: Windows — New chat opens a terminal and passes the first message intact
         if: runner.os == 'Windows'
         shell: bash
