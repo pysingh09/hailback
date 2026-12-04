@@ -459,6 +459,8 @@ def other_tabs(claimed_ttys, tab_titles, show_idle=lambda tty: False):
             progs = procs
         pids = {p[0] for p in progs}
         main = next((p for p in progs if p[1] not in pids), progs[0])  # top of the foreground job
+        # an agent started through a wrapper or alias (`headroom wrap codex`, `npx`, a script) is the agent's chat
+        main = next((p for p in progs if _prog(p[3]) in KNOWN), main)
         found.append((tty, main, sum(p[2] for p in progs)))
     cwds = _cwds([m[0] for _, m, _ in found])
     out = []
