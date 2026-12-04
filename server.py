@@ -1455,10 +1455,20 @@ def ntfy_topic():
     return t if re.match(r"^[A-Za-z0-9_-]{1,64}$", t) else ""
 
 
+APP_OPEN = {}  # device kind (phone | desktop) -> when the app last polled while on screen
+
+
+def app_open(device):
+    """The app is on screen on that kind of device right now (it polls every 2 s only while visible)."""
+    return time.time() - APP_OPEN.get(device, 0) < 12
+
+
 def deliver(title, body, sid, urgent=False, only=None, device=None, endpoint=None):
     """Send one notification on the configured channels. Returns {channel: result}.
     device: only app subscriptions of that kind (phone | desktop), falling back to all if none.
     endpoint: only that one subscription (the device that pressed "Send a test")."""
+    if device and not endpoint and app_open(device):
+        return {"skipped": f"the app is open on the {device}; it plays its own sound"}  # like WhatsApp
     st = load_state()
     chans = only or channels(st)
     base = st.get("public_url") or (f"http://{_HOST}.local:{PORT}" if LAN else "")
@@ -1806,10 +1816,15 @@ def system_new_tab(command):
         activate
       end tell
       if hadWin then
+        tell application "Terminal" to set beforeTty to tty of selected tab of front window
         delay 0.2
         tell application "System Events" to tell process "Terminal" to keystroke "t" using command down
         delay 0.7
-        tell application "Terminal" to set t to selected tab of front window
+        tell application "Terminal"
+          set t to selected tab of front window
+          -- the keystroke can be dropped (locked screen, focus stolen): never type into the tab that was there
+          if (tty of t) is beforeTty then error "no new tab appeared"
+        end tell
       else
         tell application "Terminal" to set t to do script ""
         delay 0.5
@@ -1837,38 +1852,37 @@ def new_session(path, prompt, agent_id="claude-code"):
     agent = next((a for a in agents() if a["id"] == agent_id), None)
     if not agent:
         return {"ok": False, "error": "unknown agent"}
-    if not path:  # the default: a new tab exactly as the terminal would open one
-        tty, err = system_new_tab(agent.get("command") or "")
-        if not TTY_RE.match(tty):
-            # Keystrokes can't reach Terminal while the Mac is locked (or without Accessibility permission):
-            # open a new window instead, which Terminal does with its default profile and folder.
-            r = subprocess.run(["osascript", "-e", 'on run argv\n tell application "Terminal" to return tty of (do script (item 1 of argv))\nend run',
-                                agent.get("command") or ""], capture_output=True, text=True, timeout=15)
-            tty = r.stdout.strip()
-            _log(f"new tab via Cmd-T failed ({err[:80]}); opened a window instead")
-        if not TTY_RE.match(tty):
-            return {"ok": False, "error": "Terminal didn't open a new tab"}
-        return _after_open(tty, prompt, agent_id, agent.get("command") or "")
-    folders = {f["path"]: f for f in trusted_folders()}
-    if agent_id == "claude-code" and path not in folders:
-        return {"ok": False, "error": "that folder isn't one Claude Code already trusts"}
-    abspath = os.path.expanduser(path)
-    if not os.path.isdir(abspath) or not (path in folders or path.startswith("~/")):
-        return {"ok": False, "error": "folder not found"}
     command = agent.get("command") or ""
-    script = '''on run argv
-      tell application "Terminal"
-        set cmd to "cd " & quoted form of (item 1 of argv)
-        if (item 2 of argv) is not "" then set cmd to cmd & " && " & (item 2 of argv)
-        set t to do script cmd
-        return tty of t
-      end tell
-    end run'''
-    r = subprocess.run(["osascript", "-e", script, abspath, command], capture_output=True, text=True, timeout=15)
-    tty = r.stdout.strip()
+    if path:  # a chosen folder: the new tab starts there
+        folders = {f["path"]: f for f in trusted_folders()}
+        if agent_id == "claude-code" and path not in folders:
+            return {"ok": False, "error": "that folder isn't one Claude Code already trusts"}
+        abspath = os.path.expanduser(path)
+        if not os.path.isdir(abspath) or not (path in folders or path.startswith("~/")):
+            return {"ok": False, "error": "folder not found"}
+        import shlex
+        command = f"cd {shlex.quote(abspath)}" + (f" && {command}" if command else "")
+    # Like Terminal's own ⌘T: a new tab in the front window (Settings → New chats open in: Tab / Window).
+    # A window only when asked, or when keys can't reach Terminal (locked Mac, no Accessibility permission).
+    want = load_state().get("new_chat_in", "tab")
+    tty, why = "", ""
+    if want == "tab":
+        if mac_locked():
+            why = "the Mac is locked, so a tab can't be opened"
+        else:
+            tty, err = system_new_tab(command)
+            if not TTY_RE.match(tty):
+                tty, why = "", "Terminal didn't open a tab" + (" (allow Accessibility for the server's Python)" if "assistive" in err or "not allowed" in err else "")
+                _log(f"new tab failed ({err[:80]}); opening a window instead")
+    opened = "tab" if tty else "window"
+    if not tty:
+        r = subprocess.run(["osascript", "-e", 'on run argv\n tell application "Terminal" to return tty of (do script (item 1 of argv))\nend run',
+                            command], capture_output=True, text=True, timeout=15)
+        tty = r.stdout.strip()
     if not TTY_RE.match(tty):
-        return {"ok": False, "error": "Terminal didn't open a new window"}
-    return _after_open(tty, prompt, agent_id, command)
+        return {"ok": False, "error": "Terminal didn't open a new tab or window"}
+    res = _after_open(tty, prompt, agent_id, agent.get("command") or "")
+    return {**res, "opened_in": opened, **({"why": why} if why and want == "tab" else {})}
 
 
 # ---------- Windows console backend (winconsole.py; see docs/TERMINAL.md) ----------
@@ -2343,7 +2357,7 @@ def _push_info():
     st = load_state()
     return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(st["webpush"]),
             "app_push_available": bool(webpush), "active_channels": sorted(channels(st)), "terminal": TERMINAL,
-            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120))}
+            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": st.get("new_chat_in", "tab")}
 
 
 class H(BaseHTTPRequestHandler):
@@ -2403,7 +2417,7 @@ class H(BaseHTTPRequestHandler):
             return
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dash, X-Filename, If-None-Match, Authorization")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dash, X-Filename, If-None-Match, Authorization, X-Hb-Device, X-Hb-Visible")
         if self.headers.get("Access-Control-Request-Private-Network") == "true":
             self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Access-Control-Max-Age", "600")
@@ -2519,6 +2533,9 @@ class H(BaseHTTPRequestHandler):
             except Exception:
                 pass
         if self.path == "/api/sessions":
+            dev = self.headers.get("X-Hb-Device", "")
+            if dev in ("phone", "desktop") and self.headers.get("X-Hb-Visible") == "1":
+                APP_OPEN[dev] = time.time()
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
@@ -2761,6 +2778,8 @@ class H(BaseHTTPRequestHandler):
                     st.pop("push_hours", None)
                 if body.get("away_after") in (60, 120, 300, 600):
                     st["away_after"] = body["away_after"]
+                if body.get("new_chat_in") in ("tab", "window"):
+                    st["new_chat_in"] = body["new_chat_in"]
                 save_state(st)
             return self._send(200, json.dumps({"ok": True, "push": st["push"]}))
         if self.path == "/api/new":

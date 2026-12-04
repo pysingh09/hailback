@@ -1635,7 +1635,8 @@ async function newChat() {
       toast(`Opened a ${r.opened}${r.first_message_sent ? " with your first message" : ""}. It shows up here once it's running.`);
       return;
     }
-    pendingNew = { tty:r.tty, at:Date.now(), name:name || "the new tab" };
+    if (r.opened_in === "window" && r.why) toast(`Opened a new window: ${r.why}.`);
+    pendingNew = { tty:r.tty, at:Date.now(), name:name || (r.opened_in === "window" ? "the new window" : "the new tab") };
   };
   sheet("New chat", [
     `<div class="agent-chips" id="nc-agents" role="group" aria-label="Agent">${agentList.map(a =>
@@ -1786,6 +1787,7 @@ const IC = {
   archive:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="5" rx="1"/><path d="M5 9v10h14V9M10 13h4"/></svg>',
   check:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M4 12l5 5L20 6"/></svg>',
   mac:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg>',
+  plus:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 5v14M5 12h14"/></svg>',
   info:'<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><path d="M12 11v6M12 7.5v.5"/></svg>',
 };
 const CH_NAME = { auto:"Automatic", app:"This app", ntfy:"ntfy", both:"App + ntfy", off:"Off" };
@@ -1839,8 +1841,9 @@ function settingsHTML() {
     <section class="set-group"><h3>Sounds</h3><div class="set-list">
       <label class="set-row"><span class="ic" style="--icb:#c25b8f">${IC.sound}</span><span class="lbl">In-app sounds<small>While this app is open on this device</small></span>
         <input type="checkbox" class="switch" id="set-sound" ${soundOn() ? "checked" : ""} aria-label="In-app sounds"></label>
-      ${row("sound", "#e0a040", "When a chat needs you", SOUNDS[soundPick("blocked")].name, "snd-blocked")}
-      ${row("sound", "#3aa76d", "When a chat finishes", SOUNDS[soundPick("done")].name, "snd-done")}
+      ${row("sound", "#4f86d9", "In the chat you're reading", SOUNDS[soundPick("inchat")].name, "snd-inchat")}
+      ${row("sound", "#3aa76d", "Another chat replies or finishes", SOUNDS[soundPick("done")].name, "snd-done")}
+      ${row("sound", "#e0a040", "A chat needs you", SOUNDS[soundPick("blocked")].name, "snd-blocked")}
       ${row("sound", "#5a6472", "Volume", VOL_NAME[store.get("snd_vol", "medium")] || "Medium", "snd-vol")}
     </div><div class="set-foot">Picking a sound plays it. Sounds are saved on this device.</div></section>
     <section class="set-group"><h3>Microphone</h3><div class="set-list">
@@ -1859,6 +1862,7 @@ function settingsHTML() {
     <section class="set-group"><h3>Chats</h3><div class="set-list">
       ${row("archive", "#8a8f98", "Archived chats", archivedN || "None", "archived")}
       ${row("check", "#3aa76d", "Mark all as read", null, "readall")}
+      ${(d.terminal || "macos-terminal") === "macos-terminal" ? row("plus", "#4f86d9", "New chats open in", d.new_chat_in === "window" ? "A new window" : "A new tab", "newin") : ""}
     </div></section>
     <section class="set-group"><h3>About</h3><div class="set-list">
       ${row("mac", "#5a6472", hostName() || hostKind().replace(/^./, c => c.toUpperCase()), $("#stale").hidden ? "Connected" : "Not reachable", "none", " ")}
@@ -1880,9 +1884,11 @@ function wireSettings(board) {
       saveSetting({ push_hours:k === "always" ? "always" : k.split("-").map(Number) })]));
     else if (a === "away") sheet("Send to the phone after", Object.entries(AWAY).map(([k, l]) => [l + " away" + (String(d.away_after || 120) === k ? "  ✓" : ""), () =>
       saveSetting({ away_after:Number(k) })]));
-    else if (a === "snd-blocked" || a === "snd-done") {
-      const kind = a === "snd-done" ? "done" : "blocked", [key] = SOUND_FOR[kind];
-      sheet(kind === "done" ? "When a chat finishes" : "When a chat needs you", Object.entries(SOUNDS).map(([k, x]) => [x.name + (soundPick(kind) === k ? "  ✓" : ""), () => {
+    else if (a === "newin") sheet("New chats open in", [["A new tab in the front window (like ⌘T)" + (d.new_chat_in !== "window" ? "  ✓" : ""), () => saveSetting({ new_chat_in:"tab" })],
+      ["A new window" + (d.new_chat_in === "window" ? "  ✓" : ""), () => saveSetting({ new_chat_in:"window" })]]);
+    else if (a === "snd-blocked" || a === "snd-done" || a === "snd-inchat") {
+      const kind = { "snd-done":"done", "snd-inchat":"inchat" }[a] || "blocked", [key] = SOUND_FOR[kind];
+      sheet({ done:"Another chat replies or finishes", inchat:"In the chat you're reading", blocked:"A chat needs you" }[kind], Object.entries(SOUNDS).map(([k, x]) => [x.name + (soundPick(kind) === k ? "  ✓" : ""), () => {
         store.set(key, k); preview(k); lastSig = ""; render(); }]));
     }
     else if (a === "mic") {
@@ -3033,9 +3039,13 @@ const SOUNDS = {
   knock:   { name:"Knock knock",  f:() => [0, .16].forEach(t => tone(170, t, .12, .45, "triangle")) },
   ping:    { name:"Ping-pong",    f:() => [0, .22].forEach((t, i) => tone(i ? 1318.5 : 987.8, t, .32, .2)) },
   pop:     { name:"Pop",          f:() => tone(620, 0, .09, .32, "triangle") },
+  tick:    { name:"Soft tick",    f:() => { tone(1568, 0, .05, .14); tone(2093, .045, .06, .09); } },
+  nudge:   { name:"Nudge",        f:() => [0, .12].forEach((t, i) => tone(i ? 1174.7 : 880, t, .11, .2, "triangle")) },
   none:    { name:"None",         f:() => {} },
 };
-const SOUND_FOR = { blocked:["snd_need", "alarm"], done:["snd_done", "chime"] };  // event → [setting, default]
+// event → [setting, default]. Like WhatsApp while the app is open: a soft tick in the chat you're reading,
+// a nudge (and a banner) for other chats, the alarm when a chat needs you. System notifications only when it's closed.
+const SOUND_FOR = { blocked:["snd_need", "alarm"], done:["snd_done", "nudge"], inchat:["snd_inchat", "tick"] };
 const soundPick = kind => { const [k, d] = SOUND_FOR[kind]; const v = store.get(k, d); return SOUNDS[v] ? v : d; };
 function audioReady() { actx ||= new (window.AudioContext || window.webkitAudioContext)(); actx.resume(); return actx; }
 function preview(key) { audioReady(); setTimeout(() => SOUNDS[key]?.f(), 60); }
@@ -3046,7 +3056,13 @@ function play(kind) {
 
 /* ---------- alerts ---------- */
 function alertFor(s) {
-  play(s.state === "approval" || s.state === "needs_you" ? "blocked" : "done");
+  const asks = s.state === "approval" || s.state === "needs_you";
+  if (s.session_id === readingSid && !document.hidden) return play("inchat");  // you're looking at it
+  play(asks ? "blocked" : "done");
+  if (!document.hidden) {  // in-app banner for another chat; tap to open it
+    const head = s.state === "approval" ? "needs approval" : s.state === "needs_you" ? "needs you" : "replied";
+    toast(`${s.tab_title || s.name} ${head}`, () => openReader(s.session_id));
+  }
   if (!("Notification" in window) || Notification.permission !== "granted" || swReg) return;
   const head = s.state === "approval" ? "Needs approval" : s.state === "needs_you" ? "Needs you" : "Finished";
   const n = new Notification(`${head}: ${s.tab_title || s.name}`, { body:(s.last_reply||"").slice(-160), tag:s.session_id });
@@ -3057,6 +3073,8 @@ function alertFor(s) {
 /* Polling, done efficiently: ETag (an unchanged list costs a bodyless 304), paused while the app is
    hidden, exponential backoff while the Mac is unreachable. */
 let etag = null, clockSkew = 0, failures = 0, lastOkAt = 0;
+const replyCount = {};  // sid -> replies seen, for the in-chat tick
+let lastTickAt = 0;
 // The connected computer, by its own name ("Sam's MacBook Air"), remembered so offline messages can use it.
 function hostName() { try { return JSON.parse(store.get("host", "null"))?.name || ""; } catch { return ""; } }
 function hostKind() { try { return JSON.parse(store.get("host", "null"))?.kind || "computer"; } catch { return "computer"; } }
@@ -3185,7 +3203,9 @@ async function tick() {
   if (document.hidden && !firstLoad) return;
   let data;
   try {
-    const resp = await api("/api/sessions", { cache:"no-store", headers:etag ? { "If-None-Match":etag } : {} });
+    // which kind of device has the app on screen: the Mac then skips system notifications to it (sounds play here)
+    const hdr = { "X-Hb-Device":DEVICE, "X-Hb-Visible":document.hidden ? "0" : "1", ...(etag ? { "If-None-Match":etag } : {}) };
+    const resp = await api("/api/sessions", { cache:"no-store", headers:hdr });
     if (resp.status === 304 && lastData) {
       data = { ...lastData, now:Date.now() / 1000 + clockSkew };
     } else {
@@ -3199,6 +3219,10 @@ async function tick() {
     if (data.host) store.set("host", JSON.stringify(data.host));
   } catch (e) { failures++; showOffline(e); return; }
   data.sessions.forEach(s => {
+    const n = (s.claude_ts || []).length, was = replyCount[s.session_id];
+    if (!firstLoad && was !== undefined && n > was && s.session_id === readingSid && !document.hidden &&
+        s.state === "working" && Date.now() - lastTickAt > 1500) { lastTickAt = Date.now(); play("inchat"); }
+    replyCount[s.session_id] = n;
     const p = prevState[s.session_id];
     if (!firstLoad && p && p !== s.state) {
       freshUntil[s.session_id] = Date.now() + 1500;

@@ -34,3 +34,15 @@ providers.screen_text = lambda *a, **k: CASES["Codex: typed, Enter lost"][0]
 presses.clear()
 assert "still in its input box" in server._submit_check("/dev/ttys999", MSG, lambda: presses.append(1)) and len(presses) == 2
 print(f"submit check: ok ({len(CASES)} screens)")
+
+# no system notification to a device that has the app on screen (issue #19); tests still go through
+server.APP_OPEN.clear()
+server.APP_OPEN["phone"] = server.time.time()
+assert server.app_open("phone") and not server.app_open("desktop")
+r = server.deliver("t", "b", "", device="phone")
+assert "skipped" in r, r
+server.APP_OPEN["phone"] = server.time.time() - 60  # app closed or in the background: polls stop
+assert not server.app_open("phone")
+server.load_state = lambda: {"channel": "off"}
+assert "skipped" not in server.deliver("t", "b", "", device="phone", endpoint="x")
+print("no push while the app is open: ok")
