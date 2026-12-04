@@ -158,7 +158,7 @@ def terminal_action(fallback):
 
         @functools.wraps(fn)
         def inner(*a, **k):
-            return fn(*a, **k) if TERMINAL else fallback()
+            return fn(*a, **k) if TERMINAL else fallback(*a, **k)
         return inner
     return wrap
 
@@ -200,7 +200,7 @@ def pid_ttys():
     return m
 
 
-@terminal_action(lambda: {})
+@terminal_action(lambda *a, **k: {})
 def terminal_tabs():
     """tty -> tab title, cached 3s (osascript is ~100ms)."""
     if time.time() - _tabs_cache["t"] < 3:
@@ -785,7 +785,7 @@ def _sessions_uncached():
     return out
 
 
-@terminal_action(lambda: False)
+@terminal_action(lambda *a, **k: False)
 def focus_tab(tty):
     if not TTY_RE.match(tty):
         return False
@@ -808,7 +808,7 @@ def focus_tab(tty):
     return r.stdout.strip() == "ok"
 
 
-@terminal_action(lambda: NOT_AVAILABLE)
+@terminal_action(lambda *a, **k: NOT_AVAILABLE)
 def send_text(tty, text):
     """Type text into the session's Terminal tab, then Enter (like typing it there)."""
     if not TTY_RE.match(tty):
@@ -986,7 +986,7 @@ KEY_CODES = {"up": 126, "down": 125, "left": 123, "right": 124, "enter": 36, "es
              "space": 49, "backspace": 51}
 
 
-@terminal_action(lambda: False)
+@terminal_action(lambda *a, **k: False)
 def mac_locked():
     try:
         out = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=3).stdout
@@ -995,7 +995,7 @@ def mac_locked():
     return '"CGSSessionScreenIsLocked"=Yes' in out
 
 
-@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
+@terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
 def press_keys(sid, key):
     """A real key press in the session's tab (System Events): arrows, Enter, Esc, Tab, Shift+Tab, Space,
     Backspace, or one digit/letter. Focuses the tab, presses, then gives focus back to the app you were in.
@@ -1047,7 +1047,7 @@ def press_keys(sid, key):
     return {"ok": True}
 
 
-@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
+@terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
 def screen_choose(sid, index):
     """Pick option `index` of the menu on the tab's screen: arrow to it, then Enter (System Events).
     When the option is already the selected one, a plain Enter (do script) does it, which works locked too."""
@@ -1095,7 +1095,7 @@ def screen_choose(sid, index):
     return press_keys(sid, "enter")
 
 
-@terminal_action(lambda: False)
+@terminal_action(lambda *a, **k: False)
 def _type_in_tab(tty, text):
     """do script: types text plus Enter. Works while the Mac is locked (no System Events)."""
     r = subprocess.run(["osascript", "-e", '''on run argv
@@ -1163,7 +1163,7 @@ def answer_questions(sid, answers):
     return {"ok": res.get("ok", False), "error": res.get("error"), "via": how}
 
 
-@terminal_action(lambda: NOT_AVAILABLE)
+@terminal_action(lambda *a, **k: NOT_AVAILABLE)
 def press_key(sid, key):
     """Answer an open menu (permission prompt / question) by its option number."""
     if not re.match(r"^[1-9]$", key or ""):
@@ -1611,7 +1611,7 @@ def agents():
     return CONFIG.get("agents") or providers.DEFAULT_AGENTS
 
 
-@terminal_action(lambda: ('', NOT_AVAILABLE))
+@terminal_action(lambda *a, **k: ('', NOT_AVAILABLE))
 def system_new_tab(command):
     """Open a tab the way the terminal itself does (Terminal: Shell > New Tab, i.e. Cmd-T), so its own
     settings decide the profile and the starting folder ("New tabs open with"). With no window open,
@@ -1650,7 +1650,7 @@ def system_new_tab(command):
     return r.stdout.strip(), r.stderr.strip()[:160]
 
 
-@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
+@terminal_action(lambda *a, **k: windows_new_session(*a, **k) if os.name == "nt" else {'ok': False, 'error': NOT_AVAILABLE})
 def new_session(path, prompt, agent_id="claude-code"):
     agent = next((a for a in agents() if a["id"] == agent_id), None)
     if not agent:
@@ -1687,6 +1687,47 @@ def new_session(path, prompt, agent_id="claude-code"):
     if not TTY_RE.match(tty):
         return {"ok": False, "error": "Terminal didn't open a new window"}
     return _after_open(tty, prompt, agent_id, command)
+
+
+def windows_new_session(path, prompt, agent_id="claude-code"):
+    """New chat on Windows: a new Windows Terminal tab (or a PowerShell window) in the folder, running the agent.
+    The first message is passed on the command line (claude "message"), since typing into a Windows console
+    isn't implemented yet (docs/TERMINAL.md). The PowerShell script is sent Base64-encoded (-EncodedCommand),
+    so quotes, ; & % in the message can't break the command line."""
+    import base64, shutil
+    agent = next((a for a in agents() if a["id"] == agent_id), None)
+    if not agent:
+        return {"ok": False, "error": "unknown agent"}
+    if path:
+        folders = {f["path"]: f for f in trusted_folders()}
+        if agent_id == "claude-code" and path not in folders:
+            return {"ok": False, "error": "that folder isn't one Claude Code already trusts"}
+        folder = os.path.expanduser(path)
+        if not os.path.isdir(folder):
+            return {"ok": False, "error": "folder not found"}
+    else:
+        folder = HOME
+    command = (agent.get("command") or "").strip()
+    prompt = (prompt or "").strip()
+    q = lambda v: "'" + str(v).replace("'", "''") + "'"  # PowerShell single-quoted string
+    script = f"Set-Location -LiteralPath {q(folder)}"
+    if command:
+        script += f"; {command}" + (f" {q(prompt)}" if prompt and agent_id != "shell" else "")
+    encoded = base64.b64encode(script.encode("utf-16-le")).decode()
+    shell = shutil.which("pwsh") or shutil.which("powershell") or "powershell"
+    ps = [shell, "-NoLogo", "-NoExit", "-EncodedCommand", encoded]
+    wt = shutil.which("wt") or shutil.which("wt.exe")
+    try:
+        if wt:  # Windows Terminal: a tab in the most recent window
+            subprocess.Popen([wt, "-w", "0", "new-tab", "-d", folder] + ps, close_fds=True)
+            how = "Windows Terminal tab"
+        else:   # plain console window
+            subprocess.Popen(ps, cwd=folder, creationflags=getattr(subprocess, "CREATE_NEW_CONSOLE", 0x10), close_fds=True)
+            how = "PowerShell window"
+    except OSError as e:
+        return {"ok": False, "error": f"couldn't open a terminal ({e})"}
+    _log(f"new {agent_id} chat in a {how}")
+    return {"ok": True, "tty": "", "opened": how, "first_message_sent": bool(command and prompt and agent_id != "shell")}
 
 
 def _after_open(tty, prompt, agent_id, command):
@@ -1733,7 +1774,7 @@ def _after_open(tty, prompt, agent_id, command):
     return {"ok": True, "tty": tty}
 
 
-@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
+@terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
 def stop(sid):
     """Stop the current step. Claude Code: a real Esc key press (focus the tab, press Esc via
     System Events; needs Accessibility permission and an unlocked Mac). Anything else: Ctrl-C."""
@@ -1779,7 +1820,7 @@ def stop(sid):
     return {"ok": False, "error": "Esc was pressed but Claude is still working. Is the Mac locked?"}
 
 
-@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
+@terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
 def interrupt(sid):
     """Stop what's running in a tab, like pressing Ctrl-C (SIGINT to its foreground process group)."""
     s = next((x for x in sessions() if x["session_id"] == sid), None)
@@ -1813,7 +1854,7 @@ def _foreground_non_shell(tty):
     return procs
 
 
-@terminal_action(lambda: {'ok': False, 'error': NOT_AVAILABLE})
+@terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
 def end_session(sid):
     """Stop one Claude session (SIGTERM, like closing it normally) and close its tab
     when only the shell is left. Never force-kills anything."""

@@ -141,3 +141,26 @@ jobs:
           kill -0 $pid 2>/dev/null || { echo "::error::server exited"; cat server.log; exit 1; }
           [ "$code" = 200 ] || { echo "::error::page did not load"; cat server.log; exit 1; }
           kill $pid || true
+      - name: Windows — New chat opens a terminal and passes the first message intact
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cat > "$RUNNER_TEMP/agents.json" <<'JSON'
+          {"agents": [{"id": "test", "name": "Test", "command": "Set-Content -LiteralPath hailback-marker.txt -Encoding utf8 -Value"}]}
+          JSON
+          DASH_CONFIG="$RUNNER_TEMP/agents.json" python - <<'PY'
+          import os, sys, time
+          sys.argv = ["x", "7798"]; sys.path.insert(0, ".")
+          import server
+          msg = 'it\'s ; & % "quoted" ünïcode'
+          r = server.new_session("", msg, "test")
+          print("new_session ->", r)
+          assert r.get("ok"), r
+          marker = os.path.join(os.path.expanduser("~"), "hailback-marker.txt")
+          for _ in range(40):
+              if os.path.exists(marker): break
+              time.sleep(0.5)
+          got = open(marker, encoding="utf-8-sig").read().strip() if os.path.exists(marker) else None
+          print("marker:", repr(got))
+          assert got == msg, f"first message arrived as {got!r}"
+          PY
