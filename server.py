@@ -831,6 +831,45 @@ def focus_tab(tty):
     return r.stdout.strip() == "ok"
 
 
+INPUT_BUSY = re.compile(r"esc to interrupt|Working \(|Thinking|✻|· esc", re.I)
+
+
+def _unsent(tty, text):
+    """True if `text` still sits in the agent's input box: it starts on an input line (› > ❯) among the last
+    lines of the screen, and the agent isn't working (a working agent took it, or queued it itself). An Enter
+    in an empty box does nothing, so a wrong guess only costs a harmless extra Enter."""
+    snippet = re.sub(r"\s+", " ", text).strip()[:20]
+    rows = [r for r in providers.screen_text(tty, lines=40, max_age=0).splitlines() if r.strip()]
+    tail = rows[-6:]
+    if not snippet or any(INPUT_BUSY.search(r) for r in tail):
+        return False
+    at = max((i for i, r in enumerate(tail) if re.match(r"^[\s│┃]*[›>❯]\s", r) and snippet in re.sub(r"\s+", " ", r)),
+             default=-1)
+    # a reply below it (Codex "•", Claude "⏺") means it was taken and already answered
+    return at >= 0 and not any(re.match(r"^\s*[•⏺]", r) for r in tail[at + 1:])
+
+
+def _menu_open(tab):
+    """A menu drawn on screen (update prompt, folder trust...): typed text would pick an option instead."""
+    if tab.get("agent") == "shell" or not tab.get("tty"):
+        return False
+    return bool(providers.screen_menu(providers.screen_text(tab["tty"], lines=60, max_age=0)))
+
+
+def _submit_check(tty, text, enter):
+    """After typing into an agent, make sure the message was submitted: press Enter again (up to twice) while it
+    still sits in the input box. Returns "ok" or an explanation for the app."""
+    for _ in range(2):
+        time.sleep(1.0)
+        if not _unsent(tty, text):
+            return "ok"
+        enter()
+    time.sleep(1.0)
+    if _unsent(tty, text):
+        return "typed into the tab, but the agent didn't take it: it's still in its input box (press Enter there)"
+    return "ok"
+
+
 @terminal_action(lambda *a, **k: NOT_AVAILABLE)
 def send_text(tty, text):
     """Type text into the session's Terminal tab, then Enter (like typing it there)."""
@@ -851,6 +890,10 @@ def send_text(tty, text):
         return "empty message"
     if len(text) > 4000:
         return "message too long (4000 characters max)"
+    if _menu_open(tab):
+        return "a menu is open in that tab: answer it first (its options are shown in the chat)"
+    # agents read a fast burst of text as a paste, and an Enter right behind a long one becomes part of it
+    gap = f"{min(0.5 + len(text) / 300, 1.5):.2f}"
     script = '''on run argv
       tell application "Terminal"
         repeat with w in windows
@@ -861,7 +904,7 @@ def send_text(tty, text):
                 -- Claude Code: the newline that do script appends can land as a pasted line break;
                 -- a separate empty do script is a real Enter, which submits. A shell already ran it.
                 if (item 3 of argv) is "1" then
-                  delay 0.5
+                  delay (item 4 of argv) as number
                   do script "" in t
                 end if
                 return "ok"
@@ -872,8 +915,11 @@ def send_text(tty, text):
       end tell
       return "tab not found"
     end run'''
-    r = subprocess.run(["osascript", "-e", script, tty, text, enter_twice], capture_output=True, text=True, timeout=8)
-    return r.stdout.strip() or r.stderr.strip()[:200]
+    r = subprocess.run(["osascript", "-e", script, tty, text, enter_twice, gap], capture_output=True, text=True, timeout=10)
+    res = r.stdout.strip() or r.stderr.strip()[:200]
+    if res == "ok" and enter_twice == "1":
+        res = _submit_check(tty, text, lambda: _type_in_tab(tty, ""))
+    return res
 
 
 # ---------- message queue ----------
@@ -1819,14 +1865,18 @@ def _win_send_text(tty, text):
         return "empty message"
     if len(text) > 4000:
         return "message too long (4,000 characters max)"
+    if _menu_open(tab):
+        return "a menu is open in that tab: answer it first (its options are shown in the chat)"
     ok, err = _win_type(tty, text)
     if not ok:
         return err or "couldn't type into the tab"
-    time.sleep(0.3)
+    time.sleep(min(0.3 + len(text) / 300, 1.5))  # an Enter right behind a long burst can count as part of it
     ok, err = _win_keys(tty, "enter")
     if ok and enter_twice:
         time.sleep(0.5)
         ok, err = _win_keys(tty, "enter")
+    if ok and tab.get("agent") != "shell":
+        return _submit_check(tty, text, lambda: _win_keys(tty, "enter"))
     return "ok" if ok else (err or "couldn't press Enter")
 
 
