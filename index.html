@@ -682,6 +682,7 @@
   pre.sh-out { max-width:76ch; margin:0 auto 18px; background:color-mix(in srgb, var(--fg) 5%, var(--bg)); border-left:3px solid var(--line);
                border-radius:0 8px 8px 0; padding:9px 12px; font:12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color:var(--dim);
                white-space:pre; max-height:420px; overflow:auto; }
+  .agent-live pre { margin:0; padding:8px 12px; font:12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--bg); }
   .sh-live { max-width:76ch; margin:0 auto 18px; border:1px solid color-mix(in srgb, var(--work) 45%, var(--line)); border-radius:10px; overflow:hidden; }
   .sh-live-h { display:flex; align-items:center; gap:7px; padding:6px 12px; font-size:12px; color:var(--work); background:color-mix(in srgb, var(--work) 10%, var(--panel)); }
   .sh-live-h .dot { width:7px; height:7px; border-radius:50%; background:var(--work); animation:breathe 1.4s infinite; }
@@ -707,12 +708,6 @@
   details.step ul.todos { list-style:none; margin:0 0 6px; padding:0; } details.step ul.todos li { margin:2px 0; color:var(--dim); }
   details.step ul.todos li.done { text-decoration:line-through; color:var(--faint); } details.step ul.todos li.now { color:var(--fg); font-weight:600; }
   #reader.dropping #thread { outline:2px dashed var(--work); outline-offset:-8px; }
-  /* live copy of the Terminal tab while an agent works */
-  .r-live { max-width:calc(76ch + 40px); margin:0 auto 6px; border:1px solid color-mix(in srgb, var(--work) 45%, var(--line)); border-radius:10px; overflow:hidden; }
-  .r-live .h { display:flex; align-items:center; gap:7px; padding:4px 10px; font-size:11.5px; color:var(--work); background:color-mix(in srgb, var(--work) 10%, var(--panel)); user-select:none; -webkit-user-select:none; }
-  .r-live .h .dot { width:7px; height:7px; border-radius:50%; background:var(--work); animation:breathe 1.4s infinite; }
-  .r-live pre { margin:0; padding:6px 10px; font:11.5px/1.4 ui-monospace, "SF Mono", Menlo, monospace; color:var(--fg); background:var(--bg);
-                white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; max-height:34vh; }
   .sh-ready { max-width:76ch; margin:4px auto 12px; display:flex; align-items:center; gap:8px; font:13px ui-monospace, "SF Mono", Menlo, monospace; color:var(--faint); }
   .sh-caret { display:inline-block; width:8px; height:15px; background:var(--idle); animation:blink 1.1s steps(1) infinite; }
   .sh-hint { font-family:inherit; font-size:11.5px; }
@@ -942,7 +937,6 @@
     </div>
     <div id="thread"></div>
     <button class="newmsg" id="newmsg" hidden>New messages ↓</button>
-    <div id="r-live" class="r-live" hidden><div class="h"><span class="dot"></span>Terminal · live</div><pre></pre></div>
     <div id="r-appr" hidden></div>
     <div class="r-compose">
       <div id="r-mac" hidden></div>
@@ -1324,9 +1318,10 @@ function chatsSkeleton() {
 }
 /* Bottom sheet. items: [label, fn, {danger}] or raw HTML strings */
 function sheet(title, items, onRender) {
-  closeSheet();
+  if (!$("#sheet")) sheetReturn = document.activeElement;  // a popup replacing another keeps the original focus to return to
+  closeSheet(false);
   const bg = document.createElement("div"); bg.className = "sheet-bg"; bg.id = "sheet-bg";
-  const sh = document.createElement("div"); sh.className = "sheet"; sh.id = "sheet"; sh.setAttribute("role", "dialog"); sh.setAttribute("aria-label", title);
+  const sh = document.createElement("div"); sh.className = "sheet"; sh.id = "sheet"; sh.setAttribute("role", "dialog"); sh.setAttribute("aria-modal", "true"); sh.setAttribute("aria-label", title);
   const fns = [];
   sh.innerHTML = `<h3>${esc(title)}</h3>` + items.filter(Boolean).map(it => {
     if (typeof it === "string") return it;
@@ -1377,8 +1372,41 @@ function chatActions(sid, fromReader) {
   });
 }
 const openSheet = sid => chatActions(sid, false);
-function closeSheet() { $("#sheet")?.remove(); $("#sheet-bg")?.remove(); }
-document.addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
+let sheetReturn = null;  // what had focus before a popup opened; it gets focus back when the popup closes
+function closeSheet(restore = true) {
+  if (!$("#sheet")) return;
+  $("#sheet").remove(); $("#sheet-bg")?.remove();
+  if (restore && sheetReturn?.isConnected) sheetReturn.focus({ preventScroll:true });
+  if (restore) sheetReturn = null;
+}
+// Esc closes only the top layer: command menu → popup → session info → full screen → the open chat
+document.addEventListener("keydown", e => {
+  if (e.key !== "Escape" || e.defaultPrevented || e.isComposing) return;
+  const top = !$("#slash").hidden ? () => { $("#slash").hidden = true; }
+    : !$("#cmpl").hidden ? hideCmpl
+    : $("#sheet") ? closeSheet
+    : document.querySelector(".info-page") ? () => document.querySelector(".info-page").remove()
+    : termOn() ? exitTerm
+    : readingSid ? closeReader : null;
+  if (top) { e.preventDefault(); top(); }
+});
+// Tab stays inside an open popup (it's modal); ↑/↓ move between its options
+document.addEventListener("keydown", e => {
+  const box = $("#sheet") || document.querySelector(".info-page");
+  if (box && (e.key === "ArrowDown" || e.key === "ArrowUp") && document.activeElement?.tagName === "BUTTON" && box.contains(document.activeElement)) {
+    const bs = [...box.querySelectorAll("button:not([disabled])")].filter(el => el.offsetParent !== null);
+    const i = bs.indexOf(document.activeElement);
+    bs[(i + (e.key === "ArrowDown" ? 1 : -1) + bs.length) % bs.length]?.focus();
+    e.preventDefault(); return;
+  }
+  if (e.key !== "Tab" || !box) return;
+  const f = [...box.querySelectorAll('button:not([disabled]), input:not([type=hidden]):not([hidden]), textarea:not([hidden]), select, a[href], [tabindex]:not([tabindex="-1"])')]
+    .filter(el => el.offsetParent !== null);
+  if (!f.length) return;
+  const i = f.indexOf(document.activeElement);
+  if (e.shiftKey && (i <= 0)) { e.preventDefault(); f[f.length - 1].focus(); }
+  else if (!e.shiftKey && (i === -1 || i === f.length - 1)) { e.preventDefault(); f[0].focus(); }
+});
 
 
 
@@ -1461,7 +1489,6 @@ $("#r-text").addEventListener("keydown", e => {
   if (e.key === "Tab" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) { if (open) sh.pick(sh.at); else tabComplete(); }
   else if (open && (e.key === "ArrowDown" || e.key === "ArrowUp")) { sh.at += e.key === "ArrowDown" ? 1 : -1; paintCmpl(); }
   else if (open && e.key === "Enter") sh.pick(sh.at);
-  else if (open && e.key === "Escape") hideCmpl();
   else if ((e.key === "ArrowRight" || e.key === "End") && atEnd && sh.rest) acceptSuggest();
   else return;
   e.preventDefault(); e.stopImmediatePropagation();
@@ -1845,7 +1872,6 @@ function renderInfo(pg, sid, d) {
 }
 $("#r-title").onclick = () => readingSid && openInfo(readingSid);
 $("#r-title").onkeydown = e => { if ((e.key === "Enter" || e.key === " ") && readingSid) { e.preventDefault(); openInfo(readingSid); } };
-document.addEventListener("keydown", e => { if (e.key === "Escape") document.querySelector(".info-page")?.remove(); });
 
 /* ---------- settings (WhatsApp-style) ---------- */
 const APP_VERSION = "2026.12.03";
@@ -2375,7 +2401,6 @@ document.addEventListener("fullscreenchange", () => { if (!document.fullscreenEl
 document.addEventListener("keydown", e => {
   const typing = /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName) || e.target.isContentEditable;
   const overlay = document.querySelector(".info-page, #sheet");
-  if (e.key === "Escape" && termOn() && !overlay) { e.preventDefault(); e.stopPropagation(); exitTerm(); return; }
   if (!e.altKey && !e.metaKey && !e.ctrlKey && (e.key === "f" || e.key === "F") && !typing && !overlay && readingSid && isDesktop()) {
     e.preventDefault(); termOn() ? exitTerm() : enterTerm(); return;
   }
@@ -2753,10 +2778,22 @@ function stepHTML(t, running) {
 
 /* live terminal strip: the last lines of the real Terminal tab, refreshed every second while the agent works */
 let liveTimer = null, liveBusy = false;
+// The live terminal is part of the conversation: the newest item in the thread, styled like a shell chat's
+// Live block, scrolling with the chat. It goes away when the step ends (the reply takes its place).
+const liveNode = Object.assign(document.createElement("div"), { className:"sh-live agent-live",
+  innerHTML:'<div class="sh-live-h"><span class="dot"></span><span class="lv-t">Live terminal</span></div><pre> </pre>' });
+function placeLive() {  // after every repaint of the thread, put the live block back at its end
+  const s = findS(readingSid), th = $("#thread");
+  // agents without a transcript (Gemini, Cursor…) already show their screen as a Live block in the thread
+  const show = !!s && liveOn() && s.state === "working" && s.agent !== "shell" && hasTranscript(s);
+  if (!show) { liveNode.remove(); return false; }
+  liveNode.querySelector(".lv-t").textContent = `Live · ${s.agent_label || (s.agent === "claude-code" ? "Claude Code" : s.agent) || "terminal"}`;
+  if (liveNode.parentNode !== th || th.lastElementChild !== liveNode) th.append(liveNode);
+  return true;
+}
 async function liveTick() {
-  const s = findS(readingSid), box = $("#r-live");
-  const show = !!s && liveOn() && s.state === "working" && s.agent !== "shell";
-  box.hidden = !show;
+  const s = findS(readingSid), box = liveNode;
+  const show = placeLive();
   if (!show || liveBusy) return;
   liveBusy = true;
   try {
@@ -2770,9 +2807,10 @@ async function liveTick() {
       if (top > 0 && /^\s*[─━╭]{8,}/.test(lines[top - 1])) lines = lines.slice(0, top - 1);
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
     }
-    const pre = box.querySelector("pre"), pinned = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 24;
-    pre.innerHTML = paintOutput(lines.slice(-80).join("\n") || " ");
-    if (pinned) pre.scrollTop = pre.scrollHeight;  // follow the end, unless you scrolled up to read
+    const th = $("#thread"), pinned = th.scrollHeight - th.scrollTop - th.clientHeight < 120;
+    box.querySelector("pre").innerHTML = paintOutput(lines.slice(-60).join("\n") || " ");
+    placeLive();
+    if (pinned) th.scrollTop = th.scrollHeight;  // follow the end, unless you scrolled up to read
   } catch {} finally { liveBusy = false; }
 }
 // the agent's status line can change without new messages (after /model, a mode switch): refresh it while open
@@ -2870,6 +2908,7 @@ async function loadThread(force) {
   openFolds.forEach(i => folds[i] && (folds[i].open = true));
   th.querySelectorAll("details.step").forEach(d => { if (stepOpen.has(d.dataset.k)) d.open = stepOpen.get(d.dataset.k); });
 
+  placeLive();
   if (firstPaint || atBottom) { th.scrollTop = th.scrollHeight; $("#newmsg").hidden = true; }
   else { th.scrollTop = prevTop; if (grew) $("#newmsg").hidden = false; }
 }
@@ -2960,7 +2999,6 @@ $("#r-end-yes").onclick = async () => {
   setTimeout(() => { if (readingSid === sid) closeReader(); }, res.closed ? 1500 : 6000);
 };
 wireComposer($("#r-text"), () => readingSid);
-document.addEventListener("keydown", e => { if (e.key === "Escape" && readingSid) closeReader(); });
 window.addEventListener("hashchange", () => { const m = location.hash.match(/^#s=([0-9a-f-]{36})$/); showReader(m ? m[1] : null); });
 
 async function focusTab(tty) {
