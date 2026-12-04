@@ -24,13 +24,13 @@ def open_console(title, command=""):
     subprocess.run(["cmd", "/c", "start", "", "/D", work, "powershell", "-NoLogo", "-NoProfile", "-NoExit", "-Command", script])
 
 
-def find(title, secs=30):
+def find(title, secs=30, ready=lambda x: True):
     for _ in range(secs * 2):
         server._win_titles["t"] = 0
         server.invalidate_sessions()
         hit = next((x for x in server.sessions(max_age=0) if title in (x.get("tab_title") or "") or
                     title in server.terminal_tabs().get(x["tty"], "")), None)
-        if hit:
+        if hit and ready(hit):
             return hit
         time.sleep(0.5)
     print("consoles:", json.dumps({t: [r[3][:80] for r in c["procs"]] for t, c in providers.windows_consoles(0).items()}, indent=1))
@@ -52,7 +52,7 @@ assert open(os.path.join(work, "typed.txt"), encoding="utf-8-sig").read().strip(
 print("shell tab: listed, folder, typing: ok")
 
 open_console("hb-ci-ping", "ping -t 127.0.0.1")
-ping = find("hb-ci-ping")
+ping = find("hb-ci-ping", ready=lambda x: x["program"] == "ping")  # the title is set before ping starts
 print("ping tab:", ping["tty"], ping["program"], ping["state"], ping.get("last_cmd", ""))
 assert ping["program"] == "ping" and ping["state"] == "working", ping
 # a console whose tree holds a Claude Code session (here: pretend ping is one) is that session's, not a second chat
