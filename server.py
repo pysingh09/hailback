@@ -137,17 +137,25 @@ def access_ok(jwt):
     except Exception:
         return False
 HERE = os.path.dirname(os.path.abspath(__file__))
-TTY_RE = re.compile(r"^/dev/ttys\d{3}$")
+TTY_RE = re.compile(r"^win:\d+$" if os.name == "nt" else r"^/dev/ttys\d{3}$")  # Windows: the agent's console, by process id
 
 # ---------- terminal backend ----------
 # Every action that drives the terminal app is marked @terminal_action. Together they are the interface a
 # terminal backend must provide (docs/TERMINAL.md). Today the only backend is macOS Terminal.app (AppleScript /
 # System Events). Elsewhere each action returns its usual failure with NOT_AVAILABLE, so the dashboard still
 # runs (sessions, transcripts, push) without pretending it can type into a terminal. Windows: issue #1.
-TERMINAL = "macos-terminal" if sys.platform == "darwin" else None
+TERMINAL = "macos-terminal" if sys.platform == "darwin" else "windows-console" if os.name == "nt" else None
 NOT_AVAILABLE = (f"controlling the terminal isn't available on {sys.platform} yet "
                  "(macOS Terminal only for now; see github.com/pysingh09/hailback/issues/1)")
 TERMINAL_ACTIONS = []
+WINDOWS_ACTIONS = {}  # action name -> Windows console implementation (registered below with @windows_action)
+
+
+def windows_action(name):
+    def wrap(fn):
+        WINDOWS_ACTIONS[name] = fn
+        return fn
+    return wrap
 
 
 def terminal_action(fallback):
@@ -158,7 +166,11 @@ def terminal_action(fallback):
 
         @functools.wraps(fn)
         def inner(*a, **k):
-            return fn(*a, **k) if TERMINAL else fallback(*a, **k)
+            if TERMINAL == "macos-terminal":
+                return fn(*a, **k)
+            if TERMINAL == "windows-console" and fn.__name__ in WINDOWS_ACTIONS:
+                return WINDOWS_ACTIONS[fn.__name__](*a, **k)
+            return fallback(*a, **k)
         return inner
     return wrap
 
@@ -191,6 +203,16 @@ def alive(pid):
 
 
 def pid_ttys():
+    if os.name == "nt":  # no ttys: each agent is reached through its own console (winconsole.py)
+        m = {}
+        for f in glob.glob(f"{SESS_DIR}/*.json"):
+            try:
+                pid = int(os.path.basename(f)[:-5])
+            except ValueError:
+                continue
+            if alive(pid):
+                m[pid] = f"win:{pid}"
+        return m
     out = subprocess.run(["ps", "-axo", "pid=,tty="], capture_output=True, text=True).stdout
     m = {}
     for line in out.splitlines():
@@ -1687,6 +1709,168 @@ def new_session(path, prompt, agent_id="claude-code"):
     if not TTY_RE.match(tty):
         return {"ok": False, "error": "Terminal didn't open a new window"}
     return _after_open(tty, prompt, agent_id, command)
+
+
+# ---------- Windows console backend (winconsole.py; see docs/TERMINAL.md) ----------
+_win_titles = {"t": 0, "v": {}}
+
+
+def _win(cmd, tty, *args, stdin=None, timeout=15):
+    """Run the winconsole helper against the console of tab `tty` ("win:<pid>"). Returns (ok, stdout, error)."""
+    if not TTY_RE.match(tty or ""):
+        return False, "", "tab not found"
+    helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "winconsole.py")
+    try:
+        r = subprocess.run([sys.executable, helper, cmd, tty[4:], *map(str, args)], input=stdin, capture_output=True,
+                           timeout=timeout, creationflags=0x8)  # DETACHED_PROCESS: the helper has no console of its own
+    except (OSError, subprocess.SubprocessError) as e:
+        return False, "", str(e)[:200]
+    return r.returncode == 0, r.stdout.decode("utf-8", "replace"), r.stderr.decode("utf-8", "replace").strip()[:200]
+
+
+def _win_keys(tty, *keys):
+    ok, _, err = _win("keys", tty, *keys)
+    return ok, err
+
+
+def _win_type(tty, text):
+    ok, _, err = _win("type", tty, "-", stdin=text.encode("utf-8"))
+    return ok, err
+
+
+@windows_action("terminal_tabs")
+def _win_terminal_tabs():
+    if time.time() - _win_titles["t"] < 3:
+        return _win_titles["v"]
+    ttys = list(pid_ttys().values())
+    v = {}
+    if ttys:
+        ok, out, _ = _win("title", ttys[0], *[t[4:] for t in ttys[1:]])
+        for line in out.splitlines():
+            pid, _, title = line.partition("\t")
+            if pid.isdigit():
+                v[f"win:{pid}"] = title
+    _win_titles.update(t=time.time(), v=v)
+    return v
+
+
+@windows_action("focus_tab")
+def _win_focus_tab(tty):
+    return False  # Windows Terminal has no way to select a tab from outside; "Open tab" is Mac-only in the app
+
+
+@windows_action("send_text")
+def _win_send_text(tty, text):
+    if not TTY_RE.match(tty or ""):
+        return "bad tty"
+    tab = next((x for x in sessions() if x["tty"] == tty), None)
+    if not tab:
+        return "that tab isn't listed in the dashboard"
+    enter_twice = tab.get("agent") != "shell"
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    if text.lstrip().startswith("/"):
+        enter_twice = False  # a second Enter would confirm a slash command's menu
+    text = re.sub(r"\s*\n\s*", " ", text).strip()
+    if not text:
+        return "empty message"
+    if len(text) > 4000:
+        return "message too long (4,000 characters max)"
+    ok, err = _win_type(tty, text)
+    if not ok:
+        return err or "couldn't type into the tab"
+    time.sleep(0.3)
+    ok, err = _win_keys(tty, "enter")
+    if ok and enter_twice:
+        time.sleep(0.5)
+        ok, err = _win_keys(tty, "enter")
+    return "ok" if ok else (err or "couldn't press Enter")
+
+
+@windows_action("_type_in_tab")
+def _win_type_in_tab(tty, text):
+    ok, _ = _win_type(tty, text)
+    return ok and _win_keys(tty, "enter")[0]
+
+
+@windows_action("press_key")
+def _win_press_key(sid, key):
+    if not re.match(r"^[1-9]$", key or ""):
+        return "bad option"
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return "that session is no longer running"
+    if s.get("agent") == "claude-code" and s["state"] != "approval":
+        return "that session isn't showing a menu any more"
+    ok, err = _win_keys(s["tty"], key)
+    return "ok" if ok else (err or "couldn't press the key")
+
+
+@windows_action("press_keys")
+def _win_press_keys(sid, key):
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    if key in ("up", "down", "left", "right", "enter", "esc", "tab", "shift-tab", "space", "backspace") or re.match(r"^[0-9]$", key or ""):
+        ok, err = _win_keys(s["tty"], key)
+    elif re.match(r"^[A-Za-z]$", key or ""):
+        ok, err = _win_type(s["tty"], key)
+    else:
+        return {"ok": False, "error": "unknown key"}
+    return {"ok": ok, "error": None if ok else err}
+
+
+@windows_action("screen_choose")
+def _win_screen_choose(sid, index):
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    if not menu:
+        return {"ok": False, "error": "the menu isn't on screen any more"}
+    if not (0 <= index < len(menu["options"])):
+        return {"ok": False, "error": "no such option"}
+    cur = menu.get("selected", 0) if menu.get("selected", -1) >= 0 else 0
+    steps = index - cur
+    keys = (["down"] * steps if steps > 0 else ["up"] * -steps) + ["enter"]
+    ok, err = _win_keys(s["tty"], *keys)
+    return {"ok": ok, "error": None if ok else err}
+
+
+@windows_action("mac_locked")
+def _win_locked():
+    return False  # console input doesn't need an unlocked screen
+
+
+@windows_action("stop")
+def _win_stop(sid):
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s or not TTY_RE.match(s.get("tty") or ""):
+        return {"ok": False, "error": "that tab is no longer listed"}
+    if s.get("agent") == "claude-code":
+        ok, err = _win_keys(s["tty"], "esc")  # like pressing Esc: stops the current step
+        return {"ok": ok, "error": None if ok else err}
+    return _win_interrupt(sid)
+
+
+@windows_action("interrupt")
+def _win_interrupt(sid):
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s or not TTY_RE.match(s.get("tty") or ""):
+        return {"ok": False, "error": "that tab is no longer listed"}
+    ok, _, err = _win("ctrlc", s["tty"])
+    return {"ok": ok, "error": None if ok else err}
+
+
+@windows_action("end_session")
+def _win_end_session(sid):
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return {"ok": False, "error": "That session is no longer running."}
+    pid = int(s["tty"][4:]) if TTY_RE.match(s.get("tty") or "") else s.get("pid")
+    r = subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True, text=True, timeout=15)
+    if r.returncode != 0 and alive(pid):
+        return {"ok": False, "error": "couldn't end it: " + (r.stderr or r.stdout).strip()[:120]}
+    return {"ok": True, "closed": False, "detail": "Ended. Windows Terminal closes the tab if its profile is set to close when the program exits."}
 
 
 def windows_new_session(path, prompt, agent_id="claude-code"):

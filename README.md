@@ -65,7 +65,7 @@ with tap-to-approve buttons.
 
 ## Requirements
 
-- macOS with **Terminal.app** (iTerm2 and tmux aren't supported yet)
+- macOS with **Terminal.app** (iTerm2 and tmux aren't supported yet), or Windows with Windows Terminal (early, see below)
 - **Python 3.9+**. The one that comes with macOS (`/usr/bin/python3`) is enough for the core.
 - At least one agent CLI, e.g. [Claude Code](https://docs.claude.com/en/docs/claude-code) or Codex
 
@@ -98,6 +98,21 @@ launchctl kickstart -k gui/$(id -u)/local.hailback   # if you installed the back
 ```
 
 Your settings, chats and keys are stored outside this folder, so updating never touches them.
+
+### Windows (early)
+
+Windows 10/11 with [Windows Terminal](https://aka.ms/terminal) and Python 3.9+ from python.org:
+
+```powershell
+git clone https://github.com/pysingh09/hailback.git; cd hailback
+python server.py        # then open http://127.0.0.1:7788
+```
+
+Claude Code sessions are listed and you can reply, approve, use menus, Stop and start New chats; it types
+into each agent's console directly, so no window has to be in front. Not yet on Windows: listing other
+programs' tabs (Codex, Gemini, shells) and the background service. To start it at login, run once:
+`schtasks /Create /SC ONLOGON /TN Hailback /TR "pythonw C:\path\to\hailback\server.py"`.
+Feedback in [issue #1](https://github.com/pysingh09/hailback/issues/1) is very welcome.
 
 ### Permissions
 

@@ -4,8 +4,10 @@ Hailback drives the terminal app to type replies, press keys, read the screen an
 Every function that does this is marked `@terminal_action` in `server.py` (see `TERMINAL_ACTIONS`). Together
 they are the interface a terminal backend has to provide.
 
-Today the only backend is **macOS Terminal.app** (`TERMINAL = "macos-terminal"`), using AppleScript and System
-Events. On other systems `TERMINAL` is `None`: the dashboard still runs (sessions from transcripts, status,
+There are two backends: **macOS Terminal.app** (`TERMINAL = "macos-terminal"`, AppleScript and System Events) and
+the **Windows console** (`TERMINAL = "windows-console"`, `winconsole.py`: attaches to an agent's console and uses
+the console input/output functions; works in Windows Terminal tabs and console windows, no focus or unlocked
+screen needed). Windows implementations are registered with `@windows_action`. On other systems `TERMINAL` is `None`: the dashboard still runs (sessions from transcripts, status,
 push notifications, history), and each action returns its normal failure with a clear "isn't available on this
 system yet" message. Settings → About → Terminal control shows which backend is active.
 
@@ -13,28 +15,30 @@ Windows support is tracked in [issue #1](https://github.com/pysingh09/hailback/i
 
 ## The interface
 
-| Action (`server.py`) | What it does | macOS Terminal (today) | Windows (proposed, untested) |
+| Action (`server.py`) | What it does | macOS Terminal | Windows console (`winconsole.py`, CI-tested) |
 |---|---|---|---|
-| `terminal_tabs()` | tty → tab title for every open tab | AppleScript over Terminal windows/tabs | `psutil` process tree + console window titles |
-| `focus_tab(tty)` | bring a tab to the front | AppleScript `set selected` | Windows Terminal / console window activation |
-| `send_text(tty, text)` | type a message and press Enter | `do script … in tab` (+ a second Enter) | console input functions (`WriteConsoleInput`) on the agent's console |
+| `terminal_tabs()` | tab id → title for every open tab | AppleScript over Terminal windows/tabs | console title of each agent (`GetConsoleTitle`) |
+| `focus_tab(tty)` | bring a tab to the front | AppleScript `set selected` | not available (Windows Terminal can't select a tab from outside) |
+| `send_text(tty, text)` | type a message and press Enter | `do script … in tab` (+ a second Enter) | `WriteConsoleInput` key events, then Enter (+ a second for agents) |
 | `_type_in_tab(tty, text)` | type text + Enter (works while locked) | `do script` | same as above |
 | `press_key(sid, n)` | answer a menu by option number | `do script` with the digit | console input |
 | `press_keys(sid, key)` | real key presses (arrows, Esc, Tab…) | System Events (needs unlocked Mac + Accessibility) | console input (virtual key events) |
 | `screen_choose(sid, i)` | pick option *i* of an on-screen menu | arrows via System Events, then Enter | console input |
-| `mac_locked()` | can keys be pressed right now? | `CGSSessionScreenIsLocked` from `ioreg` | not needed for console input → `False` |
-| `system_new_tab(cmd)` | open a new tab, run a command | Cmd-T via System Events, else a new window | `wt.exe new-tab -d <folder> <cmd>` |
-| `new_session(path, prompt, agent)` | start an agent in a new tab | uses `system_new_tab` + `send_text` | same, via the Windows versions |
+| `mac_locked()` | can keys be pressed right now? | `CGSSessionScreenIsLocked` from `ioreg` | always `False`: console input works while locked |
+| `system_new_tab(cmd)` | open a new tab, run a command | Cmd-T via System Events, else a new window | (used through `new_session`) |
+| `new_session(path, prompt, agent)` | start an agent in a new tab | uses `system_new_tab` + `send_text` | `wt.exe new-tab -d <folder>` (else a PowerShell window), first message as an argument |
 | `stop(sid)` | stop the current step (Esc for Claude Code) | Esc via System Events | console input: Esc |
 | `interrupt(sid)` | Ctrl-C the foreground program | SIGINT to the tab's foreground process group | `GenerateConsoleCtrlEvent` |
-| `end_session(sid)` | end an agent and close its tab | SIGTERM, then AppleScript closes the tab | `psutil` terminate, then close the tab |
+| `end_session(sid)` | end an agent and close its tab | SIGTERM, then AppleScript closes the tab | `taskkill /T /F`; the tab closes per its profile |
 
 Reading the screen (`providers.screen_text`, Terminal `contents`/`history`) is the matching read side: on
-Windows, `ReadConsoleOutputCharacter` on the agent's console.
+Windows, `ReadConsoleOutputCharacter` on the agent's console (the visible window; there's no scrollback).
 
-Session discovery outside Claude Code (`providers.other_tabs`) uses `ps` and `lsof` today; a Windows backend
-should use `psutil` for processes, working folders and names (`pwsh.exe` → `pwsh`; PowerShell and cmd are
-already in `providers.SHELLS`).
+On Windows a tab is identified by its agent's process: `win:<pid>`, from Claude Code's session files.
+
+Session discovery outside Claude Code (`providers.other_tabs`: Codex, Gemini, shells) uses `ps` and `lsof`, so on
+Windows only Claude Code sessions are listed for now. Listing other programs' consoles is the next Windows step
+(processes, folders and names; `pwsh.exe` → `pwsh`; PowerShell and cmd are already in `providers.SHELLS`).
 
 ## Fallbacks if console input proves unreliable
 

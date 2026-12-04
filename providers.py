@@ -163,6 +163,16 @@ def screen_text(tty, lines=120, which="contents", max_age=1.0):
     hit = _screen_cache.get(key)
     if hit and time.time() - hit[0] < max_age:
         return hit[1]
+    if tty.startswith("win:"):  # Windows: read the agent's console through the helper (no scrollback: visible window)
+        import sys
+        helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "winconsole.py")
+        try:
+            r = subprocess.run([sys.executable, helper, "read", tty[4:], str(lines)], capture_output=True, timeout=10, creationflags=0x8)
+            text = r.stdout.decode("utf-8", "replace") if r.returncode == 0 else ""
+        except (OSError, subprocess.SubprocessError):
+            text = ""
+        _screen_cache[key] = (time.time(), text)
+        return text
     text = _screen_text(tty, lines, which)
     _screen_cache[key] = (time.time(), text)
     return text
