@@ -144,6 +144,19 @@ _tr_cache = {}  # path -> (mtime, size, info)
 
 
 def alive(pid):
+    """Is this process still running? Never sends anything to it."""
+    if os.name == "nt":
+        # On Windows os.kill(pid, 0) means "send Ctrl+C" (signal 0 is CTRL_C_EVENT), which could stop the
+        # agent. Ask Windows instead: open the process for a status query and read its exit code.
+        import ctypes
+        k32 = ctypes.windll.kernel32
+        h = k32.OpenProcess(0x1000, False, int(pid))  # PROCESS_QUERY_LIMITED_INFORMATION
+        if not h:
+            return False
+        code = ctypes.c_ulong()
+        ok = k32.GetExitCodeProcess(h, ctypes.byref(code))
+        k32.CloseHandle(h)
+        return bool(ok) and code.value == 259  # STILL_ACTIVE
     try:
         os.kill(pid, 0)
         return True
@@ -1273,7 +1286,16 @@ def deliver(title, body, sid, urgent=False, only=None, device=None, endpoint=Non
     return res
 
 
-_HOST = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True).stdout.strip()
+def _local_host_name():
+    """Bonjour name on a Mac (for http://<name>.local links); the plain host name elsewhere."""
+    try:
+        name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=5).stdout.strip()
+    except (OSError, subprocess.SubprocessError):  # no scutil: Windows / Linux
+        name = ""
+    return name or __import__("socket").gethostname().split(".")[0]
+
+
+_HOST = _local_host_name()
 
 
 def _host_info():
