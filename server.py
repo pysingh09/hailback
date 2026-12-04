@@ -870,6 +870,52 @@ def _submit_check(tty, text, enter):
     return "ok"
 
 
+def _picker_command(tab, text):
+    """A slash command that opens a picker in an agent that reads Terminal's typed newline as a second Enter
+    (Codex: `/permissions` would open its picker and confirm the highlighted option at once)."""
+    m = re.match(r"^/([\w:.\-]+)$", text.strip())
+    if not m or tab.get("agent") != "codex":
+        return False
+    return any(c["name"] == m.group(1) and c.get("kind") == "menu" for c in commands.BUILTIN.get("codex", []))
+
+
+def _type_keys_then_enter(tty, text):
+    """Type text with real key presses, then a separate Enter (System Events): no newline glued to the text.
+    Needs an unlocked Mac and Accessibility permission. Gives focus back to the app you were in."""
+    script = '''on run argv
+      tell application "System Events" to set prevApp to name of first application process whose frontmost is true
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                set selected of t to true
+                set index of w to 1
+                activate
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      delay 0.25
+      -- one character at a time: a fast burst counts as a paste in Codex, and its command menu then misreads it
+      repeat with c in characters of (item 2 of argv)
+        tell application "System Events" to keystroke (contents of c)
+        delay 0.04
+      end repeat
+      delay 0.5
+      tell application "System Events" to key code 36
+      delay 0.1
+      if prevApp is not "Terminal" then tell application prevApp to activate
+      return "ok"
+    end run'''
+    try:
+        r = subprocess.run(["osascript", "-e", script, tty, text], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return "the Mac didn't respond"
+    return "ok" if r.stdout.strip() == "ok" else (r.stderr.strip()[:200] or "couldn't press the keys")
+
+
 def repl_lines(tab, text):
     """Lines to type one by one into an interactive prompt (python, psql...), or None for one-line input.
     Python's prompt ends a block at a blank line: blank lines inside are dropped and one is added where a block
@@ -918,6 +964,10 @@ def send_text(tty, text):
         return "message too long (4000 characters max)"
     if _menu_open(tab):
         return "a menu is open in that tab: answer it first (its options are shown in the chat)"
+    if _picker_command(tab, text):
+        if mac_locked():
+            return f"{text.strip()} opens a picker in Codex, which needs the Mac unlocked (otherwise its first option would be picked by itself)"
+        return _type_keys_then_enter(tty, text.strip())
     # agents read a fast burst of text as a paste, and an Enter right behind a long one becomes part of it
     gap = f"{min(0.5 + len(text) / 300, 1.5):.2f}"
     script = '''on run argv
@@ -2453,10 +2503,13 @@ class H(BaseHTTPRequestHandler):
             cur = next((x for x in sessions() if x["session_id"] == sid), None)
             if not cur:
                 return self._send(404, json.dumps({"error": "That session is no longer running."}))
+            # the agent's own status line (model · mode · folder), read from the tab for the open chat only
+            status = providers.status_line(providers.screen_text(cur["tty"], 60, max_age=1.5)) \
+                if cur.get("agent") != "shell" and TTY_RE.match(cur.get("tty") or "") else ""
             if cur.get("agent") != "claude-code" or cur.get("starting"):
-                return self._send(200, json.dumps({"turns": providers.conversation(cur)}), cache="no-cache")
+                return self._send(200, json.dumps({"turns": providers.conversation(cur), "status_line": status}), cache="no-cache")
             limit = max(10, min(int((q.get("limit") or ["80"])[0] or 80), 400))
-            return self._send(200, json.dumps({"turns": conversation(sid, limit)}))
+            return self._send(200, json.dumps({"turns": conversation(sid, limit), "status_line": status}))
         if self.path == "/api/sessions" and not self._local():
             # The phone app polls every 2 s while it's open: note it, so the Mac's alert sounds
             # (~/.claude/scripts/sound.sh) stay quiet while you're using the phone.
@@ -2485,6 +2538,12 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/suggest":
                 return self._send(200, json.dumps({"rest": complete.suggest(line)}), cache="no-store")
             return self._send(200, json.dumps(complete.complete(line, cur.get("cwd", ""))), cache="no-store")
+        if self.path == "/api/status-line":  # the open chat's agent status line, refreshed every few seconds
+            sid = parse_qs(url.query).get("sid", [""])[0]
+            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            ok = cur and cur.get("agent") != "shell" and TTY_RE.match(cur.get("tty") or "")
+            line = providers.status_line(providers.screen_text(cur["tty"], 60, max_age=1.5)) if ok else ""
+            return self._send(200, json.dumps({"status_line": line}), cache="no-store")
         if self.path in ("/api/commands", "/api/permissions", "/api/screen"):
             sid = parse_qs(url.query).get("sid", [""])[0]
             cur = next((x for x in sessions() if x["session_id"] == sid), None)

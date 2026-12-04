@@ -138,3 +138,33 @@ assert server.repl_lines(py, "if a:\n    b()\nelse:\n    c()") == ["if a:", "   
 assert server.repl_lines({"repl": "SQLite"}, "select 1\n\nfrom t;") == ["select 1", "", "from t;"]
 assert server.repl_lines({}, "a\nb") is None
 print(f"interactive prompts: ok ({len(repls)} command lines)")
+
+# Codex pickers (issue #15) and agents' status lines (issue #16)
+CODEX_PERMS = """  Update Model Permissions
+
+
+  1. Ask for approval
+  2. Approve for me
+› 3. Full Access (current)
+  4. Read Only
+
+  enter select · esc back"""
+m = P.screen_menu(CODEX_PERMS)
+assert m == {"question": "Update Model Permissions", "options": ["Ask for approval", "Approve for me", "Full Access (current)",
+             "Read Only"], "selected": 2}, m
+assert server._picker_command({"agent": "codex"}, "/permissions") and server._picker_command({"agent": "codex"}, "/model")
+assert not server._picker_command({"agent": "codex"}, "/permissions read-only")  # with an argument it's set directly
+assert not server._picker_command({"agent": "codex"}, "/status") and not server._picker_command({"agent": "claude-code"}, "/model")
+import commands  # noqa: E402
+assert "permissions" in [c["name"] for c in commands.list_commands("codex", "")["commands"]]
+lines = {
+    "› Ask Codex to do anything\n\n  gpt-5.6 default · ~/projects/demo\n  ← for agents · ? for shortcuts      ⚠ 1 warning · f2 to view":
+        "gpt-5.6 default · ~/projects/demo · ⚠ 1 warning",
+    "› long message that\n  wraps\n\n  gpt-5.6 default · ~/projects/very/\n  long/folder": "gpt-5.6 default · ~/projects/very/long/folder",
+    "─────\n❯\n─────\n  ⏵⏵ auto mode on": "⏵⏵ auto mode on",
+    "────\n❯ fix it\n────\n  ⏵⏵ accept edits on (shift+tab to cycle)\n  Opus · ctx 41% · main": "⏵⏵ accept edits on · Opus · ctx 41% · main",
+    "~/demo\n❯ ls\nfile.txt\n❯": "",
+}
+bad = {k: P.status_line(k) for k, want in lines.items() if P.status_line(k) != want}
+assert not bad, bad
+print("Codex pickers and status lines: ok")
