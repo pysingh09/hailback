@@ -7,7 +7,7 @@ Automated (must be green on `main`):
 - [ ] **checks** workflow passes. It covers:
   - personal-data scan of the files and the full history (with the `PRIVATE_TERMS` secret set)
   - gitleaks secret scan
-  - Python 3.9 and 3.12
+  - Python 3.10 and 3.13, plus the python3 that ships with macOS
   - page JavaScript
   - license and hygiene checks
   - the macOS start-up test

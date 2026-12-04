@@ -41,8 +41,9 @@ jobs:
     name: Python ${{ matrix.python }}
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
-        python: ["3.9", "3.12"]   # 3.9 = the python3 that ships with macOS
+        python: ["3.10", "3.13"]   # the macOS system python3 is tested in the "smoke" job
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -110,5 +111,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Compile with the python3 that ships with macOS
+        run: /usr/bin/python3 --version && /usr/bin/python3 -m compileall -q . -x '/\.git/'
       - name: Start with no config and an empty home folder
-        run: /usr/bin/python3 --version && PATH="/usr/bin:$PATH" ./tools/smoke_test.sh
+        run: PATH="/usr/bin:$PATH" ./tools/smoke_test.sh
