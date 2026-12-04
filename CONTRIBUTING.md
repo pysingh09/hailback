@@ -16,6 +16,10 @@ git config core.hooksPath tools/hooks   # once: blocks commits with personal dat
 python3 server.py 7790                  # a second copy next to your own, on another port
 ```
 
+**If you use Hailback every day, develop in a separate clone.** Keep the copy your background service
+runs as a plain clone you only `git pull`, so a half-finished change never takes down the dashboard you
+rely on (or your phone's access to it). A second server on another port is enough to try changes.
+
 The whole app is `server.py` (stdlib Python) plus `index.html` (one page, no build step). Agent-specific
 code goes through the providers in `providers.py`. Never assume Claude Code outside its provider (see
 [docs/ROADMAP.md](docs/ROADMAP.md)).

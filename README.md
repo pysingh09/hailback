@@ -90,6 +90,15 @@ That's how it reads tab titles and types your replies.
 Use `DASH_PYTHON=/path/to/python3 ./launchd/install.sh` to choose the Python (for example one that has
 `cryptography`, for app push).
 
+### Updating
+
+```bash
+cd hailback && git pull
+launchctl kickstart -k gui/$(id -u)/local.hailback   # if you installed the background service
+```
+
+Your settings, chats and keys are stored outside this folder, so updating never touches them.
+
 ### Permissions
 
 | Feature | macOS permission |
