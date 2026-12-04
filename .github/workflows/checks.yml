@@ -147,6 +147,9 @@ jobs:
       - name: Windows — Hailback's terminal actions on a console registered as a session
         if: runner.os == 'Windows'
         run: python tools/ci_windows_backend_test.py
+      - name: Windows — other consoles listed and usable, needs-mac.ps1, background service
+        if: runner.os == 'Windows'
+        run: python tools/ci_windows_consoles_test.py
       - name: Windows — New chat opens a terminal and passes the first message intact
         if: runner.os == 'Windows'
         shell: bash
