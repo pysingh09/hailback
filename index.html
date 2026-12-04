@@ -3017,13 +3017,16 @@ function showOffline(err) {
    Direct addresses come from the config ("endpoints", e.g. a Tailscale HTTPS name). They're tried in the order
    listed; the first that answers within 1.5 s *and* recognises you (same install id) wins. Any failure falls
    back to this page's own address at once, and the check runs again on network changes and on return. */
-const conn = { base:"", name:"", ms:0, id:"", list:[], checking:false, at:0 };
+const conn = { base:"", name:"", ms:0, id:"", key:"", list:[], checking:false, at:0 };
+// direct addresses are a different origin: sign in with the key (from the signed-in /api/endpoints), not cookies
+const directOpts = opts => ({ ...opts, mode:"cors", credentials:"omit",
+  headers:{ ...(opts.headers || {}), ...(conn.key ? { Authorization:"Bearer " + conn.key } : {}) } });
 const isLoopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
 async function api(path, opts = {}) {
   const base = conn.base;
   if (!base) return fetch(path, opts);
   try {
-    const r = await fetch(base + path, { ...opts, credentials:"include", mode:"cors" });
+    const r = await fetch(base + path, directOpts(opts));
     if (r.status === 401 || r.status === 403) throw new Error("direct address refused");
     return r;
   } catch (e) {
@@ -3034,7 +3037,7 @@ async function api(path, opts = {}) {
 async function pingOne(url, ms = 1500) {
   const ctl = new AbortController(), t0 = performance.now(), timer = setTimeout(() => ctl.abort(), ms);
   try {
-    const r = await fetch(url + "/api/ping", { credentials:"include", mode:"cors", cache:"no-store", signal:ctl.signal });
+    const r = await fetch(url + "/api/ping", directOpts({ cache:"no-store", signal:ctl.signal }));
     const j = await r.json();
     return r.ok && j.ok && j.id === conn.id ? Math.round(performance.now() - t0) : -1;
   } catch { return -1; } finally { clearTimeout(timer); }
@@ -3045,7 +3048,7 @@ async function probeConn() {
   try {
     if (!conn.id) {
       const j = await (await fetch("/api/endpoints", { cache:"no-store" })).json();
-      conn.id = j.id || "";
+      conn.id = j.id || ""; conn.key = j.key || "";
       conn.list = (j.endpoints || []).filter(e => {
         try { const u = new URL(e.url); return u.origin !== location.origin && !(location.protocol === "https:" && u.protocol === "http:"); }
         catch { return false; }

@@ -62,6 +62,30 @@ ssh -N -L 7788:127.0.0.1:7788 <user>@<computer>   # then open http://localhost:7
 
 The dashboard sees a local request, so treat SSH access to this Mac as dashboard access.
 
+**Direct on your Wi-Fi, with HTTPS.** If you normally open the dashboard through a tunnel (say
+`https://dash.example.com` behind Cloudflare Access), your phone can still talk to the computer directly while
+it's on the same Wi-Fi. It's faster, and it keeps working if the internet is down. Browsers only let an HTTPS
+page call another HTTPS address, so the direct address needs a real certificate:
+
+1. A DNS name for the computer's local address, e.g. an `A` record `lan.example.com → 192.168.1.20`,
+   **DNS only** (not proxied). A private IP in public DNS is fine; some routers block such answers
+   ("DNS rebinding protection"), so check `dig lan.example.com` from your network.
+2. A certificate for that name, e.g. Let's Encrypt with a DNS challenge (`lego --dns cloudflare …`), which works
+   without opening anything to the internet. Renew it automatically.
+3. Config:
+   ```json
+   "https": {"port": 7789, "cert": "~/.config/hailback/tls/fullchain.pem", "key": "~/.config/hailback/tls/key.pem"},
+   "endpoints": [{"name": "Wi-Fi", "url": "https://lan.example.com:7789"}],
+   "page_origins": ["https://dash.example.com"]
+   ```
+4. Keep the computer's local address fixed (a DHCP reservation in the router), or update the DNS record when it changes.
+
+How it signs in: every request on the HTTPS port needs the dashboard key. The page gets it from
+`/api/endpoints` over its already signed-in connection and sends it as `Authorization: Bearer …` to the direct
+address (no cookies across addresses). Only your page's own address may call it cross-origin, and the HTTPS
+port never treats a request as "this computer". Away from home the direct address doesn't answer, and the page
+uses the tunnel as before.
+
 ## Automatic connection (direct when you can, otherwise the usual address)
 
 You can open the app from any address (the installed app, the local URL, or your public domain). If you list

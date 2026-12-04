@@ -1942,7 +1942,7 @@ class H(BaseHTTPRequestHandler):
             return
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dash, X-Filename, If-None-Match")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dash, X-Filename, If-None-Match, Authorization")
         if self.headers.get("Access-Control-Request-Private-Network") == "true":
             self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Access-Control-Max-Age", "600")
@@ -1971,6 +1971,9 @@ class H(BaseHTTPRequestHandler):
             return True
         if self._tailscale_ok():
             return True
+        auth = self.headers.get("Authorization") or ""
+        if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), TOKEN):
+            return True  # the page calling a direct address (it got the key over its signed-in connection)
         c = SimpleCookie(self.headers.get("Cookie") or "")
         return "dash" in c and hmac.compare_digest(c["dash"].value, TOKEN)
 
@@ -2080,7 +2083,9 @@ class H(BaseHTTPRequestHandler):
             text = providers.screen_text(cur.get("tty", ""), 80, "contents", max_age=0.3) if TTY_RE.match(cur.get("tty") or "") else ""
             return self._send(200, json.dumps({"text": text, "locked": mac_locked(), "state": cur["state"]}))
         if self.path == "/api/endpoints":
-            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS}))
+            # The page needs the key to call a direct address (no shared cookie across addresses). It only
+            # gets here signed in (this computer, a Cloudflare Access login, Tailscale or the key itself).
+            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS, **({"key": TOKEN} if ENDPOINTS else {})}))
         if self.path == "/api/agents":
             return self._send(200, json.dumps({"agents": [{"id": a["id"], "name": a["name"]} for a in agents()]}))
         if self.path == "/api/folders":
@@ -2353,4 +2358,23 @@ if __name__ == "__main__":
     __import__("threading").Thread(target=queue_worker, daemon=True).start()
     bind = "0.0.0.0" if LAN else "127.0.0.1"
     print(f"Claude dashboard on http://127.0.0.1:{PORT}" + ("  (also on the LAN, key required)" if LAN else ""))
+    # Optional HTTPS listener, e.g. so a phone on the same Wi-Fi can connect directly (docs/ACCESS.md):
+    #   "https": {"port": 7789, "cert": "~/.config/hailback/tls/fullchain.pem", "key": "~/.config/hailback/tls/key.pem"}
+    # Every request on it needs the key (cookie or Authorization header); nothing counts as "this computer".
+    hs = CONFIG.get("https") or {}
+    if hs.get("cert") and hs.get("key"):
+        import ssl
+        try:
+            ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            ctx.minimum_version = ssl.TLSVersion.TLSv1_2
+            ctx.load_cert_chain(os.path.expanduser(hs["cert"]), os.path.expanduser(hs["key"]))
+            class HS(H):
+                timeout = 30  # a connection that never finishes its handshake can't hold a thread forever
+            hsrv = ThreadingHTTPServer((hs.get("bind", "0.0.0.0"), int(hs.get("port", 7789))), HS)
+            # handshake in each request's own thread, not in accept(): one stalled client can't block the rest
+            hsrv.socket = ctx.wrap_socket(hsrv.socket, server_side=True, do_handshake_on_connect=False)
+            __import__("threading").Thread(target=hsrv.serve_forever, daemon=True).start()
+            print(f"  and on https://<this computer>:{hs.get('port', 7789)} (key required)")
+        except Exception as e:
+            print(f"HTTPS listener not started: {e!r:.160}", flush=True)
     ThreadingHTTPServer((bind, PORT), H).serve_forever()
