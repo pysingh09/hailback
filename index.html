@@ -682,7 +682,8 @@
   pre.sh-out { max-width:76ch; margin:0 auto 18px; background:color-mix(in srgb, var(--fg) 5%, var(--bg)); border-left:3px solid var(--line);
                border-radius:0 8px 8px 0; padding:9px 12px; font:12.5px/1.5 ui-monospace, "SF Mono", Menlo, monospace; color:var(--dim);
                white-space:pre; max-height:420px; overflow:auto; }
-  .agent-live pre { margin:0; padding:8px 12px; font:12px/1.45 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre-wrap; overflow-wrap:anywhere; background:var(--bg); }
+  .agent-live pre { margin:0; padding:8px 12px; font:12px/1.35 ui-monospace, "SF Mono", Menlo, monospace; white-space:pre; overflow-x:auto; overflow-wrap:normal;
+    background:var(--bg); color:var(--fg); tab-size:8; }
   .sh-live { max-width:76ch; margin:0 auto 18px; border:1px solid color-mix(in srgb, var(--work) 45%, var(--line)); border-radius:10px; overflow:hidden; }
   .sh-live-h { display:flex; align-items:center; gap:7px; padding:6px 12px; font-size:12px; color:var(--work); background:color-mix(in srgb, var(--work) 10%, var(--panel)); }
   .sh-live-h .dot { width:7px; height:7px; border-radius:50%; background:var(--work); animation:breathe 1.4s infinite; }
@@ -2812,6 +2813,15 @@ let liveTimer = null, liveBusy = false;
 // Live block, scrolling with the chat. It goes away when the step ends (the reply takes its place).
 const liveNode = Object.assign(document.createElement("div"), { className:"sh-live agent-live",
   innerHTML:'<div class="sh-live-h"><span class="dot"></span><span class="lv-t">Live terminal</span></div><pre> </pre>' });
+// Show terminal text at the terminal's own width: the font shrinks to fit the columns (down to 8 px), then it scrolls sideways.
+function fitTerm(pre, text, cols) {
+  pre.textContent = text;
+  const n = cols || Math.max(40, ...text.split("\n").map(l => l.length));
+  pre.style.setProperty("--cols", n);
+  const avail = pre.clientWidth - 24;  // minus padding
+  if (avail > 0) pre.style.fontSize = Math.max(8, Math.min(12.5, avail / (n * 0.6))).toFixed(2) + "px";
+}
+addEventListener("resize", () => { const p = liveNode.querySelector("pre"); if (liveNode.isConnected) fitTerm(p, p.textContent, +p.style.getPropertyValue("--cols") || 0); });
 function placeLive() {  // after every repaint of the thread, put the live block back at its end
   const s = findS(readingSid), th = $("#thread");
   // agents without a transcript (Gemini, Cursor…) already show their screen as a Live block in the thread
@@ -2838,8 +2848,9 @@ async function liveTick() {
       while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
     }
     const th = $("#thread"), pinned = th.scrollHeight - th.scrollTop - th.clientHeight < 120;
-    box.querySelector("pre").innerHTML = paintOutput(lines.slice(-60).join("\n") || " ");
-    placeLive();
+    // exactly the tab's text and line breaks: no re-wrapping, no guessed colours (Terminal shares plain text only)
+    placeLive();  // on the page first, so its width can be measured
+    fitTerm(box.querySelector("pre"), lines.slice(-60).join("\n") || " ", r.cols);
     if (pinned) th.scrollTop = th.scrollHeight;  // follow the end, unless you scrolled up to read
   } catch {} finally { liveBusy = false; }
 }
@@ -2906,10 +2917,10 @@ async function loadThread(force) {
     }
     flushSteps();
     if (t.role === "event") html.push(`<div class="event">${esc(t.text)}</div>`);
-    else if (t.role === "screen") html.push(`<pre class="screen">${paintOutput(t.text)}</pre>`);
+    else if (t.role === "screen") html.push(`<pre class="screen">${esc(t.text)}</pre>`);  // the tab's screen as it is
     else if (t.role === "cmd") html.push(`<div class="sh-cmd">${t.ctx ? `<div class="sh-ctx">${esc(t.ctx)}</div>` : ""}<div class="sh-line"><span class="sh-p">❯</span><span>${paintCommand(t.text)}</span></div></div>`);
     else if (t.role === "out") html.push(`<pre class="sh-out">${paintOutput(t.text)}</pre>`);
-    else if (t.role === "live") html.push(`<div class="sh-live"><div class="sh-live-h"><span class="dot"></span>Live · ${esc(t.program || "running")}</div><pre>${paintOutput(t.text || " ")}</pre></div>`);
+    else if (t.role === "live") html.push(`<div class="sh-live"><div class="sh-live-h"><span class="dot"></span>Live · ${esc(t.program || "running")}</div><pre class="term-exact">${esc(t.text || " ")}</pre></div>`);
     else html.push(`<div class="turn ${t.role === "agent" ? "claude" : t.role}"><div class="who">${t.role === "you" ? "You" : esc(s.agent_label || "Claude")}<time>${clock(t.ts)}</time>${
                       t.role !== "you" && t.text ? `<button class="copy-btn" data-copy="${copySrc.push(t.text) - 1}" aria-label="Copy this reply" title="Copy reply">${ICON_COPY}</button>` : ""}</div>
                     <div class="md">${md(t.text)}</div></div>`);
