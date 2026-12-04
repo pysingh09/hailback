@@ -715,6 +715,15 @@
   .c-prev code.c-cmd { font:12px ui-monospace, "SF Mono", Menlo, monospace; color:var(--fg); }
   pre.screen { background:color-mix(in srgb, var(--fg) 5%, var(--bg)) !important; color:var(--fg) !important; border:1px solid var(--line); }
 
+  /* one-click copy: replies (in their header), code and terminal blocks (top right) */
+  .copy-btn { border:0; background:none; color:var(--muted); cursor:pointer; padding:2px 4px; border-radius:6px; line-height:0; margin-left:6px; vertical-align:middle; }
+  .copy-btn svg { width:15px; height:15px; } .copy-btn:hover { color:var(--fg); background:color-mix(in srgb, var(--fg) 8%, transparent); }
+  .copy-btn.done { color:var(--idle, #3aa76d); } .copy-btn.done svg { display:none; } .copy-btn.done::after { content:"✓ Copied"; font-size:11.5px; line-height:1.4; }
+  pre.has-copy { position:relative; } .copy-btn.on-pre { position:absolute; top:4px; right:4px; margin:0; background:var(--panel); border:1px solid var(--line); line-height:0; }
+  @media (hover:hover) { .turn .copy-btn, .copy-btn.on-pre { opacity:0; transition:opacity .15s; }
+    .turn:hover .copy-btn, pre.has-copy:hover .copy-btn, .copy-btn:focus-visible, .copy-btn.done { opacity:1; } }
+  .copy-btn, .copy-btn * { user-select:none; -webkit-user-select:none; }
+
   /* folder browser (New chat → choose a folder) */
   .f-bar { display:flex; align-items:center; gap:8px; margin:6px 0; }
   .f-bar code { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; font-size:12px; color:var(--muted); }
@@ -1372,6 +1381,27 @@ function chatActions(sid, fromReader) {
   });
 }
 const openSheet = sid => chatActions(sid, false);
+const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V5a2 2 0 0 1 2-2h10"/></svg>';
+const copySrc = [];
+async function copyText(text) {
+  try { if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch {}
+  // plain http on the local network has no clipboard API: the classic way still works from a click
+  const ta = Object.assign(document.createElement("textarea"), { value:text, readOnly:true });
+  ta.style.cssText = "position:fixed;left:-9999px;top:0;opacity:0";
+  document.body.append(ta); ta.select();
+  let ok = false; try { ok = document.execCommand("copy"); } catch {}
+  ta.remove(); return ok;
+}
+document.addEventListener("click", async e => {
+  const b = e.target.closest(".copy-btn"); if (!b) return;
+  e.preventDefault(); e.stopPropagation();
+  const text = b.dataset.copy !== undefined ? copySrc[+b.dataset.copy] : b.closest("pre")?.innerText.replace(/\n?$/, "");
+  if (!text) return;
+  const ok = await copyText(text);
+  b.classList.toggle("done", ok); b.title = ok ? "Copied" : "Couldn't copy";
+  if (!ok) toast("Couldn't copy: select the text instead");
+  setTimeout(() => { b.classList.remove("done"); b.title = "Copy"; }, 1400);
+});
 let sheetReturn = null;  // what had focus before a popup opened; it gets focus back when the popup closes
 function closeSheet(restore = true) {
   if (!$("#sheet")) return;
@@ -2866,6 +2896,7 @@ async function loadThread(force) {
     const pr = data.turns.find(t => t.role === "prompt");
     $("#r-shctx").textContent = pr?.ctx || "";
   }
+  copySrc.length = 0;  // what each reply's copy button copies: the reply as written (markdown), not the rendered page
   for (const t of data.turns) {
     if (t.role === "prompt") continue;
     if (t.role === "tool") {
@@ -2879,7 +2910,8 @@ async function loadThread(force) {
     else if (t.role === "cmd") html.push(`<div class="sh-cmd">${t.ctx ? `<div class="sh-ctx">${esc(t.ctx)}</div>` : ""}<div class="sh-line"><span class="sh-p">❯</span><span>${paintCommand(t.text)}</span></div></div>`);
     else if (t.role === "out") html.push(`<pre class="sh-out">${paintOutput(t.text)}</pre>`);
     else if (t.role === "live") html.push(`<div class="sh-live"><div class="sh-live-h"><span class="dot"></span>Live · ${esc(t.program || "running")}</div><pre>${paintOutput(t.text || " ")}</pre></div>`);
-    else html.push(`<div class="turn ${t.role === "agent" ? "claude" : t.role}"><div class="who">${t.role === "you" ? "You" : esc(s.agent_label || "Claude")}<time>${clock(t.ts)}</time></div>
+    else html.push(`<div class="turn ${t.role === "agent" ? "claude" : t.role}"><div class="who">${t.role === "you" ? "You" : esc(s.agent_label || "Claude")}<time>${clock(t.ts)}</time>${
+                      t.role !== "you" && t.text ? `<button class="copy-btn" data-copy="${copySrc.push(t.text) - 1}" aria-label="Copy this reply" title="Copy reply">${ICON_COPY}</button>` : ""}</div>
                     <div class="md">${md(t.text)}</div></div>`);
   }
   flushSteps();
@@ -2904,6 +2936,11 @@ async function loadThread(force) {
   const prevTop = th.scrollTop;
   th.innerHTML = html.join("");
   linkify(th);
+  th.querySelectorAll(".md pre, pre.sh-out, pre.screen").forEach(pre => {  // one-click copy for code and terminal output
+    const b = document.createElement("button");
+    b.className = "copy-btn on-pre"; b.innerHTML = ICON_COPY; b.title = "Copy"; b.setAttribute("aria-label", "Copy this block");
+    pre.classList.add("has-copy"); pre.append(b);
+  });
   const folds = th.querySelectorAll("details.steps");
   openFolds.forEach(i => folds[i] && (folds[i].open = true));
   th.querySelectorAll("details.step").forEach(d => { if (stepOpen.has(d.dataset.k)) d.open = stepOpen.get(d.dataset.k); });
