@@ -2693,7 +2693,8 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/permissions":
                 return self._send(200, json.dumps(commands.read_permissions(cur.get("cwd", ""))))
             text = providers.screen_text(cur.get("tty", ""), 80, "contents", max_age=0.3) if TTY_RE.match(cur.get("tty") or "") else ""
-            return self._send(200, json.dumps({"text": text, "locked": mac_locked(), "state": cur["state"]}))
+            cols = providers.screen_cols(cur["tty"]) if text else None  # the tab's width: shown at the terminal's own width
+            return self._send(200, json.dumps({"text": text, "locked": mac_locked(), "state": cur["state"], "cols": cols}))
         if self.path == "/api/endpoints":
             # The page needs the key to call a direct address (no shared cookie across addresses). It only
             # gets here signed in (this computer, a Cloudflare Access login, Tailscale or the key itself).
@@ -2976,15 +2977,18 @@ class H(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    __import__("threading").Thread(target=push_watcher, daemon=True).start()
-    __import__("threading").Thread(target=queue_worker, daemon=True).start()
+    if "--test" in sys.argv:  # a second copy for trying changes: no pushes, no typing queued messages (the main one does both)
+        print("test copy: push notifications and the message queue are off")
+    else:
+        __import__("threading").Thread(target=push_watcher, daemon=True).start()
+        __import__("threading").Thread(target=queue_worker, daemon=True).start()
     bind = "0.0.0.0" if LAN else "127.0.0.1"
     print(f"Claude dashboard on http://127.0.0.1:{PORT}" + ("  (also on the LAN, key required)" if LAN else ""))
     # Optional HTTPS listener, e.g. so a phone on the same Wi-Fi can connect directly (docs/ACCESS.md):
     #   "https": {"port": 7789, "cert": "~/.config/hailback/tls/fullchain.pem", "key": "~/.config/hailback/tls/key.pem"}
     # Every request on it needs the key (cookie or Authorization header); nothing counts as "this computer".
     hs = CONFIG.get("https") or {}
-    if hs.get("cert") and hs.get("key"):
+    if hs.get("cert") and hs.get("key") and "--test" not in sys.argv:  # a test copy stays on its own port only
         import ssl
         try:
             ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)

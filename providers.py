@@ -11,6 +11,7 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 import uuid
 from datetime import datetime
@@ -380,6 +381,37 @@ def screen_text(tty, lines=120, which="contents", max_age=1.0):
     text = _screen_text(tty, lines, which)
     _screen_cache[key] = (time.time(), text)
     return text
+
+
+_cols_cache = {}
+
+
+def screen_cols(tty):
+    """How many columns wide the tab is (so the app can show the screen at the terminal's own width), or None."""
+    hit = _cols_cache.get(tty)
+    if hit and time.time() - hit[0] < 10:
+        return hit[1]
+    cols = None
+    if sys.platform == "darwin" and tty.startswith("/dev/"):
+        script = '''on run argv
+          tell application "Terminal"
+            repeat with w in windows
+              try
+                repeat with t in tabs of w
+                  if tty of t is (item 1 of argv) then return number of columns of t
+                end repeat
+              end try
+            end repeat
+          end tell
+          return ""
+        end run'''
+        try:
+            out = subprocess.run(["osascript", "-e", script, tty], capture_output=True, text=True, timeout=5).stdout.strip()
+            cols = int(out) if out.isdigit() else None
+        except (OSError, subprocess.SubprocessError):
+            pass
+    _cols_cache[tty] = (time.time(), cols)
+    return cols
 
 
 def _screen_text(tty, lines, which):

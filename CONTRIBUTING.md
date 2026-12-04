@@ -13,7 +13,7 @@ Thanks for trying Hailback and helping improve it. Bug reports, ideas and pull r
 ```bash
 git clone git@github.com:pysingh09/hailback.git && cd hailback
 git config core.hooksPath tools/hooks   # once: blocks commits with personal data (see below)
-python3 server.py 7790                  # a second copy next to your own, on another port
+python3 server.py 7790 --test           # a second copy on another port; --test: no pushes, no queue typing
 ```
 
 **If you use Hailback every day, develop in a separate clone.** Keep the copy your background service
