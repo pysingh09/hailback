@@ -7,7 +7,7 @@ fixtures below, so no real session, folder or message can end up in a picture.
   pip install playwright pillow && playwright install chromium
   python3 tools/screenshots.py            # writes docs/screenshots/*.png
 """
-import json, os, re, time
+import json, os, re, sys, time
 from datetime import datetime, timezone
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -214,7 +214,8 @@ def shoot():
             m.goto(ORIGIN + "/"); m.wait_for_timeout(800)
         browser.close()
     hero()
-    shots.append("hero")
+    social()
+    shots += ["hero", "social-preview"]
     print("wrote", ", ".join(shots), "to", OUT)
 
 
@@ -250,5 +251,39 @@ def hero():
     canvas.save(f"{OUT}/hero.png", optimize=True)
 
 
-if __name__ == "__main__":
+def social():
+    """GitHub social preview (Settings → General → Social preview): 1280x640, under 1 MB."""
+    from PIL import Image, ImageDraw, ImageFont
+    W, H = 1280, 640
+    c = Image.new("RGB", (W, H), (21, 22, 26))
+    hero = Image.open(f"{OUT}/hero.png").convert("RGBA")
+    hero.thumbnail((830, 600), Image.LANCZOS)
+    c.paste(hero, (W - hero.width - 24, (H - hero.height) // 2), hero)
+
+    def font(size, bold=False):
+        for f in ("/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/Helvetica.ttc", "DejaVuSans-Bold.ttf" if bold else "DejaVuSans.ttf"):
+            try:
+                ft = ImageFont.truetype(f, size)
+                if bold and f.endswith("SFNS.ttf"):
+                    ft.set_variation_by_name("Bold")
+                return ft
+            except Exception:
+                continue
+        return ImageFont.load_default()
+
+    dr = ImageDraw.Draw(c)
+    x = 48
+    dr.text((x, 200), "Hailback", font=font(64, True), fill=(240, 240, 242))
+    y = 290
+    for line in ("Answer your terminal", "AI coding agents", "from anywhere."):
+        dr.text((x, y), line, font=font(30), fill=(190, 192, 198)); y += 40
+    dr.text((x, y + 26), "Claude Code · Codex · Gemini · shells", font=font(20), fill=(126, 211, 158))
+    dr.text((x, H - 70), "github.com/pysingh09/hailback", font=font(19), fill=(130, 134, 142))
+    c.save(f"{OUT}/social-preview.png", optimize=True)
+
+
+if __name__ == "__main__" and "--social" in sys.argv:
+    social()
+    print("wrote", f"{OUT}/social-preview.png")
+elif __name__ == "__main__":
     shoot()
