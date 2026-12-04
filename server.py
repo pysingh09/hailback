@@ -1798,6 +1798,105 @@ def trusted_folders():
     return sorted(out, key=lambda x: -x["last"])
 
 
+BROWSE_SKIP = {"node_modules", "__pycache__", "venv", ".venv", "Library", "AppData", "site-packages", "dist", "build", "target"}
+
+
+def _folder_entry(path):
+    return {"name": os.path.basename(path.rstrip("/\\")) or path, "path": _tilde(path)}
+
+
+def _tilde(path):
+    return "~" + path[len(HOME):] if path == HOME or path.startswith(HOME + os.sep) else path
+
+
+def browse_folders(path="", q=""):
+    """Real folders for New chat → Choose a folder: the subfolders of `path` (home by default), filtered by `q`,
+    plus matches a few levels down when searching. A typed path (~/x, /x, C:\\x) opens that folder.
+    Hidden folders only when the search starts with ".". Lists names only; never reads files."""
+    q = (q or "").strip()
+    if q and (q.startswith(("~", "/", "\\")) or re.match(r"^[A-Za-z]:[\\/]", q)):
+        typed = os.path.expanduser(q)
+        if os.path.isdir(typed):
+            path, q = typed, ""
+        else:  # a partial path: list its parent, filtered by the last part
+            path, q = os.path.dirname(typed) or typed, os.path.basename(typed)
+    base = os.path.realpath(os.path.expanduser(path or "~"))
+    if not os.path.isdir(base):
+        base = HOME
+    show_hidden = q.startswith(".")
+    ql = q.lower()
+
+    def subdirs(d):
+        try:
+            with os.scandir(d) as it:
+                return sorted((e.path for e in it if e.is_dir(follow_symlinks=True)
+                               and (show_hidden or not e.name.startswith("."))), key=lambda p: os.path.basename(p).lower())
+        except OSError:
+            return []
+    here = subdirs(base)
+    dirs = [_folder_entry(p) for p in here if not ql or ql in os.path.basename(p).lower()][:400]
+    deeper = []
+    if ql:  # a few levels down, bounded, skipping dependency and system folders
+        todo, scanned = [(p, 1) for p in here], 0
+        while todo and scanned < 4000 and len(deeper) < 60:
+            d, depth = todo.pop(0)
+            scanned += 1
+            for p in subdirs(d):
+                n = os.path.basename(p)
+                if n in BROWSE_SKIP:
+                    continue
+                if ql in n.lower():
+                    deeper.append(_folder_entry(p))
+                if depth < 3:
+                    todo.append((p, depth + 1))
+    parent = os.path.dirname(base)
+    roots = []
+    if os.name == "nt":  # drives
+        import string
+        roots = [f"{c}:\\" for c in string.ascii_uppercase if os.path.isdir(f"{c}:\\")]
+    return {"path": _tilde(base), "abs": base, "parent": _tilde(parent) if parent and parent != base else "",
+            "dirs": dirs, "deeper": deeper, "roots": roots}
+
+
+def pick_folder_native():
+    """The computer's own folder dialog (only for the app open on this computer): macOS choose folder, Windows
+    FolderBrowserDialog, Linux zenity/kdialog. Returns {"path"} or {"cancelled": True} or {"error"}."""
+    try:
+        if sys.platform == "darwin":
+            script = ('tell application "System Events" to activate\n'
+                      'set f to choose folder with prompt "Start a new chat in…" default location (path to home folder)\n'
+                      'return POSIX path of f')
+            r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=600)
+            if r.returncode != 0:
+                return {"cancelled": True} if "-128" in r.stderr else {"error": r.stderr.strip()[:160] or "the dialog didn't open"}
+            out = r.stdout.strip()
+        elif os.name == "nt":
+            ps = ("Add-Type -AssemblyName System.Windows.Forms; $d = New-Object System.Windows.Forms.FolderBrowserDialog; "
+                  "$d.Description = 'Start a new chat in...'; $d.ShowNewFolderButton = $true; "
+                  "if ($d.ShowDialog() -eq 'OK') { [Console]::OutputEncoding = [Text.Encoding]::UTF8; $d.SelectedPath }")
+            r = subprocess.run(["powershell", "-NoProfile", "-STA", "-Command", ps], capture_output=True, timeout=600)
+            out = r.stdout.decode("utf-8", "replace").strip()
+            if not out:
+                return {"cancelled": True}
+        else:
+            import shutil
+            tool = shutil.which("zenity") or shutil.which("kdialog")
+            if not tool:
+                return {"error": "no folder dialog here (install zenity)"}
+            args = [tool, "--file-selection", "--directory", "--title=Start a new chat in…"] if "zenity" in tool else \
+                [tool, "--getexistingdirectory", HOME]
+            r = subprocess.run(args, capture_output=True, text=True, timeout=600)
+            out = r.stdout.strip()
+            if r.returncode != 0 or not out:
+                return {"cancelled": True}
+    except subprocess.TimeoutExpired:
+        return {"cancelled": True}
+    except OSError as e:
+        return {"error": str(e)[:160]}
+    path = os.path.realpath(out)
+    return {"path": _tilde(path), "name": os.path.basename(path.rstrip("/\\")) or path} if os.path.isdir(path) else {"error": "not a folder"}
+
+
 def agents():
     """Agents offered by New chat: config "agents" (e.g. a wrapper command) or generic defaults."""
     return CONFIG.get("agents") or providers.DEFAULT_AGENTS
@@ -1853,12 +1952,9 @@ def new_session(path, prompt, agent_id="claude-code"):
     if not agent:
         return {"ok": False, "error": "unknown agent"}
     command = agent.get("command") or ""
-    if path:  # a chosen folder: the new tab starts there
-        folders = {f["path"]: f for f in trusted_folders()}
-        if agent_id == "claude-code" and path not in folders:
-            return {"ok": False, "error": "that folder isn't one Claude Code already trusts"}
-        abspath = os.path.expanduser(path)
-        if not os.path.isdir(abspath) or not (path in folders or path.startswith("~/")):
+    if path:  # a chosen folder (any real folder; Claude Code asks to trust a new one, shown in the chat as buttons)
+        abspath = os.path.realpath(os.path.expanduser(path))
+        if not os.path.isdir(abspath):
             return {"ok": False, "error": "folder not found"}
         import shlex
         command = f"cd {shlex.quote(abspath)}" + (f" && {command}" if command else "")
@@ -2093,11 +2189,8 @@ def windows_new_session(path, prompt, agent_id="claude-code"):
     agent = next((a for a in agents() if a["id"] == agent_id), None)
     if not agent:
         return {"ok": False, "error": "unknown agent"}
-    if path:
-        folders = {f["path"]: f for f in trusted_folders()}
-        if agent_id == "claude-code" and path not in folders:
-            return {"ok": False, "error": "that folder isn't one Claude Code already trusts"}
-        folder = os.path.expanduser(path)
+    if path:  # any real folder; Claude Code asks to trust a new one (shown in the chat as buttons)
+        folder = os.path.realpath(os.path.expanduser(path))
         if not os.path.isdir(folder):
             return {"ok": False, "error": "folder not found"}
     else:
@@ -2580,6 +2673,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps({"agents": [{"id": a["id"], "name": a["name"]} for a in agents()]}))
         if self.path == "/api/folders":
             return self._send(200, json.dumps({"folders": trusted_folders()[:60]}))
+        if self.path == "/api/browse":
+            q = parse_qs(url.query)
+            return self._send(200, json.dumps(browse_folders(q.get("path", [""])[0][:1000], q.get("q", [""])[0][:200])),
+                              cache="no-store")
         if self.path == "/api/events":
             evs = load_events()
             live = {x["session_id"] for x in sessions()}
@@ -2782,6 +2879,10 @@ class H(BaseHTTPRequestHandler):
                     st["new_chat_in"] = body["new_chat_in"]
                 save_state(st)
             return self._send(200, json.dumps({"ok": True, "push": st["push"]}))
+        if self.path == "/api/pick-folder":  # the system's folder dialog opens on this computer's screen
+            if not self._local():
+                return self._send(403, json.dumps({"error": "the system folder dialog only works in the app on this computer"}))
+            return self._send(200, json.dumps(pick_folder_native()))
         if self.path == "/api/new":
             return self._send(200, json.dumps(new_session(str(body.get("path", "")), str(body.get("prompt", ""))[:4000],
                                                           str(body.get("agent", "claude-code")))))

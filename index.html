@@ -720,6 +720,23 @@
   .c-prev code.c-cmd { font:12px ui-monospace, "SF Mono", Menlo, monospace; color:var(--fg); }
   pre.screen { background:color-mix(in srgb, var(--fg) 5%, var(--bg)) !important; color:var(--fg) !important; border:1px solid var(--line); }
 
+  /* folder browser (New chat → choose a folder) */
+  .f-bar { display:flex; align-items:center; gap:8px; margin:6px 0; }
+  .f-bar code { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; direction:rtl; text-align:left; font-size:12px; color:var(--muted); }
+  .sheet .f-bar button, .sheet .folder-list .f-go, .sheet .folder-list .f-roots button { display:inline-block; width:auto; flex:none; font-size:13px; text-align:center; }
+  .sheet .folder-list .f-open { width:auto; font-size:15px; }
+  .f-bar button { border:1px solid var(--line) !important; background:var(--panel); color:var(--fg); border-radius:8px; padding:5px 10px !important; cursor:pointer; }
+  .f-bar button:disabled { opacity:.4; cursor:default; }
+  .f-bar .f-here { background:var(--accent, #3a7bd5); color:#fff; border-color:transparent; white-space:nowrap; }
+  .folder-list .folder { display:flex; align-items:center; gap:6px; border-radius:10px; }
+  .sheet .f-native { width:auto; display:inline-block; font-size:13.5px; padding:6px 4px; color:var(--accent, #3a7bd5); }
+  .folder-list .folder.on, .folder-list .folder:hover { background:color-mix(in srgb, var(--fg) 7%, transparent); }
+  .folder-list .f-open { flex:1; min-width:0; display:flex; align-items:center; gap:10px; background:none; border:0; color:inherit; font:inherit; text-align:left; padding:7px 6px; cursor:pointer; }
+  .folder-list .f-open > span:last-child { min-width:0; } .folder-list .f-open small { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); }
+  .folder-list .f-go { padding:4px 10px !important; border:1px solid var(--line) !important; background:var(--panel); color:var(--fg); border-radius:8px; padding:4px 10px; font:inherit; font-size:12.5px; cursor:pointer; margin-right:4px; }
+  .folder-list .f-h { font-size:11.5px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:10px 6px 4px; }
+  .folder-list .f-roots { display:flex; gap:6px; flex-wrap:wrap; margin:4px 6px; } .folder-list .f-roots button { border:1px solid var(--line); background:var(--panel); color:var(--fg); border-radius:8px; padding:4px 10px; cursor:pointer; }
+
   /* ---------- shell chats: the composer becomes the terminal prompt ---------- */
   #r-prompt, #r-keys, #r-shctx { display:none; }
   /* the agent's own status line (model · mode · folder), under the input like in its terminal */
@@ -1658,21 +1675,76 @@ async function newChat() {
     $("#nc-go").onclick = () => go("", "");
     $("#nc-folder").onclick = () => pickFolder($("#nc-msg").value);
   });
+  // a real folder browser: open folders, go up, search (also a few levels down) or type a path; recent on top
   async function pickFolder(draft) {
-    let folders = [];
-    try { folders = (await (await api("/api/folders", { cache:"no-store" })).json()).folders || []; } catch {}
-    const list = q => folders.filter(f => !q || (f.name + " " + f.path).toLowerCase().includes(q.toLowerCase())).map(f =>
-      `<button class="folder" data-path="${esc(f.path)}" data-name="${esc(f.name)}"><span class="av" style="--avc:${avatarColor(f.path.replace(/^~\/workspace\/?/, "") || "workspace")}">${esc((f.name[0] + (f.name[1] || "")).toUpperCase())}</span>
-        <span><b>${esc(f.name)}</b><small>${esc(f.path)}</small></span></button>`).join("") || `<div class="empty">No folder matches.</div>`;
+    let recent = [], cur = null, q = "", at = -1, seq = 0;
+    try { recent = (await (await api("/api/folders", { cache:"no-store" })).json()).folders || []; } catch {}
+    const row = (f, cls = "") => `<div class="folder ${cls}" role="option" data-path="${esc(f.path)}" data-name="${esc(f.name)}">
+        <button class="f-open" data-open="${esc(f.path)}" title="Open ${esc(f.name)}"><span class="av" style="--avc:${avatarColor(f.path)}">${esc((f.name[0] + (f.name[1] || "")).toUpperCase())}</span>
+        <span><b>${esc(f.name)}</b><small>${esc(f.path)}</small></span></button>
+        <button class="f-go" data-go="${esc(f.path)}" data-name="${esc(f.name)}" aria-label="Start a chat in ${esc(f.name)}">Start</button></div>`;
+    const paint = () => {
+      if (!cur) return;
+      const home = cur.path === "~" && !q;
+      const rec = home ? recent.slice(0, 6) : [];
+      $("#nc-path").textContent = "\u200e" + cur.path + "\u200e";  // left-to-right marks: the rtl trick keeps the end of a long path visible
+      $("#nc-up").disabled = !cur.parent;
+      $("#nc-here").textContent = `Start in ${cur.path.split(/[\\/]/).filter(Boolean).pop() || cur.path}`;
+      $("#nc-list").innerHTML =
+        (cur.roots?.length && !q ? `<div class="f-roots">${cur.roots.map(r => `<button data-open="${esc(r)}">${esc(r)}</button>`).join("")}</div>` : "") +
+        (rec.length ? `<div class="f-h">Recent</div>${rec.map(f => row(f, "rec")).join("")}<div class="f-h">${esc(cur.path)}</div>` : "") +
+        (cur.dirs.map(f => row(f)).join("") || `<div class="empty">${q ? "No folder here matches." : "No folders here."}</div>`) +
+        (cur.deeper?.length ? `<div class="f-h">Further down</div>${cur.deeper.map(f => row(f)).join("")}` : "");
+      at = -1;
+    };
+    const load = async (path, query = q) => {
+      const n = ++seq;
+      try {
+        const j = await (await api(`/api/browse?path=${encodeURIComponent(path || "")}&q=${encodeURIComponent(query || "")}`, { cache:"no-store" })).json();
+        if (n !== seq) return;  // a newer request is on its way
+        cur = j; paint();
+      } catch { $("#nc-list").innerHTML = `<div class="empty">Couldn't list folders.</div>`; }
+    };
+    const open = path => { q = ""; $("#nc-q").value = ""; load(path, ""); $("#nc-q").focus(); };
+    const mark = () => { const rows = [...$("#nc-list").querySelectorAll(".folder")];
+      rows.forEach((r, k) => r.classList.toggle("on", k === at)); rows[at]?.scrollIntoView({ block:"nearest" }); return rows; };
     sheet("New chat · choose a folder", [
       `<label class="search nc-search"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-        <input id="nc-q" type="search" placeholder="Search folders" autocomplete="off"></label>`,
-      `<div class="folder-list" id="nc-list">${list("")}</div>`,
+        <input id="nc-q" type="search" placeholder="Search folders, or type a path" autocomplete="off" autocapitalize="off" spellcheck="false" aria-controls="nc-list"></label>`,
+      `<div class="f-bar"><button id="nc-up" title="Up one folder (Backspace)" aria-label="Up one folder">↑</button><code id="nc-path">…</code>
+        <button class="f-here" id="nc-here">Start here</button></div>`,
+      `<div class="folder-list" id="nc-list" role="listbox" aria-label="Folders"><div class="empty">Loading…</div></div>`,
+      lastData?.client === "mac" ? `<button class="f-native" id="nc-native">Use the system folder dialog…</button>` : "",
+      `<div class="nc-foot">↑/↓ move · Enter or → opens · Ctrl/⌘+Enter starts there · Backspace goes up</div>`,
       `<textarea id="nc-msg" hidden>${esc(draft || "")}</textarea>`,
     ], sh => {
-      const wire = () => sh.querySelectorAll(".folder").forEach(b => b.onclick = () => go(b.dataset.path, b.dataset.name));
-      $("#nc-q").oninput = e => { $("#nc-list").innerHTML = list(e.target.value); wire(); };
-      wire();
+      sh.classList.add("wide");
+      let timer;
+      $("#nc-q").oninput = e => { q = e.target.value; clearTimeout(timer); timer = setTimeout(() => load(cur?.abs || "", q), 180); };
+      $("#nc-up").onclick = () => cur?.parent && open(cur.parent);
+      // on the computer itself: its own folder dialog (Finder / Windows / zenity) opens on this screen
+      if ($("#nc-native")) $("#nc-native").onclick = async () => {
+        $("#nc-native").disabled = true; $("#nc-native").textContent = "Choose a folder in the dialog…";
+        const r = await postJSON("/api/pick-folder", {}, 600000);  // you may take a while in the dialog
+        if (!$("#nc-native")) return;
+        $("#nc-native").disabled = false; $("#nc-native").textContent = "Use the system folder dialog…";
+        if (r.path) go(r.path, r.name); else if (r.error) toast("Folder dialog: " + r.error);
+      };
+      $("#nc-here").onclick = () => cur && go(cur.path, cur.path.split(/[\\/]/).filter(Boolean).pop() || cur.path);
+      $("#nc-list").onclick = e => {
+        const g = e.target.closest("[data-go]"); if (g) return go(g.dataset.go, g.dataset.name);
+        const o = e.target.closest("[data-open]"); if (o) open(o.dataset.open);
+      };
+      $("#nc-q").onkeydown = e => {
+        const rows = [...$("#nc-list").querySelectorAll(".folder")];
+        if (e.key === "ArrowDown" || e.key === "ArrowUp") { e.preventDefault(); at = Math.max(0, Math.min(rows.length - 1, at + (e.key === "ArrowDown" ? 1 : -1))); mark(); }
+        else if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); const r = rows[at]; r ? go(r.dataset.path, r.dataset.name) : $("#nc-here").click(); }
+        else if ((e.key === "Enter" || (e.key === "ArrowRight" && !q)) && rows[at]) { e.preventDefault(); open(rows[at].dataset.path); }
+        else if (e.key === "Enter" && rows.length === 1) { e.preventDefault(); open(rows[0].dataset.path); }
+        else if (e.key === "Backspace" && !e.target.value && cur?.parent) { e.preventDefault(); open(cur.parent); }
+      };
+      load("", "");
+      setTimeout(() => $("#nc-q")?.focus(), 50);
     });
   }
 }
@@ -2169,9 +2241,9 @@ function setNote(sid, note) {
 }
 
 /* POST helper: always returns {ok, error}, with a reason a person can act on */
-async function postJSON(url, body) {
+async function postJSON(url, body, ms = 20000) {
   let r;
-  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), 20000);
+  const ctl = new AbortController(), timer = setTimeout(() => ctl.abort(), ms);
   try {
     r = await api(url, { method:"POST", headers:{ "Content-Type":"application/json", "X-Dash":"1" }, body:JSON.stringify(body),
                            signal:ctl.signal, cache:"no-store", credentials:"same-origin" });
@@ -3108,7 +3180,7 @@ async function api(path, opts = {}) {
   if (!base) return fetch(path, opts);
   // A direct address must answer quickly; a stalled one must never hang the app. Give up after 4 s
   // (uploads and voice get longer) and use this page's own address instead.
-  const ctl = new AbortController(), limit = /\/api\/(upload|transcribe)/.test(path) ? 60000 : 4000;
+  const ctl = new AbortController(), limit = /\/api\/(upload|transcribe|pick-folder)/.test(path) ? (path.includes("pick-folder") ? 600000 : 60000) : 4000;
   const timer = setTimeout(() => ctl.abort(), limit);
   if (opts.signal) opts.signal.addEventListener("abort", () => ctl.abort(), { once:true });
   try {
