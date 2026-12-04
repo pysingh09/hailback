@@ -1,0 +1,12 @@
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+.venv/
+
+# Never commit personal config or secrets (they belong in ~/.config/hailback/)
+config.json
+*.token
+*.pem
+*.aud
+.env

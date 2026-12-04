@@ -1,0 +1,2186 @@
+#!/usr/bin/env python3
+"""Hailback: one local page showing every running terminal agent (Claude Code, Codex, shells…)
+session on this Mac and whether it is working, needs you, or is done.
+
+Data sources (read-only, nothing is written to any session):
+  ~/.claude/sessions/<pid>.json        live status per session (busy/idle/shell)
+  ~/.claude/projects/*/<id>.jsonl      transcript: last prompt, last reply, current tool
+  ~/.claude/escalations/pending-<id>   optional escalation marker = blocked on you
+  Terminal.app (osascript)             tab title per tty, and "focus tab" action
+
+Run:  python3 server.py [port]     then open http://127.0.0.1:7788
+Stdlib only. Binds to 127.0.0.1.
+"""
+import glob, hmac, json, os, re, secrets, signal, subprocess, sys, time
+import providers
+import commands
+import complete
+from http.cookies import SimpleCookie
+from urllib.parse import parse_qs, urlsplit
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HOME = os.path.expanduser("~")
+SESS_DIR = f"{HOME}/.claude/sessions"
+PROJ_DIR = f"{HOME}/.claude/projects"
+ESC_DIR = f"{HOME}/.claude/escalations"
+ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
+TOKEN_FILE = f"{HOME}/.claude/dashboard-token"
+
+
+def load_token():
+    if not os.path.exists(TOKEN_FILE):
+        os.makedirs(os.path.dirname(TOKEN_FILE), exist_ok=True)  # first run, or no Claude Code installed
+        fd = os.open(TOKEN_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(fd, secrets.token_urlsafe(24).encode())
+        os.close(fd)
+    return open(TOKEN_FILE).read().strip()
+
+
+TOKEN = load_token()
+
+# Personal/deployment values live in a private config file, never in the code (open-source ready).
+CONFIG_FILE = os.environ.get("DASH_CONFIG") or next(
+    (p for p in (f"{HOME}/.config/hailback/config.json", f"{HOME}/.config/claude-dashboard/config.json") if os.path.exists(p)),
+    f"{HOME}/.config/hailback/config.json")  # the second path: installs from before the rename
+try:
+    CONFIG = json.load(open(CONFIG_FILE))
+except Exception:
+    CONFIG = {}
+PHONE_MARK = f"{HOME}/.claude/dashboard-phone-active"
+# ffmpeg for voice messages: config "ffmpeg", else PATH, else Homebrew (Apple silicon, then Intel).
+import shutil
+FFMPEG = CONFIG.get("ffmpeg") or shutil.which("ffmpeg") or next(
+    (p for p in ("/opt/homebrew/bin/ffmpeg", "/usr/local/bin/ffmpeg") if os.path.exists(p)), "ffmpeg")
+
+# How the dashboard can be reached (docs/ACCESS.md). Command-line arguments win over the config.
+#   port             default 7788
+#   listen           "local" (this Mac only, the default) | "lan" (also the Wi-Fi address, key required)
+#   tailscale_users  logins allowed in without the key when they come through `tailscale serve`
+PORT = int(ARGS[0]) if ARGS else int(CONFIG.get("port", 7788))
+LAN = "--lan" in sys.argv or CONFIG.get("listen", "local") == "lan"
+TAILSCALE_USERS = {u.strip().lower() for u in CONFIG.get("tailscale_users", []) if u.strip()}
+# Optional direct addresses for this same computer (e.g. a Tailscale HTTPS name). The page tries them in
+# order and uses the first that answers and recognises you, else the address it was opened from.
+#   "endpoints": [{"name": "Tailscale", "url": "https://<computer>.<tailnet>.ts.net"}]
+ENDPOINTS = [{"name": str(e.get("name") or e.get("url")), "url": str(e["url"]).rstrip("/")}
+             for e in CONFIG.get("endpoints", []) if isinstance(e, dict) and str(e.get("url", "")).startswith(("https://", "http://"))]
+# Same install, whatever address it's reached on (derived from the key, which it doesn't reveal).
+INSTANCE_ID = __import__("hashlib").sha256(b"hailback:" + TOKEN.encode()).hexdigest()[:16]
+
+
+def _origin_of(url):
+    u = urlsplit(url or "")
+    return f"{u.scheme}://{u.netloc}" if u.scheme in ("http", "https") and u.netloc else ""
+
+
+def page_origins():
+    """Addresses the page itself may be opened from; only these may call a direct address cross-origin."""
+    st_url = ""
+    try:
+        st_url = json.load(open(STATE_FILE)).get("public_url", "")
+    except Exception:
+        pass
+    o = {_origin_of(CONFIG.get("public_url", "")), _origin_of(st_url), f"http://127.0.0.1:{PORT}", f"http://localhost:{PORT}"}
+    o |= {_origin_of(e["url"]) for e in ENDPOINTS}
+    o |= {_origin_of(u) for u in CONFIG.get("page_origins", [])}
+    o.discard("")
+    return o
+
+# Cloudflare Access in front of the tunnel (your public hostname). Requests that come through it
+# carry a signed login token (Cf-Access-Jwt-Assertion); we verify it here too, per Cloudflare's
+# guidance, so the tunnel can't be used without a valid Access login.
+ACCESS_TEAM = CONFIG.get("access_team_domain", "")  # e.g. "<team>.cloudflareaccess.com"
+# Optional extra check: comma-separated emails in DASH_ACCESS_EMAILS. The Access policy in Cloudflare
+# already allows only the owner's email, so by default any valid token for this app is accepted.
+ACCESS_EMAILS = {e.strip().lower() for e in os.environ.get("DASH_ACCESS_EMAILS", "").split(",") if e.strip()}
+try:
+    ACCESS_AUD = CONFIG.get("access_aud") or open(os.path.expanduser(CONFIG.get("access_aud_file", "~/.config/hailback/access.aud"))).read().strip()
+except Exception:
+    ACCESS_AUD = ""
+_certs = {"t": 0, "keys": {}}
+
+
+def _access_keys():
+    import urllib.request
+    if time.time() - _certs["t"] > 3600 or not _certs["keys"]:
+        from cryptography.hazmat.primitives.asymmetric.rsa import RSAPublicNumbers
+        data = json.load(urllib.request.urlopen(f"https://{ACCESS_TEAM}/cdn-cgi/access/certs", timeout=10))
+        b = lambda x: int.from_bytes(__import__("base64").urlsafe_b64decode(x + "=" * (-len(x) % 4)), "big")
+        _certs["keys"] = {k["kid"]: RSAPublicNumbers(b(k["e"]), b(k["n"])).public_key() for k in data["keys"]}
+        _certs["t"] = time.time()
+    return _certs["keys"]
+
+
+def access_ok(jwt):
+    """True if jwt is a valid Cloudflare Access token for this app (and, if set, an allowed email)."""
+    if not jwt or not ACCESS_AUD or not ACCESS_TEAM:
+        return False
+    try:
+        import base64
+        from cryptography.hazmat.primitives import hashes
+        from cryptography.hazmat.primitives.asymmetric import padding
+        d = lambda x: base64.urlsafe_b64decode(x + "=" * (-len(x) % 4))
+        h64, c64, s64 = jwt.split(".")
+        head, claims = json.loads(d(h64)), json.loads(d(c64))
+        if head.get("alg") != "RS256":
+            return False
+        key = _access_keys().get(head.get("kid"))
+        if key is None:
+            _certs["t"] = 0  # keys rotate; refetch once
+            key = _access_keys().get(head.get("kid"))
+        key.verify(d(s64), f"{h64}.{c64}".encode(), padding.PKCS1v15(), hashes.SHA256())
+        aud = claims.get("aud")
+        aud = aud if isinstance(aud, list) else [aud]
+        return (ACCESS_AUD in aud and claims.get("iss") == f"https://{ACCESS_TEAM}"
+                and claims.get("exp", 0) > time.time()
+                and (not ACCESS_EMAILS or claims.get("email", "").lower() in ACCESS_EMAILS))
+    except Exception:
+        return False
+HERE = os.path.dirname(os.path.abspath(__file__))
+TTY_RE = re.compile(r"^/dev/ttys\d{3}$")
+
+_tabs_cache = {"t": 0, "v": {}}
+_tr_cache = {}  # path -> (mtime, size, info)
+
+
+def alive(pid):
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+
+
+def pid_ttys():
+    out = subprocess.run(["ps", "-axo", "pid=,tty="], capture_output=True, text=True).stdout
+    m = {}
+    for line in out.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1] != "??":
+            m[int(parts[0])] = "/dev/" + parts[1]
+    return m
+
+
+def terminal_tabs():
+    """tty -> tab title, cached 3s (osascript is ~100ms)."""
+    if time.time() - _tabs_cache["t"] < 3:
+        return _tabs_cache["v"]
+    script = '''
+    set out to ""
+    tell application "Terminal"
+      repeat with w in windows
+        try
+          repeat with t in tabs of w
+            try
+              set out to out & (tty of t) & "|" & (custom title of t) & linefeed
+            end try
+          end repeat
+        end try
+      end repeat
+    end tell
+    return out'''
+    v = {}
+    try:
+        r = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=4)
+        for line in r.stdout.splitlines():
+            if "|" in line:
+                tty, title = line.split("|", 1)
+                v[tty.strip()] = title.strip()
+    except Exception:
+        pass
+    _tabs_cache.update(t=time.time(), v=v)
+    return v
+
+
+def _text_of(content):
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return " ".join(c.get("text", "") for c in content
+                        if isinstance(c, dict) and c.get("type") == "text"
+                        and not c.get("text", "").lstrip().startswith("<system-reminder>"))
+    return ""
+
+
+def _tool_brief(block):
+    name = block.get("name", "")
+    if name.startswith("mcp__"):  # mcp__plugin_playwright_playwright__browser_type -> playwright browser_type
+        parts = name.split("__")
+        name = f"{parts[1].split('_')[-1]} {parts[-1]}" if len(parts) >= 3 else name
+    inp = block.get("input") or {}
+    detail = inp.get("description") or inp.get("command") or inp.get("file_path") or inp.get("pattern") or inp.get("prompt") or ""
+    return f"{name}: {str(detail)[:90]}" if detail else name
+
+
+def transcript_info(session_id):
+    paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl")
+    if not paths:
+        return {}
+    path = max(paths, key=os.path.getmtime)
+    st = os.stat(path)
+    cached = _tr_cache.get(path)
+    if cached and cached[0] == st.st_mtime and cached[1] == st.st_size:
+        return cached[2]
+    info = {"last_prompt": "", "last_reply": "", "last_tool": "", "last_activity": st.st_mtime}
+    # Read the tail first; widen (up to 8 MB) only if the last prompt wasn't in it.
+    for window in (400_000, 8_000_000):
+        info.update(last_prompt="", last_reply="", last_tool="", choices=[], pending_tool=None)
+        with open(path, "rb") as f:
+            f.seek(max(0, st.st_size - window))
+            lines = f.read().decode("utf-8", "ignore").splitlines()
+        _scan(lines, info)
+        if info["last_prompt"] or window >= st.st_size:
+            break
+    info["claude_ts"] = _claude_times(lines)
+    _tr_cache[path] = (st.st_mtime, st.st_size, info)
+    return info
+
+
+SKIP_PREFIXES = ("<command-", "<local-command", "<task-notification", "<bash-",
+                 "This session is being continued from a previous conversation")
+
+
+SID_RE = re.compile(r"^[0-9a-f-]{36}$")
+
+
+def _clean_prompt(t):
+    t = re.sub(r"<system-reminder>.*?</system-reminder>", "", t, flags=re.S)
+    t = re.sub(r"</?pasted_content[^>]*>", "", t)
+    return t.strip()
+
+
+_conv_cache = {}
+
+
+def conversation(session_id, limit=80):
+    paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl") if SID_RE.match(session_id or "") else []
+    if paths:
+        p = max(paths, key=os.path.getmtime)
+        st = os.stat(p)
+        key = (p, st.st_mtime, st.st_size, limit)
+        if key in _conv_cache:
+            return _conv_cache[key]
+        v = _conversation_uncached(session_id, limit)
+        if len(_conv_cache) > 64:
+            _conv_cache.clear()
+        _conv_cache[key] = v
+        return v
+    return _conversation_uncached(session_id, limit)
+
+
+def _conversation_uncached(session_id, limit=80):
+    """Recent turns of one session, oldest first: you / claude / tool entries."""
+    if not SID_RE.match(session_id):
+        return None
+    paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl")
+    if not paths:
+        return []
+    path = max(paths, key=os.path.getmtime)
+    size = os.path.getsize(path)
+    with open(path, "rb") as f:
+        f.seek(max(0, size - 3_000_000))
+        lines = f.read().decode("utf-8", "ignore").splitlines()
+    out = []
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        msg = e.get("message") or {}
+        ts = e.get("timestamp", "")
+        if e.get("type") == "user" and not e.get("isMeta"):
+            c = msg.get("content")
+            if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
+                continue
+            t = _clean_prompt(_text_of(c))
+            if t.startswith("This session is being continued from a previous conversation"):
+                out.append({"role": "event", "text": "Conversation was compacted here", "ts": ts})
+            elif t and not t.startswith(SKIP_PREFIXES):
+                out.append({"role": "you", "text": t[:20000], "ts": ts})
+        elif e.get("type") == "assistant":
+            for b in msg.get("content") or []:
+                if not isinstance(b, dict):
+                    continue
+                if b.get("type") == "text" and b.get("text", "").strip():
+                    out.append({"role": "claude", "text": b["text"].strip()[:40000], "ts": ts})
+                elif b.get("type") == "tool_use":
+                    out.append({"role": "tool", "text": _tool_brief(b), "ts": ts})
+    return out[-limit:]
+
+
+def _claude_times(lines, keep=40):
+    """Timestamps of Claude's recent text messages (for per-chat unread counts)."""
+    from datetime import datetime
+    out = []
+    for line in reversed(lines):
+        if '"assistant"' not in line or '"text"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        if e.get("type") != "assistant":
+            continue
+        if any(isinstance(b, dict) and b.get("type") == "text" and b.get("text", "").strip()
+               for b in (e.get("message") or {}).get("content") or []):
+            try:
+                out.append(datetime.fromisoformat(e.get("timestamp", "").replace("Z", "+00:00")).timestamp())
+            except Exception:
+                pass
+            if len(out) >= keep:
+                break
+    return out
+
+
+def parse_choices(text):
+    """Numbered (1. 2. 3.) or lettered (A. B. / **A**) options in a reply that asks something."""
+    if "?" not in text and not re.search(r"\b(pick|choose|which|option)\b", text, re.I):
+        return []
+    groups, cur, kind = [], [], None
+    for line in text.splitlines():
+        m = re.match(r"^\s*(?:\*\*)?(\d{1,2})[.)](?:\*\*)?\s+(.+)", line)
+        k = "num"
+        if not m:
+            m = re.match(r"^\s*(?:[-*]\s+)?(?:\*\*)?(?:Option\s+)?([A-H])(?:\*\*)?[.):](?:\*\*)?\s+(.+)", line)
+            k = "let"
+        if m:
+            if kind != k and cur:
+                groups.append(cur); cur = []
+            kind = k
+            cur.append((m.group(1), m.group(2)))
+        elif line.strip() and cur and not line.startswith((" ", "\t")):
+            groups.append(cur); cur = []; kind = None
+    if cur:
+        groups.append(cur)
+    for g in reversed(groups):  # the last option list is the one being asked about
+        keys = [x[0] for x in g]
+        seq = [str(i) for i in range(1, len(g) + 1)] if keys[0].isdigit() else [chr(65 + i) for i in range(len(g))]
+        if 2 <= len(g) <= 8 and keys == seq:
+            out = []
+            for key, label in g:
+                label = re.sub(r"[*_`]", "", label).strip()
+                label = re.split(r"(?<=[.:;])\s|\s[–—-]\s", label)[0].rstrip(".:;")
+                out.append({"key": key, "label": label[:70]})
+            return out
+    return []
+
+
+def _scan(lines, info):
+    seen_assistant = False
+    for line in reversed(lines):
+        try:
+            e = json.loads(line)
+        except Exception:
+            continue
+        msg = e.get("message") or {}
+        if e.get("type") == "assistant":
+            content = msg.get("content") or []
+            if not seen_assistant:
+                seen_assistant = True
+                for b in reversed(content if isinstance(content, list) else []):
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        pt = {"name": b.get("name", ""), "brief": _tool_brief(b)}
+                        if b.get("name") == "AskUserQuestion":
+                            pt["questions"] = [
+                                {"question": q.get("question", ""), "multi": bool(q.get("multiSelect")),
+                                 "options": [{"label": o.get("label", ""), "description": o.get("description", "")}
+                                             for o in q.get("options") or []]}
+                                for q in (b.get("input") or {}).get("questions") or []]
+                        info["pending_tool"] = pt
+                        break
+            if not info["last_tool"] and not info["last_reply"]:
+                for b in reversed(content if isinstance(content, list) else []):
+                    if isinstance(b, dict) and b.get("type") == "tool_use":
+                        info["last_tool"] = _tool_brief(b)
+                        break
+            if not info["last_reply"]:
+                t = _text_of(content).strip()
+                if t:
+                    paras = [x.strip() for x in re.split(r"\n\s*\n", t) if x.strip() and not x.strip().startswith("```")]
+                    info["last_reply"] = (paras[-1] if paras else t)[-300:]
+                    info["choices"] = parse_choices(t)
+        elif e.get("type") == "user" and not e.get("isMeta") and not info["last_prompt"]:
+            t = _text_of(msg.get("content")).strip()
+            t = _clean_prompt(t)
+            if t and not t.startswith(SKIP_PREFIXES) and "tool_result" not in str(msg.get("content"))[:200]:
+                info["last_prompt"] = t[:300]
+                try:
+                    from datetime import datetime
+                    info["last_prompt_ts"] = datetime.fromisoformat(e.get("timestamp", "").replace("Z", "+00:00")).timestamp()
+                except Exception:
+                    info["last_prompt_ts"] = 0
+        if info["last_prompt"] and info["last_reply"]:
+            break
+
+
+def classify(raw, pending, reply):
+    """raw status from Claude Code: busy | idle | shell (idle at the prompt
+    while a background shell job it started is still running)."""
+    if raw == "busy":
+        return "working"
+    if raw == "waiting":  # a permission prompt or question menu is open in the tab
+        return "approval"
+    if pending:
+        return "needs_you"
+    if raw in ("idle", "shell"):
+        # last_reply is Claude's final paragraph: a question in it = waiting on you
+        return "needs_you" if "?" in re.sub(r"`[^`]*`|https?://\S+", "", reply) else "done"
+    return raw or "unknown"
+
+
+STATE_FILE = f"{HOME}/.claude/dashboard-state.json"
+_state_lock = __import__("threading").Lock()
+
+
+def load_state():
+    try:
+        st = json.load(open(STATE_FILE))
+    except Exception:
+        st = {}
+    st.setdefault("push", True)
+    st.setdefault("channel", "auto")   # auto | ntfy | app | both  (push=False switches all off)
+    st.setdefault("webpush", [])       # browser push subscriptions from the installed app
+    st.setdefault("public_url", "")    # e.g. the Cloudflare hostname, used in tap-to-open links
+    st.setdefault("sessions", {})
+    return st
+
+
+def save_state(st):
+    tmp = STATE_FILE + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(st, f, indent=1)
+    os.replace(tmp, STATE_FILE)
+
+
+def marker(sid):
+    """escalate-pending.sh marker: priority, reason, epoch."""
+    try:
+        lines = open(f"{ESC_DIR}/pending-{sid}").read().splitlines()
+        return {"priority": lines[0].strip(), "reason": lines[1].strip() if len(lines) > 1 else ""}
+    except Exception:
+        return None
+
+
+# "Needs your Mac" flags: an agent writes ~/.claude/dashboard-flags/<session id>.json
+# ({"reason": "...", "ts": epoch}) when the step it's blocked on can only be done at the computer
+# (a system setting, a login, a hardware prompt). See bin/needs-mac. A flag lapses once you reply.
+FLAG_DIR = f"{HOME}/.claude/dashboard-flags"
+
+
+def mac_flag(sid, last_prompt_ts):
+    path = f"{FLAG_DIR}/{sid}.json"
+    try:
+        f = json.load(open(path))
+    except Exception:
+        return None
+    if float(f.get("ts", 0)) < float(last_prompt_ts or 0):
+        try:
+            os.remove(path)  # you've replied since it was set
+        except OSError:
+            pass
+        return None
+    return {"reason": str(f.get("reason", ""))[:300], "since": float(f.get("ts", 0)), "remind": bool(f.get("remind"))}
+
+
+# Backup for agents that don't set the flag: Mac-only wording in the last reply. The explicit flag
+# (bin/needs-mac) is the reliable signal; this only catches the common cases.
+MAC_HINT = re.compile(
+    r"System Settings|System Preferences|Privacy & Security|Keychain|Touch ID|Full Disk Access|Accessibility permission"
+    r"|\b(?:on|at) (?:your|the) Mac\b|`! ?[a-z]|\btype ! ?[a-z]|\bsudo\b|in (?:your|the) (?:browser|Terminal) (?:yourself|on the Mac)"
+    r"|(?:log|sign) in (?:on|in|to) .{0,40}(?:browser|Chrome|Safari)|plug (?:in|the)|\bUSB\b", re.I)
+
+
+def mac_hint(reply):
+    m = MAC_HINT.search(reply or "")
+    if not m:
+        return None
+    start = max((reply or "").rfind(c, 0, m.start()) for c in ".\n!?:") + 1
+    end = min([i for i in (reply.find(c, m.end()) for c in ".\n") if i != -1] or [len(reply)])
+    return reply[start:end + 1].strip(" *`-")[:200]
+
+
+def set_mac_flag(sid, **changes):
+    """Update or remove a flag (creates one for an auto-detected flag). Returns True on success."""
+    path = f"{FLAG_DIR}/{sid}.json"
+    try:
+        f = json.load(open(path))
+    except Exception:
+        if changes.get("remove") or "reason" not in changes:
+            return False
+        os.makedirs(FLAG_DIR, exist_ok=True)
+        f = {"ts": time.time()}
+    if changes.get("remove"):
+        os.remove(path)
+    else:
+        f.update(changes)
+        tmp = path + ".tmp"
+        json.dump(f, open(tmp, "w"))
+        os.replace(tmp, path)
+    invalidate_sessions()
+    return True
+
+
+MAC_SKIP_MSG = ("I can't do that step right now: it needs my Mac and I'm away from it. Skip it for now, note it as "
+                "a pending item for later, and carry on with the rest of the task. If nothing else can be done "
+                "without it, say so briefly and stop.")
+MAC_DONE_MSG = "Done, I did that step on the Mac. Please check it worked and continue."
+
+
+_sess_cache = {"t": 0.0, "v": None}
+_sess_lock = __import__("threading").Lock()
+
+
+def sessions(max_age=1.0):
+    """Session list, computed at most once per `max_age` seconds however many clients poll."""
+    with _sess_lock:
+        if _sess_cache["v"] is not None and time.time() - _sess_cache["t"] < max_age:
+            return _sess_cache["v"]
+        v = _sessions_uncached()
+        _sess_cache.update(t=time.time(), v=v)
+        return v
+
+
+def invalidate_sessions():
+    _sess_cache["t"] = 0.0
+
+
+def _sessions_uncached():
+    st = load_state()
+    ttys = pid_ttys()
+    tabs = terminal_tabs()
+    out = []
+    for f in glob.glob(f"{SESS_DIR}/*.json"):
+        try:
+            s = json.load(open(f))
+        except Exception:
+            continue
+        pid = s.get("pid")
+        if not pid or not s.get("sessionId") or not alive(pid):
+            continue
+        sid = s["sessionId"]
+        tr = transcript_info(sid)
+        mk = marker(sid)
+        pending = mk is not None
+        mine = st["sessions"].get(sid, {})
+        state = classify(s.get("status"), pending, tr.get("last_reply", ""))
+        parked = mine.get("parked")
+        if parked and state in ("working", "approval"):
+            parked = None  # it moved on; the park no longer applies
+        mf = mac_flag(sid, tr.get("last_prompt_ts")) if state not in ("working", "approval") else None
+        if not mf and state == "needs_you" and (h := mac_hint(tr.get("last_reply", ""))):
+            mf = {"reason": h, "since": s.get("statusUpdatedAt", 0) / 1000, "remind": False, "auto": True}
+        if mf:
+            state, parked = "needs_you", None
+        if parked:
+            state = "waiting_others"
+        tty = ttys.get(pid, "")
+        title = tabs.get(tty, "")
+        # an open question or prompt the transcript doesn't show yet (Claude Code writes it once answered):
+        # read it from the screen instead
+        screen_q = None
+        if state == "approval" and not (tr.get("pending_tool") or {}).get("name") and TTY_RE.match(tty or ""):
+            scr = providers.screen_text(tty, lines=70, max_age=1.5)
+            qs = providers.screen_questions(scr)
+            if qs:
+                screen_q = {"name": "AskUserQuestion", "brief": "", "questions": qs, "from_screen": True}
+            elif (sm := providers.screen_menu(scr)):
+                screen_q = {"name": "menu", "brief": sm["question"], "screen_menu": sm}
+        # a menu Claude Code drew itself (/model, /resume, /config...): its options become buttons
+        screen_m = None
+        if state not in ("working", "approval") and TTY_RE.match(tty or ""):
+            screen_m = providers.screen_menu(providers.screen_text(tty, lines=60, max_age=1.5))
+            if screen_m:
+                state, parked, mf = "approval", None, None
+        out.append({
+            "pid": pid,
+            "session_id": sid,
+            "name": s.get("name", ""),
+            "cwd": s.get("cwd", "").replace(HOME, "~"),
+            "raw_status": s.get("status", ""),
+            "state": state,
+            "priority": mine.get("priority") or (mk or {}).get("priority") or "",
+            "escalation_reason": (mk or {}).get("reason", ""),
+            "parked": parked,
+            "pinned": bool(mine.get("pinned")),
+            # archived chats come back by themselves while they're busy or need you
+            "archived": bool(mine.get("archived")) and state not in ("working", "approval", "needs_you"),
+            "muted": bool(mine.get("muted")),
+            "seen": mine.get("seen", 0),
+            "agent": "claude-code", "agent_label": "Claude Code", "level": 2,
+            "since": (s.get("statusUpdatedAt") or s.get("updatedAt") or 0) / 1000,
+            "started": (s.get("startedAt") or 0) / 1000,
+            "tty": tty,
+            "tab_title": re.sub(r"^[✳◐◑◒◓⠂⠐·✻✽✶✢*]\s*", "", title),
+            "pending_escalation": pending,
+            "needs_mac": mf,
+            "background_job": s.get("status") == "shell",
+            "kind": s.get("kind", ""),
+            "version": s.get("version", ""),
+            **tr,
+        })
+        if screen_m:
+            out[-1]["pending_tool"] = {"name": "menu", "brief": screen_m["question"], "screen_menu": screen_m}
+        if screen_q:
+            out[-1]["pending_tool"] = screen_q
+    # every other terminal tab (Codex, Gemini, shells, any program), through the agent providers
+    try:
+        tracked = set(st.get("tracked_ttys", []))
+        for d in providers.other_tabs({x["tty"] for x in out if x["tty"]}, tabs,
+                                      show_idle=lambda t: CONFIG.get("show_idle_shells", False) or t in tracked):
+            mine = st["sessions"].get(d["session_id"], {})
+            state = "approval" if (d.get("pending_tool") or {}).get("screen_menu") else \
+                "working" if d["raw_status"] == "busy" else \
+                ("needs_you" if d["level"] >= 1 and "?" in d.get("last_reply", "") else "done")
+            parked = mine.get("parked") if state != "working" else None
+            mf = mac_flag(d["session_id"], d.get("last_prompt_ts")) if state != "working" else None
+            if mf:
+                state, parked = "needs_you", None
+            if parked:
+                state = "waiting_others"
+            d.update(needs_mac=mf, state=state, priority=mine.get("priority", ""), escalation_reason="", parked=parked,
+                     pinned=bool(mine.get("pinned")), muted=bool(mine.get("muted")), seen=mine.get("seen", 0),
+                     archived=bool(mine.get("archived")) and state not in ("working", "needs_you"),
+                     pending_escalation=False, kind="tab", version="", name=d["name"])
+            out.append(d)
+    except Exception as e:
+        print(f"providers error: {e!r:.200}", flush=True)
+    qs = st.get("queue") or {}
+    for x in out:
+        x["queue"] = qs.get(x["session_id"], [])
+    order = {"approval": 0, "needs_you": 1, "working": 2, "waiting_others": 3, "done": 4}
+    prio = {"P0": 0, "P1": 1, "P2": 2, "P3": 3}
+    out.sort(key=lambda x: (order.get(x["state"], 9), prio.get(x["priority"], 5), -x["since"]))
+    return out
+
+
+def focus_tab(tty):
+    if not TTY_RE.match(tty):
+        return False
+    script = '''on run argv
+      tell application "Terminal"
+        repeat with w in windows
+          repeat with t in tabs of w
+            if tty of t is (item 1 of argv) then
+              set selected of t to true
+              set index of w to 1
+              activate
+              return "ok"
+            end if
+          end repeat
+        end repeat
+      end tell
+      return "missing"
+    end run'''
+    r = subprocess.run(["osascript", "-e", script, tty], capture_output=True, text=True, timeout=5)
+    return r.stdout.strip() == "ok"
+
+
+def send_text(tty, text):
+    """Type text into the session's Terminal tab, then Enter (like typing it there)."""
+    if not TTY_RE.match(tty):
+        return "bad tty"
+    tab = next((x for x in sessions() if x["tty"] == tty), None)
+    if not tab:
+        return "that tab isn't listed in the dashboard"
+    # agent TUIs (Claude Code, Codex, ...) need a separate Enter; a shell or plain program runs on the first
+    enter_twice = "0" if tab.get("agent") == "shell" else "1"
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    # A slash command runs on the first Enter, and many open a menu (/model, /resume, /config): a second
+    # Enter would confirm whatever the menu highlights. Slash commands are short, so one Enter is enough.
+    if text.lstrip().startswith("/"):
+        enter_twice = "0"
+    text = re.sub(r"\s*\n\s*", " ", text).strip()  # Enter would submit early
+    if not text:
+        return "empty message"
+    if len(text) > 4000:
+        return "message too long (4000 characters max)"
+    script = '''on run argv
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                do script (item 2 of argv) in t
+                -- Claude Code: the newline that do script appends can land as a pasted line break;
+                -- a separate empty do script is a real Enter, which submits. A shell already ran it.
+                if (item 3 of argv) is "1" then
+                  delay 0.5
+                  do script "" in t
+                end if
+                return "ok"
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      return "tab not found"
+    end run'''
+    r = subprocess.run(["osascript", "-e", script, tty, text, enter_twice], capture_output=True, text=True, timeout=8)
+    return r.stdout.strip() or r.stderr.strip()[:200]
+
+
+# ---------- message queue ----------
+# Messages written while a session is busy wait here (in dashboard-state.json, so they survive the
+# phone closing or the server restarting) and are typed in one at a time once the session is idle.
+# Works for any agent: it only needs a working/idle state. "Send now" skips the wait (for Claude Code
+# that steers the current turn, since Claude Code reads typed text at its next step).
+QUEUE_MAX = 20
+QUEUE_READY = ("done", "needs_you", "waiting_others")  # not "approval": typed text can't reach an open menu
+QUEUE_SETTLE = 3.0    # seconds a session must stay idle before the next message goes in
+QUEUE_RETRY = 30.0    # still idle this long after a send (it didn't start)? allow the next one
+QUEUE_ORPHAN = 600.0  # session gone this long: drop its queue
+
+
+def queue_action(sid, action, text="", qid=""):
+    """add | edit | cancel | clear | now. Returns {"ok", "error"?, "queue"}."""
+    if not SID_RE.match(sid or ""):
+        return {"ok": False, "error": "bad session id"}
+    text = (text or "").strip()
+    send_item = None
+    with _state_lock:
+        st = load_state()
+        allq = st.setdefault("queue", {})
+        q = allq.setdefault(sid, [])
+        if action == "add":
+            if not text:
+                return {"ok": False, "error": "empty message"}
+            if len(text) > 4000:
+                return {"ok": False, "error": "message too long (4000 characters max)"}
+            if len(q) >= QUEUE_MAX:
+                return {"ok": False, "error": f"the queue is full ({QUEUE_MAX} messages)"}
+            q.append({"id": secrets.token_hex(6), "text": text, "at": time.time()})
+        elif action == "edit":
+            item = next((x for x in q if x["id"] == qid), None)
+            if not item:
+                return {"ok": False, "error": "that message was already sent"}
+            if not text:
+                return {"ok": False, "error": "empty message"}
+            item["text"] = text[:4000]
+        elif action == "cancel":
+            if not any(x["id"] == qid for x in q):
+                return {"ok": False, "error": "that message was already sent"}
+            q[:] = [x for x in q if x["id"] != qid]
+        elif action == "clear":
+            q.clear()
+        elif action == "now":
+            send_item = next((x for x in q if x["id"] == qid), None)
+            if not send_item:
+                return {"ok": False, "error": "that message was already sent"}
+            q[:] = [x for x in q if x["id"] != qid]
+        else:
+            return {"ok": False, "error": "unknown action"}
+        if not q:
+            allq.pop(sid, None)
+        save_state(st)
+    invalidate_sessions()
+    if send_item:
+        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        res = send_text(cur["tty"], send_item["text"]) if cur else "that session is no longer running"
+        if res != "ok":
+            with _state_lock:  # put it back at the front
+                st = load_state()
+                st.setdefault("queue", {}).setdefault(sid, []).insert(0, send_item)
+                save_state(st)
+            invalidate_sessions()
+            return {"ok": False, "error": res}
+        _log(f"queue: sent now for {sid[:8]}")
+    return {"ok": True, "queue": (load_state().get("queue") or {}).get(sid, [])}
+
+
+def _activity_mark(x):
+    """Changes when the session picks a message up, even if it finishes before we ever see it working."""
+    return (x.get("last_prompt_ts"), x.get("last_prompt"), x.get("last_cmd"), x.get("last_activity"))
+
+
+def queue_worker():
+    idle_since, sent_at, gone_since = {}, {}, {}  # sent_at: sid -> (time, activity mark at send)
+    while True:
+        time.sleep(1)
+        try:
+            qs = load_state().get("queue") or {}
+            if not qs:
+                idle_since.clear(); sent_at.clear(); gone_since.clear()
+                continue
+            by = {x["session_id"]: x for x in sessions()}
+            now = time.time()
+            for sid, q in list(qs.items()):
+                x = by.get(sid)
+                if not x:
+                    gone_since.setdefault(sid, now)
+                    if now - gone_since[sid] > QUEUE_ORPHAN:
+                        queue_action(sid, "clear")
+                        _log(f"queue: dropped {len(q)} for ended session {sid[:8]}")
+                    continue
+                gone_since.pop(sid, None)
+                if x["state"] not in QUEUE_READY or not q:
+                    idle_since.pop(sid, None)
+                    sent_at.pop(sid, None)  # it picked up the last one: the next idle spell may send again
+                    continue
+                idle_since.setdefault(sid, now)
+                if now - idle_since[sid] < QUEUE_SETTLE:
+                    continue
+                if sid in sent_at:
+                    t, mark = sent_at[sid]
+                    if _activity_mark(x) != mark:  # picked up and already idle again: settle, then the next
+                        sent_at.pop(sid)
+                        idle_since[sid] = now
+                        continue
+                    if now - t < QUEUE_RETRY:
+                        continue  # just sent one; wait until it starts working (or the retry window passes)
+                head = q[0]
+                res = send_text(x["tty"], head["text"])
+                if res == "ok":
+                    with _state_lock:
+                        st = load_state()
+                        cur = st.get("queue", {}).get(sid, [])
+                        cur[:] = [y for y in cur if y["id"] != head["id"]]
+                        if not cur:
+                            st.get("queue", {}).pop(sid, None)
+                        save_state(st)
+                    invalidate_sessions()
+                    sent_at[sid] = (now, _activity_mark(x))
+                    _log(f"queue: delivered 1 to {sid[:8]} ({len(q) - 1} left)")
+                else:
+                    sent_at[sid] = (now, _activity_mark(x))  # back off, then retry
+                    _log(f"queue: send to {sid[:8]} failed: {res}")
+        except Exception as e:
+            print(f"queue worker error: {e!r:.200}", flush=True)
+
+
+# ---------- screen + keys (drive any menu in a tab) ----------
+KEY_CODES = {"up": 126, "down": 125, "left": 123, "right": 124, "enter": 36, "esc": 53, "tab": 48,
+             "space": 49, "backspace": 51}
+
+
+def mac_locked():
+    try:
+        out = subprocess.run(["ioreg", "-n", "Root", "-d1"], capture_output=True, text=True, timeout=3).stdout
+    except Exception:
+        return False
+    return '"CGSSessionScreenIsLocked"=Yes' in out
+
+
+def press_keys(sid, key):
+    """A real key press in the session's tab (System Events): arrows, Enter, Esc, Tab, Shift+Tab, Space,
+    Backspace, or one digit/letter. Focuses the tab, presses, then gives focus back to the app you were in.
+    Needs Accessibility permission and an unlocked Mac (macOS drops synthetic keys on the lock screen)."""
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s or not TTY_RE.match(s.get("tty") or ""):
+        return {"ok": False, "error": "that session is no longer running"}
+    if key == "shift-tab":
+        press = 'key code 48 using shift down'
+    elif key in KEY_CODES:
+        press = f"key code {KEY_CODES[key]}"
+    elif re.match(r"^[A-Za-z0-9]$", key or ""):
+        press = f'keystroke "{key}"'
+    else:
+        return {"ok": False, "error": "unknown key"}
+    if mac_locked():
+        return {"ok": False, "locked": True,
+                "error": "The Mac is locked, so keys can't be pressed. Unlock it, or use the app's own panels (model, permissions)."}
+    script = f'''on run argv
+      tell application "System Events" to set prevApp to name of first application process whose frontmost is true
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                set selected of t to true
+                set index of w to 1
+                activate
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      delay 0.25
+      tell application "System Events" to {press}
+      delay 0.1
+      if prevApp is not "Terminal" then tell application prevApp to activate
+      return "ok"
+    end run'''
+    try:
+        r = subprocess.run(["osascript", "-e", script, s["tty"]], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "the Mac didn't respond"}
+    if r.stdout.strip() != "ok":
+        err = r.stderr.strip()
+        if "assistive" in err or "-1719" in err or "not allowed" in err:
+            return {"ok": False, "error": "macOS needs Accessibility permission for the dashboard to press keys"}
+        return {"ok": False, "error": f"couldn't press the key ({err[:80]})"}
+    return {"ok": True}
+
+
+def screen_choose(sid, index):
+    """Pick option `index` of the menu on the tab's screen: arrow to it, then Enter (System Events).
+    When the option is already the selected one, a plain Enter (do script) does it, which works locked too."""
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s or not TTY_RE.match(s.get("tty") or ""):
+        return {"ok": False, "error": "that session is no longer running"}
+    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    if not menu:
+        return {"ok": False, "error": "the menu isn't on screen any more"}
+    if not (0 <= index < len(menu["options"])):
+        return {"ok": False, "error": "no such option"}
+    delta = index - menu["selected"]
+    if delta == 0:
+        r = subprocess.run(["osascript", "-e", '''on run argv
+          tell application "Terminal"
+            repeat with w in windows
+              try
+                repeat with t in tabs of w
+                  if tty of t is (item 1 of argv) then
+                    do script "" in t
+                    return "ok"
+                  end if
+                end repeat
+              end try
+            end repeat
+          end tell
+          return "tab not found"
+        end run''', s["tty"]], capture_output=True, text=True, timeout=8)
+        ok = r.stdout.strip() == "ok"
+        return {"ok": ok, "error": None if ok else (r.stdout.strip() or r.stderr.strip()[:120])}
+    if mac_locked():
+        return {"ok": False, "locked": True, "error": "The Mac is locked, so the menu can't be moved. Unlock it and try again."}
+    for _ in range(abs(delta)):
+        r = press_keys(sid, "down" if delta > 0 else "up")
+        if not r["ok"]:
+            return r
+    check = None
+    for _ in range(8):  # Terminal redraws a moment after the key: wait for the highlight to arrive
+        time.sleep(0.15)
+        check = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+        if check and check["selected"] == index:
+            break
+    if not check or check["selected"] != index:  # never confirm something other than what was tapped
+        return {"ok": False, "error": "the menu didn't move as expected, so nothing was confirmed. Try again or use Screen + keys"}
+    return press_keys(sid, "enter")
+
+
+def _type_in_tab(tty, text):
+    """do script: types text plus Enter. Works while the Mac is locked (no System Events)."""
+    r = subprocess.run(["osascript", "-e", '''on run argv
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                do script (item 2 of argv) in t
+                return "ok"
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      return "tab not found"
+    end run''', tty, text], capture_output=True, text=True, timeout=8)
+    return r.stdout.strip() == "ok"
+
+
+def answer_questions(sid, answers):
+    """Answer a question with several parts (or several answers) from the app.
+    Claude Code draws it as a wizard that only arrow keys can drive, which is fragile and impossible while the
+    Mac is locked. So: close the question (Esc when the Mac is unlocked; else its "Chat about this" option,
+    which plain typing can pick), then send the answers as a normal message through the queue, so they
+    arrive as soon as Claude is ready. answers: [{"question", "picks": [labels], "other": text}]"""
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s or not TTY_RE.match(s.get("tty") or ""):
+        return {"ok": False, "error": "that session is no longer running"}
+    if s["state"] != "approval":
+        return {"ok": False, "error": "that question isn't open any more"}
+    parts = []
+    for i, a in enumerate(answers or [], 1):
+        picks = [str(p).strip() for p in (a.get("picks") or []) if str(p).strip()]
+        other = str(a.get("other") or "").strip()
+        ans = ", ".join(picks + ([other] if other else [])) or "no preference"
+        q = re.sub(r"\s+", " ", str(a.get("question") or f"Question {i}")).strip()
+        parts.append(f"{i}) {q} {ans}.")
+    if not parts:
+        return {"ok": False, "error": "no answers"}
+    msg = ("My answers to your questions: " if len(parts) > 1 else "My answer to your question: ") + " ".join(parts)
+    msg = msg[:3900]
+    screen = providers.screen_text(s["tty"], lines=60, max_age=0)
+    how = ""
+    if not mac_locked():
+        r = press_keys(sid, "esc")
+        how = "esc" if r.get("ok") else ""
+    if not how:
+        m = re.search(r"^[\s❯]*(\d+)\.\s+Chat about this", screen, re.M)
+        if not m:
+            return {"ok": False, "error": "couldn't find a way to close the question in the tab. Use Screen + keys"}
+        if not _type_in_tab(s["tty"], m.group(1)):
+            return {"ok": False, "error": "couldn't reach the tab"}
+        how = "chat"
+    for _ in range(20):  # the question must really be gone before anything else is typed
+        time.sleep(0.25)
+        invalidate_sessions()
+        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        if not cur or cur["state"] != "approval":
+            break
+    else:
+        return {"ok": False, "error": "the question is still open in the tab, so the answers weren't sent"}
+    res = queue_action(sid, "add", msg)
+    _log(f"answered questions for {sid[:8]} via {how}")
+    return {"ok": res.get("ok", False), "error": res.get("error"), "via": how}
+
+
+def press_key(sid, key):
+    """Answer an open menu (permission prompt / question) by its option number."""
+    if not re.match(r"^[1-9]$", key or ""):
+        return "bad option"
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return "that session is no longer running"
+    if s.get("agent") == "claude-code" and s["state"] != "approval":
+        return "that session isn't showing a menu any more"
+    if not TTY_RE.match(s["tty"] or ""):
+        return "tab not found"
+    script = '''on run argv
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                do script (item 2 of argv) in t
+                return "ok"
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      return "tab not found"
+    end run'''
+    r = subprocess.run(["osascript", "-e", script, s["tty"], key], capture_output=True, text=True, timeout=10)
+    return r.stdout.strip() or r.stderr.strip()[:200]
+
+
+# ---------- phone pushes (ntfy), same rules as escalate.sh ----------
+def _idle_seconds():
+    out = subprocess.run(["ioreg", "-c", "IOHIDSystem"], capture_output=True, text=True).stdout
+    m = re.search(r"HIDIdleTime\"?\s*=\s*(\d+)", out)
+    return int(m.group(1)) // 1_000_000_000 if m else 0
+
+
+def _local_hour():
+    return time.localtime().tm_hour
+
+
+# Phone pushes stay quiet outside these local hours (P0 always goes through). Config: "push_hours": [8, 23].
+PUSH_HOURS = tuple(CONFIG.get("push_hours", (8, 23)))
+
+
+def _push_hours_ok(hour):
+    start, end = PUSH_HOURS
+    return start <= hour < end if start <= end else (hour >= start or hour < end)
+
+
+def _log(line):
+    stamp = time.strftime("%Y-%m-%d %H:%M %Z")
+    with open(f"{HOME}/.claude/escalations.log", "a") as f:
+        f.write(f"{stamp} | dashboard | {line}\n")
+
+
+try:
+    import webpush
+    VAPID_KEY, VAPID_PUB = webpush.load_vapid(f"{HOME}/.claude/dashboard-vapid.pem")
+except Exception:  # macOS /usr/bin/python3 has no `cryptography`: app push disabled, ntfy still works
+    webpush, VAPID_KEY, VAPID_PUB = None, None, ""
+
+
+def channels(st):
+    if not st.get("push", True):
+        return set()
+    ch = st.get("channel", "auto")
+    if ch == "auto":
+        return {"app"} if (webpush and st.get("webpush")) else {"ntfy"}
+    return {"ntfy", "app"} if ch == "both" else {ch}
+
+
+def _device_of(sub):
+    """phone | desktop for a push subscription (older entries: guess from the browser's user agent)."""
+    if sub.get("device") in ("phone", "desktop"):
+        return sub["device"]
+    return "phone" if re.search(r"iPhone|iPad|Android|Mobile", sub.get("ua", "")) else "desktop"
+
+
+def has_device(st, kind):
+    return any(_device_of(x) == kind for x in st.get("webpush", []))
+
+
+def ntfy_topic():
+    """ntfy topic for phone pushes: config "ntfy_topic", else the escalation scripts' topic file, if any."""
+    t = str(CONFIG.get("ntfy_topic") or "").strip()
+    if not t and os.path.exists(f"{ESC_DIR}/ntfy-topic"):
+        t = open(f"{ESC_DIR}/ntfy-topic").read().strip()
+    return t if re.match(r"^[A-Za-z0-9_-]{1,64}$", t) else ""
+
+
+def deliver(title, body, sid, urgent=False, only=None, device=None, endpoint=None):
+    """Send one notification on the configured channels. Returns {channel: result}.
+    device: only app subscriptions of that kind (phone | desktop), falling back to all if none.
+    endpoint: only that one subscription (the device that pressed "Send a test")."""
+    st = load_state()
+    chans = only or channels(st)
+    base = st.get("public_url") or (f"http://{_HOST}.local:{PORT}" if LAN else "")
+    url = f"{base}/#s={sid}" if sid else (base or "/")
+    res = {}
+    topic = ntfy_topic()
+    if "ntfy" in chans and not topic:
+        res["ntfy"] = "no ntfy topic set"
+    elif "ntfy" in chans:
+        import urllib.request
+        req = urllib.request.Request(
+            f"{CONFIG.get('ntfy_server', 'https://ntfy.sh').rstrip('/')}/{topic}", data=body.encode(), method="POST",
+            headers={"Title": title, "Priority": "urgent" if urgent else "high", "Tags": "bell",
+                     **({"Click": url} if base else {})})
+        try:
+            res["ntfy"] = urllib.request.urlopen(req, timeout=10).status
+        except Exception as e:
+            res["ntfy"] = str(e)[:60]
+    if "app" in chans and webpush:
+        subject = st.get("public_url") or "https://localhost"
+        badge = sum(1 for x in sessions() if attention(x))
+        gone, subs = [], st.get("webpush", [])
+        if endpoint:
+            subs = [x for x in subs if x["endpoint"] == endpoint] or subs
+        elif device:
+            subs = [x for x in subs if _device_of(x) == device] or subs
+        for sub in subs:
+            code = webpush.send(sub, {"title": title, "body": body, "tag": sid or "claude", "url": f"/#s={sid}" if sid else "/",
+                                      "badge": badge},
+                                VAPID_KEY, VAPID_PUB, subject, urgency="high")
+            res.setdefault("app", []).append(f"{_device_of(sub)}:{code}")
+            if code in (404, 410):
+                gone.append(sub["endpoint"])
+        if gone:
+            with _state_lock:
+                st2 = load_state()
+                st2["webpush"] = [x for x in st2["webpush"] if x["endpoint"] not in gone]
+                save_state(st2)
+    return res
+
+
+_HOST = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True).stdout.strip()
+
+
+def _host_info():
+    """The computer's own name and kind, so the app can say "Can't reach Sam's MacBook Air" instead of "the Mac"."""
+    import platform, socket
+    kind = {"Darwin": "Mac", "Linux": "Linux computer", "Windows": "PC"}.get(platform.system(), "computer")
+    name = ""
+    if kind == "Mac":
+        try:
+            name = subprocess.run(["scutil", "--get", "ComputerName"], capture_output=True, text=True, timeout=5).stdout.strip()
+        except Exception:
+            pass
+    return {"name": name or socket.gethostname().split(".")[0], "kind": kind}
+
+
+HOST_INFO = _host_info()
+
+
+# ---------- in-app notification inbox ----------
+EVENTS_FILE = f"{HOME}/.claude/dashboard-events.json"
+_ev_lock = __import__("threading").Lock()
+
+
+def load_events():
+    try:
+        return json.load(open(EVENTS_FILE))
+    except Exception:
+        return []
+
+
+def add_event(x, kind):
+    """kind: approval | needs_you | finished | ended. Keeps the newest 200."""
+    pt = x.get("pending_tool") or {}
+    q = (pt.get("questions") or [{}])[0].get("question") if pt.get("questions") else ""
+    text = (q or (pt.get("brief") if kind == "approval" else "") or x.get("last_reply") or "")[:200]
+    ev = {"id": secrets.token_hex(6), "ts": time.time(), "sid": x["session_id"], "kind": kind,
+          "title": x.get("tab_title") or x.get("name") or "", "project": os.path.basename(x.get("cwd", "").rstrip("/")) or "home",
+          "text": text, "priority": x.get("priority", ""), "read": False}
+    with _ev_lock:
+        evs = [ev] + load_events()
+        tmp = EVENTS_FILE + ".tmp"
+        json.dump(evs[:200], open(tmp, "w"))
+        os.replace(tmp, EVENTS_FILE)
+
+
+def push_watcher():
+    import urllib.request
+    pushed, first = {}, True  # sid -> {"desktop", "phone"}: where we've already told you about this wait
+    mac_seen = {}  # sid -> since of the "needs your Mac" flag we last acted on
+    prev = {}  # sid -> (state, session snapshot) for the inbox
+    while True:
+        try:
+            cur = sessions()
+            now_by = {x["session_id"]: x for x in cur}
+            if prev:
+                for sid, x in now_by.items():
+                    old = prev.get(sid, (None, None))[0]
+                    if old == x["state"]:
+                        continue
+                    if x["state"] in ("approval", "needs_you"):
+                        add_event(x, x["state"])
+                    elif x["state"] == "done" and old in ("working", "approval"):
+                        add_event(x, "finished")
+                for sid, (old, snap) in prev.items():
+                    if sid not in now_by:
+                        add_event(snap, "ended")
+            prev = {sid: (x["state"], x) for sid, x in now_by.items()}
+            # unread baseline: a chat counts as read up to the moment the dashboard first sees it
+            fresh = [sid for sid, x in now_by.items() if not x.get("seen")]
+            if fresh:
+                with _state_lock:
+                    st0 = load_state()
+                    for sid in fresh:
+                        st0["sessions"].setdefault(sid, {}).setdefault("seen", time.time())
+                    save_state(st0)
+            needing = {x["session_id"]: x for x in cur if x["state"] in ("approval", "needs_you")}
+            pushed = {sid: v for sid, v in pushed.items() if sid in needing}  # moved on: the next wait pushes again
+            for sid, x in needing.items():  # a new "needs your Mac" flag is a new wait, even on a chat already waiting
+                since = (x.get("needs_mac") or {}).get("since")
+                if since and mac_seen.get(sid) != since:
+                    if sid in mac_seen or not first:
+                        pushed[sid] = set()
+                    mac_seen[sid] = since
+            if first:
+                for sid in needing:  # don't push for what was already waiting when the server started
+                    pushed[sid] = {"desktop", "phone"}
+                first = False
+            st = load_state()
+            chans = channels(st)
+            todo = [x for sid, x in needing.items() if pushed.get(sid) != {"desktop", "phone"}]
+            if todo and chans:
+                idle, hour = _idle_seconds(), _local_hour()
+                for x in todo:
+                    sid, p0 = x["session_id"], x["priority"] == "P0"
+                    done = pushed.setdefault(sid, set())
+                    esc_watch = x["pending_escalation"] and x["priority"] in ("P0", "P1")  # escalate-watch.sh pushes the phone
+                    if x.get("muted") or (esc_watch and not x.get("needs_mac")):
+                        done |= {"desktop", "phone"}  # muted, or escalate-watch.sh already pushes it
+                        continue
+                    # Route to where you are: at the Mac -> the Mac's browser; away -> your phone.
+                    at_mac = idle < (60 if p0 else 120)
+                    target = "desktop" if at_mac else "phone"
+                    if target in done:
+                        continue
+                    mf = x.get("needs_mac")
+                    if mf:
+                        proj = os.path.basename(x["cwd"].rstrip("/")) or "home"
+                        if not at_mac:
+                            done.add("phone")  # tell the phone once; the Mac reminder still comes when you're back
+                            if mf.get("remind") or esc_watch or (not p0 and not _push_hours_ok(hour)):
+                                continue
+                            res = deliver("Needs your Mac" + (f" ({x['priority']})" if x["priority"] else ""),
+                                          f"{proj} · {mf['reason'] or 'a step only you can do at the Mac'} · you can skip it from the app",
+                                          sid, urgent=p0, device="phone")
+                        else:
+                            done.add("desktop")
+                            res = mac_reminder(st, chans, x, proj, mf)
+                        _log(f"push needs-mac {target} {res} | {proj}")
+                        continue
+                    if at_mac:
+                        if "app" not in chans or not has_device(st, "desktop"):
+                            continue  # no browser notifications on the Mac; retried if you walk away
+                        only = {"app"}
+                    else:
+                        if not p0 and not _push_hours_ok(hour):
+                            continue  # quiet hours; retried on later ticks until 08:00
+                        only = None
+                    proj = os.path.basename(x["cwd"].rstrip("/")) or "home"
+                    what = "approval" if x["state"] == "approval" else "your answer"
+                    who = x.get("agent_label") or "Claude"
+                    title = f"{who} needs {what}" + (f" ({x['priority']})" if x["priority"] else "")
+                    res = deliver(title, f"{proj} · tap to open the session", sid, urgent=p0, only=only, device=target)
+                    done.add(target)
+                    if target == "phone":
+                        done.add("desktop")  # you've left the Mac; don't follow up there
+                    _log(f"push {target} {res} | {x['state']} | {proj}")
+        except Exception as e:
+            _log(f"push watcher error: {e!s:.120}")
+        time.sleep(5)
+
+
+def mac_reminder(st, chans, x, proj, mf):
+    """You're at the Mac and a chat needs something done here: browser notification, else a macOS one."""
+    title, body = f"Needs you at the Mac · {proj}", mf["reason"] or "A step only you can do here."
+    if "app" in chans and has_device(st, "desktop"):
+        return deliver(title, body, x["session_id"], only={"app"}, device="desktop")
+    script = 'on run argv\n display notification (item 2 of argv) with title (item 1 of argv) sound name "Glass"\nend run'
+    r = subprocess.run(["osascript", "-e", script, title, body], capture_output=True, text=True, timeout=10)
+    return {"macos": r.returncode}
+
+
+# ---------- session info (the "contact info" page) ----------
+_info_cache = {}
+def session_info(sid):
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return None
+    paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if s.get("agent") == "claude-code" else []
+    info = {"agent": s.get("agent_label", "Claude Code"), "agent_id": s.get("agent", "claude-code"), "level": s.get("level", 2),
+            "title": s.get("tab_title") or s.get("name"), "cwd": s["cwd"], "state": s["state"], "pid": s["pid"],
+            "started": s.get("started"), "version": s.get("version"), "model": "", "context_tokens": 0, "context_window": None,
+            "your_messages": 0, "claude_messages": 0, "tool_steps": 0, "compactions": 0, "transcript_bytes": 0,
+            "git_branch": "", "last_activity": s.get("last_activity")}
+    if paths:
+        path = max(paths, key=os.path.getmtime)
+        info["transcript_bytes"] = os.path.getsize(path)
+        st_ = os.stat(path)
+        ck = (path, st_.st_mtime, st_.st_size)
+        if _info_cache.get("k") == ck:
+            info.update(_info_cache["v"])
+            paths = []  # transcript part is cached; skip the rescan
+    if paths:
+        last_usage = None
+        with open(path, encoding="utf-8", errors="ignore") as f:
+            for line in f:
+                if '"type":"user"' in line:
+                    if '"tool_result"' in line:
+                        continue
+                    if '"isCompactSummary":true' in line or '"content":"This session is being continued from a previous conversation' in line:
+                        info["compactions"] += 1
+                    elif ('"isMeta":true' not in line and "<command-" not in line and "<local-command" not in line
+                          and "<task-notification" not in line):
+                        info["your_messages"] += 1
+                elif '"type":"assistant"' in line:
+                    try:
+                        e = json.loads(line)
+                    except Exception:
+                        continue
+                    m = e.get("message") or {}
+                    for b in m.get("content") or []:
+                        if isinstance(b, dict):
+                            if b.get("type") == "tool_use":
+                                info["tool_steps"] += 1
+                            elif b.get("type") == "text" and b.get("text", "").strip():
+                                info["claude_messages"] += 1
+                    if m.get("usage"):
+                        last_usage, info["model"] = m["usage"], m.get("model") or info["model"]
+                    info["git_branch"] = e.get("gitBranch") or info["git_branch"]
+        if last_usage:
+            u = last_usage
+            info["context_tokens"] = (u.get("input_tokens") or 0) + (u.get("cache_creation_input_tokens") or 0) + (u.get("cache_read_input_tokens") or 0)
+            if info["context_tokens"] > 200_000 or "[1m]" in info["model"]:
+                info["context_window"] = 1_000_000
+    if paths:
+        _info_cache.update(k=ck, v={k: info[k] for k in ("model", "context_tokens", "context_window", "your_messages",
+                                                         "claude_messages", "tool_steps", "compactions", "git_branch")})
+    if s.get("agent") != "claude-code":
+        info.update({k: v for k, v in providers.info(s).items() if v is not None})
+    # memory / CPU of the agent plus its helper processes (MCP servers etc.)
+    out = subprocess.run(["ps", "-A", "-o", "pid=,ppid=,rss=,%cpu="], capture_output=True, text=True).stdout
+    rows = [l.split() for l in out.splitlines() if len(l.split()) == 4]
+    kids = {}
+    for pid, ppid, rss, cpu in rows:
+        kids.setdefault(int(ppid), []).append((int(pid), int(rss), float(cpu)))
+    stack, rss_total, cpu_total, nproc = [s["pid"]], 0, 0.0, 0
+    me = {int(r[0]): (int(r[2]), float(r[3])) for r in rows}
+    seen = set()
+    while stack:
+        p = stack.pop()
+        if p in seen:
+            continue
+        seen.add(p)
+        if p in me:
+            rss_total += me[p][0]; cpu_total += me[p][1]; nproc += 1
+        stack += [k[0] for k in kids.get(p, [])]
+    info.update(memory_mb=round(rss_total / 1024), cpu=round(cpu_total, 1), processes=nproc)
+    return info
+
+
+# ---------- start a new session ----------
+def trusted_folders():
+    """Folders Claude Code already trusts (no trust prompt), most recently used first."""
+    try:
+        projects = json.load(open(f"{HOME}/.claude.json")).get("projects", {})
+    except Exception:
+        return []
+    trusted_roots = [p for p, v in projects.items() if v.get("hasTrustDialogAccepted")]
+    is_trusted = lambda p: any(p == r or p.startswith(r.rstrip("/") + "/") for r in trusted_roots)  # trust carries down
+    out = []
+    for path, v in projects.items():
+        if not is_trusted(path) or not os.path.isdir(path):
+            continue
+        if path.startswith(("/private/", "/tmp", "/var/")):
+            continue
+        tdir = f"{PROJ_DIR}/{re.sub(r'[^A-Za-z0-9]', '-', path)}"
+        last = 0
+        if os.path.isdir(tdir):
+            with os.scandir(tdir) as it:
+                last = max((e.stat().st_mtime for e in it if e.name.endswith(".jsonl")), default=0)
+        out.append({"path": path.replace(HOME, "~", 1), "name": os.path.basename(path) or "home", "last": last})
+    return sorted(out, key=lambda x: -x["last"])
+
+
+def agents():
+    """Agents offered by New chat: config "agents" (e.g. a wrapper command) or generic defaults."""
+    return CONFIG.get("agents") or providers.DEFAULT_AGENTS
+
+
+def system_new_tab(command):
+    """Open a tab the way the terminal itself does (Terminal: Shell > New Tab, i.e. Cmd-T), so its own
+    settings decide the profile and the starting folder ("New tabs open with"). With no window open,
+    Terminal opens a new window instead. The app you were using is brought back to the front afterwards.
+    Needs Accessibility permission for System Events (the same as Stop). Returns the new tab's tty."""
+    script = '''on run argv
+      tell application "System Events" to set prevApp to name of first application process whose frontmost is true
+      tell application "Terminal"
+        set hadWin to (count of windows) > 0
+        activate
+      end tell
+      if hadWin then
+        delay 0.2
+        tell application "System Events" to tell process "Terminal" to keystroke "t" using command down
+        delay 0.7
+        tell application "Terminal" to set t to selected tab of front window
+      else
+        tell application "Terminal" to set t to do script ""
+        delay 0.5
+      end if
+      tell application "Terminal"
+        try
+          set title displays custom title of t to false -- Cmd-T copies the front tab's custom title; start clean
+        end try
+        if (item 1 of argv) is not "" then do script (item 1 of argv) in t
+        set theTty to tty of t
+      end tell
+      if prevApp is not "Terminal" then
+        try
+          tell application prevApp to activate
+        end try
+      end if
+      return theTty
+    end run'''
+    r = subprocess.run(["osascript", "-e", script, command], capture_output=True, text=True, timeout=20)
+    return r.stdout.strip(), r.stderr.strip()[:160]
+
+
+def new_session(path, prompt, agent_id="claude-code"):
+    agent = next((a for a in agents() if a["id"] == agent_id), None)
+    if not agent:
+        return {"ok": False, "error": "unknown agent"}
+    if not path:  # the default: a new tab exactly as the terminal would open one
+        tty, err = system_new_tab(agent.get("command") or "")
+        if not TTY_RE.match(tty):
+            # Keystrokes can't reach Terminal while the Mac is locked (or without Accessibility permission):
+            # open a new window instead, which Terminal does with its default profile and folder.
+            r = subprocess.run(["osascript", "-e", 'on run argv\n tell application "Terminal" to return tty of (do script (item 1 of argv))\nend run',
+                                agent.get("command") or ""], capture_output=True, text=True, timeout=15)
+            tty = r.stdout.strip()
+            _log(f"new tab via Cmd-T failed ({err[:80]}); opened a window instead")
+        if not TTY_RE.match(tty):
+            return {"ok": False, "error": "Terminal didn't open a new tab"}
+        return _after_open(tty, prompt, agent_id, agent.get("command") or "")
+    folders = {f["path"]: f for f in trusted_folders()}
+    if agent_id == "claude-code" and path not in folders:
+        return {"ok": False, "error": "that folder isn't one Claude Code already trusts"}
+    abspath = os.path.expanduser(path)
+    if not os.path.isdir(abspath) or not (path in folders or path.startswith("~/")):
+        return {"ok": False, "error": "folder not found"}
+    command = agent.get("command") or ""
+    script = '''on run argv
+      tell application "Terminal"
+        set cmd to "cd " & quoted form of (item 1 of argv)
+        if (item 2 of argv) is not "" then set cmd to cmd & " && " & (item 2 of argv)
+        set t to do script cmd
+        return tty of t
+      end tell
+    end run'''
+    r = subprocess.run(["osascript", "-e", script, abspath, command], capture_output=True, text=True, timeout=15)
+    tty = r.stdout.strip()
+    if not TTY_RE.match(tty):
+        return {"ok": False, "error": "Terminal didn't open a new window"}
+    return _after_open(tty, prompt, agent_id, command)
+
+
+def _after_open(tty, prompt, agent_id, command):
+    """Track the new tab and type the first message once the agent (or shell) is ready."""
+    prompt = (prompt or "").strip()
+    with _state_lock:  # tabs started from the app are always listed, even as idle shells
+        st = load_state()
+        st["tracked_ttys"] = ([t for t in st.get("tracked_ttys", []) if t != tty] + [tty])[-30:]
+        save_state(st)
+    invalidate_sessions()
+    if agent_id != "claude-code":
+        def type_later():
+            # wait until the shell (or the program) has started: the tab must exist and stay quiet for 1.5 s
+            time.sleep(2)
+            for _ in range(20):
+                invalidate_sessions()
+                if any(x["tty"] == tty for x in sessions()):
+                    break
+                time.sleep(0.5)
+            time.sleep(2.5 if command else 1.5)
+            if prompt:
+                send_text(tty, prompt)
+        __import__("threading").Thread(target=type_later, daemon=True).start()
+        return {"ok": True, "tty": tty}
+
+    def deliver_first_message():
+        # Launchers like `headroom wrap` can start Claude twice, so wait until the same session has been
+        # idle on this tab for 4 s before typing the first message.
+        stable_sid, since = None, 0
+        for _ in range(120):
+            time.sleep(1)
+            s = next((x for x in sessions() if x["tty"] == tty), None)
+            # not while Claude is still starting or a menu (folder trust...) is up: its Enter would pick an option
+            if not s or s["raw_status"] != "idle" or s.get("starting") or s["state"] == "approval":
+                stable_sid = None
+                continue
+            if s["session_id"] != stable_sid:
+                stable_sid, since = s["session_id"], time.time()
+            elif time.time() - since >= 4:
+                if prompt:
+                    send_text(tty, prompt)
+                return
+    __import__("threading").Thread(target=deliver_first_message, daemon=True).start()
+    return {"ok": True, "tty": tty}
+
+
+def stop(sid):
+    """Stop the current step. Claude Code: a real Esc key press (focus the tab, press Esc via
+    System Events; needs Accessibility permission and an unlocked Mac). Anything else: Ctrl-C."""
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return {"ok": False, "error": "that tab is no longer listed"}
+    if s.get("agent") != "claude-code":
+        return interrupt(sid)
+    script = '''on run argv
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                set selected of t to true
+                set index of w to 1
+                activate
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      delay 0.4
+      tell application "System Events" to key code 53
+      return "ok"
+    end run'''
+    try:
+        r = subprocess.run(["osascript", "-e", script, s["tty"]], capture_output=True, text=True, timeout=15)
+    except subprocess.TimeoutExpired:
+        return {"ok": False, "error": "the Mac didn't respond (is a permission prompt open?)"}
+    if r.stdout.strip() != "ok":
+        err = r.stderr.strip()
+        if "assistive" in err or "-1719" in err or "not allowed" in err:
+            return {"ok": False, "error": "macOS needs Accessibility permission for the dashboard to press Esc "
+                                          "(System Settings > Privacy & Security > Accessibility)"}
+        return {"ok": False, "error": f"couldn't press Esc ({err[:80]})"}
+    for _ in range(12):  # confirm Claude stopped
+        time.sleep(0.25)
+        invalidate_sessions()
+        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        if not cur or cur["raw_status"] != "busy":
+            return {"ok": True}
+    return {"ok": False, "error": "Esc was pressed but Claude is still working. Is the Mac locked?"}
+
+
+def interrupt(sid):
+    """Stop what's running in a tab, like pressing Ctrl-C (SIGINT to its foreground process group)."""
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s or not TTY_RE.match(s.get("tty") or ""):
+        return {"ok": False, "error": "that tab is no longer listed"}
+    out = subprocess.run(["ps", "-o", "pgid=,stat=", "-t", s["tty"].replace("/dev/", "")], capture_output=True, text=True).stdout
+    groups = {int(l.split()[0]) for l in out.splitlines() if len(l.split()) == 2 and "+" in l.split()[1]}
+    sent = 0
+    for g in groups:
+        try:
+            os.killpg(g, signal.SIGINT); sent += 1
+        except Exception:
+            pass
+    return {"ok": bool(sent), "error": None if sent else "nothing to stop"}
+
+
+SHELLS = {"zsh", "-zsh", "bash", "-bash", "login", "fish", "-fish"}
+
+
+def _foreground_non_shell(tty):
+    """Commands in the tab's foreground process group that aren't the shell itself."""
+    out = subprocess.run(["ps", "-o", "stat=,comm=", "-t", tty.replace("/dev/", "")],
+                         capture_output=True, text=True).stdout
+    procs = []
+    for line in out.splitlines():
+        parts = line.split(None, 1)
+        if len(parts) == 2 and "+" in parts[0]:
+            name = os.path.basename(parts[1].strip())
+            if name not in SHELLS:
+                procs.append(name)
+    return procs
+
+
+def end_session(sid):
+    """Stop one Claude session (SIGTERM, like closing it normally) and close its tab
+    when only the shell is left. Never force-kills anything."""
+    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    if not s:
+        return {"ok": False, "error": "That session is no longer running."}
+    pid, tty = s["pid"], s["tty"]
+    if s.get("agent") == "shell":
+        pid = None
+    # A launcher wrapper (e.g. `headroom wrap claude`) restarts Claude when it exits, so stop the
+    # wrapper first, then Claude. Wrapper = Claude's parent, if it isn't the shell itself.
+    # Resolve by tab, not by the recorded pid: a session can change ID/pid early on, and launchers
+    # (e.g. `headroom wrap`) may restart Claude, so stop every Claude in the tab plus any non-shell parent.
+    targets = [pid] if pid else []
+    if TTY_RE.match(tty or "") and s.get("agent") == "claude-code":
+        out = subprocess.run(["ps", "-o", "pid=,ppid=,comm=", "-t", tty.replace("/dev/", "")], capture_output=True, text=True).stdout
+        procs = {int(r.split()[0]): (int(r.split()[1]), os.path.basename(r.split(None, 2)[2].strip())) for r in out.splitlines() if len(r.split()) >= 3}
+        for p_, (pp, comm) in procs.items():
+            if comm == "claude":
+                targets.append(p_)
+                if pp in procs and procs[pp][1] not in SHELLS and procs[pp][1] != "claude":
+                    targets.append(pp)
+    targets = list(dict.fromkeys(targets))
+    if s.get("agent") not in ("claude-code", "shell"):
+        targets = targets or [s["pid"]]
+    for t in targets:
+        try:
+            os.kill(t, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for _ in range(50):
+        if not any(alive(t) for t in targets):
+            break
+        time.sleep(0.2)
+    else:
+        return {"ok": False, "error": "Claude didn't stop within 10 seconds. The tab is unchanged."}
+    if not TTY_RE.match(tty or ""):
+        return {"ok": True, "closed": False, "detail": "Claude ended. Its tab couldn't be found."}
+    for _ in range(60):  # helpers (MCP servers, shell hooks) finish shortly after claude
+        rest = _foreground_non_shell(tty)
+        if not rest:
+            break
+        time.sleep(0.2)
+    if rest:
+        return {"ok": True, "closed": False,
+                "detail": f"Claude ended. The tab is still running {', '.join(sorted(set(rest)))}, so it was left open."}
+    script = '''on run argv
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                do script "exit" in t
+                return "ok"
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      return "missing"
+    end run'''
+    subprocess.run(["osascript", "-e", script, tty], capture_output=True, text=True, timeout=8)
+    time.sleep(1.5)
+    # Profiles set to "don't close when the shell exits" leave a finished tab behind.
+    # Close its window only if that tab is alone there and nothing runs in it (no prompt can appear).
+    tidy = '''on run argv
+      tell application "Terminal"
+        repeat with w in windows
+          try
+            repeat with t in tabs of w
+              if tty of t is (item 1 of argv) then
+                if (count of tabs of w) is 1 and (busy of t) is false then
+                  close w
+                  return "closed"
+                end if
+                return "kept"
+              end if
+            end repeat
+          end try
+        end repeat
+      end tell
+      return "gone"
+    end run'''
+    subprocess.run(["osascript", "-e", tidy, tty], capture_output=True, text=True, timeout=8)
+    time.sleep(0.5)
+    _tabs_cache["t"] = 0
+    still = tty in terminal_tabs()
+    if still:
+        return {"ok": True, "closed": False,
+                "detail": "Claude ended and the shell exited. The tab shares a window with other tabs, "
+                          "so it was left open. Close it with Cmd+W."}
+    return {"ok": True, "closed": True, "detail": "Session ended and its tab closed."}
+
+
+def attention(x):
+    """Something new since you last opened this chat: new Claude messages, or it started needing you."""
+    seen = x.get("seen") or 0
+    return any(t > seen for t in x.get("claude_ts") or []) or \
+        (x["state"] in ("approval", "needs_you") and (x.get("since") or 0) > seen)
+
+
+def _push_info():
+    st = load_state()
+    return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(st["webpush"]),
+            "app_push_available": bool(webpush), "active_channels": sorted(channels(st))}
+
+
+class H(BaseHTTPRequestHandler):
+    def log_message(self, *a):
+        pass
+
+    def _logreq(self, code, t0):
+        if self.command == "POST":  # paths + outcome only, never message text
+            who = "mac" if self._local() else ("phone" if self.headers.get("Cf-Connecting-Ip") else "remote")
+            print(f"{time.strftime('%H:%M:%S')} {who} POST {self.path} -> {code} in {time.time() - t0:.1f}s", flush=True)
+
+    PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Cf-Connecting-Ip", "Cf-Ray",
+                     "Tailscale-User-Login", "Forwarded")
+
+    def _local(self):
+        """A browser on this Mac. Tunnels (cloudflared, tailscale serve) also connect from
+        127.0.0.1, so anything carrying proxy headers counts as remote."""
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return False
+        return not any(self.headers.get(h) for h in self.PROXY_HEADERS)
+
+    def _channel(self):
+        """How this request reached the computer, for the app's connection chip."""
+        if self._local():
+            return {"kind": "local", "label": "This computer"}
+        if self.headers.get("Cf-Ray") or self.headers.get("Cf-Connecting-Ip"):
+            return {"kind": "cloudflare", "label": "Cloudflare"}
+        if self.headers.get("Tailscale-User-Login"):
+            return {"kind": "tailscale", "label": "Tailscale"}
+        if self.client_address[0] not in ("127.0.0.1", "::1"):
+            return {"kind": "lan", "label": "Local network"}
+        return {"kind": "proxy", "label": "Proxy"}
+
+    def _cors_origin(self):
+        """The Origin, if it's another address of this dashboard (cross-origin call to a direct address)."""
+        origin = self.headers.get("Origin") or ""
+        host = self.headers.get("Host", "")
+        if not origin or origin in (f"http://{host}", f"https://{host}"):
+            return ""
+        return origin if origin in page_origins() else ""
+
+    def end_headers(self):
+        o = self._cors_origin()
+        if o:
+            self.send_header("Access-Control-Allow-Origin", o)
+            self.send_header("Access-Control-Allow-Credentials", "true")
+            self.send_header("Access-Control-Expose-Headers", "ETag")
+            self.send_header("Vary", "Origin")
+        super().end_headers()
+
+    def do_OPTIONS(self):
+        """CORS preflight, approved only for this dashboard's own page addresses."""
+        if not self._cors_origin():
+            self.send_response(403)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
+        self.send_response(204)
+        self.send_header("Access-Control-Allow-Methods", "GET, POST")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dash, X-Filename, If-None-Match")
+        if self.headers.get("Access-Control-Request-Private-Network") == "true":
+            self.send_header("Access-Control-Allow-Private-Network", "true")
+        self.send_header("Access-Control-Max-Age", "600")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
+
+    def _tailscale_ok(self):
+        """`tailscale serve` proxies from 127.0.0.1 and sets Tailscale-User-Login to the tailnet user it
+        verified (Funnel traffic from the internet gets no such header). Cloudflare also connects from
+        127.0.0.1 and passes headers through, so anything Cloudflare touched (it always adds Cf-Ray)
+        can't use this path."""
+        login = (self.headers.get("Tailscale-User-Login") or "").strip().lower()
+        if not login or not TAILSCALE_USERS or self.client_address[0] not in ("127.0.0.1", "::1"):
+            return False
+        if self.headers.get("Cf-Ray") or self.headers.get("Cf-Connecting-Ip"):
+            return False
+        return login in TAILSCALE_USERS
+
+    def _authed(self):
+        """This Mac: Host must be loopback (blocks DNS rebinding), no key needed.
+        Anything else, including tunnelled requests: must carry the key cookie."""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
+        if self._local() and host in ("127.0.0.1", "localhost"):
+            return True
+        if access_ok(self.headers.get("Cf-Access-Jwt-Assertion")):
+            return True
+        if self._tailscale_ok():
+            return True
+        c = SimpleCookie(self.headers.get("Cookie") or "")
+        return "dash" in c and hmac.compare_digest(c["dash"].value, TOKEN)
+
+    _host_ok = _authed
+
+    def _send(self, code, body, ctype="application/json", cache="no-store", etag_body=None):
+        """etag_body: bytes the ETag is computed from (defaults to the body). A matching
+        If-None-Match gets a bodyless 304. Text bodies over 1 KB are gzipped when accepted."""
+        import gzip, hashlib
+        self._logreq(code, getattr(self, "_t0", time.time()))
+        data = body if isinstance(body, bytes) else body.encode()
+        etag = None
+        if code == 200 and self.command == "GET":
+            etag = '"' + hashlib.sha1(etag_body if etag_body is not None else data).hexdigest()[:20] + '"'
+            if self.headers.get("If-None-Match") == etag:
+                self.send_response(304)
+                self.send_header("ETag", etag)
+                self.send_header("Cache-Control", cache)
+                self.end_headers()
+                return
+        gz = (len(data) > 1024 and "gzip" in (self.headers.get("Accept-Encoding") or "")
+              and ctype.split(";")[0] in ("application/json", "text/html", "application/javascript", "application/manifest+json", "text/plain"))
+        if gz:
+            data = gzip.compress(data, 5)
+        self.send_response(code)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Cache-Control", cache)
+        if etag:
+            self.send_header("ETag", etag)
+        if gz:
+            self.send_header("Content-Encoding", "gzip")
+        self.send_header("Vary", "Accept-Encoding")
+        self.send_header("Content-Length", str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        key = parse_qs(url.query).get("k", [""])[0]
+        if key and hmac.compare_digest(key, TOKEN):
+            # one-time link from the phone: store the key as a cookie, drop it from the URL
+            self.send_response(302)
+            self.send_header("Set-Cookie", f"dash={TOKEN}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
+            self.send_header("Location", "/")
+            self.end_headers()
+            return
+        static = {"/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
+                  "/sw.js": ("sw.js", "application/javascript")}
+        if url.path in static or re.match(r"^/icons/[a-z0-9-]+\.png$", url.path):
+            name, ctype = static.get(url.path, (url.path.lstrip("/"), "image/png"))
+            path = os.path.join(HERE, name)
+            if os.path.isfile(path):
+                return self._send(200, open(path, "rb").read(), ctype,
+                                  cache="no-cache" if name == "sw.js" else "public, max-age=86400")
+            return self._send(404, "not found", "text/plain")
+        if url.path == "/api/ping":  # connection probe: answers either way, so the page can tell "up" from "who are you"
+            ok = self._authed()
+            return self._send(200 if ok else 401, json.dumps({"ok": ok, "id": INSTANCE_ID if ok else ""}))
+        if not self._authed():
+            return self._send(403, "This dashboard needs its key. Open the link with ?k=... from the Mac "
+                                   "(cat ~/.claude/dashboard-token).", "text/plain; charset=utf-8")
+        self.path = url.path
+        if self.path == "/api/conversation":
+            q = parse_qs(url.query)
+            sid = q.get("sid", [""])[0]
+            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            if not cur:
+                return self._send(404, json.dumps({"error": "That session is no longer running."}))
+            if cur.get("agent") != "claude-code" or cur.get("starting"):
+                return self._send(200, json.dumps({"turns": providers.conversation(cur)}), cache="no-cache")
+            limit = max(10, min(int((q.get("limit") or ["80"])[0] or 80), 400))
+            return self._send(200, json.dumps({"turns": conversation(sid, limit)}))
+        if self.path == "/api/sessions" and not self._local():
+            # The phone app polls every 2 s while it's open: note it, so the Mac's alert sounds
+            # (~/.claude/scripts/sound.sh) stay quiet while you're using the phone.
+            try:
+                with open(PHONE_MARK, "a"):
+                    os.utime(PHONE_MARK, None)
+            except Exception:
+                pass
+        if self.path == "/api/sessions":
+            payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
+            stable = json.dumps(payload, sort_keys=True).encode()
+            return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
+        if self.path == "/api/info":
+            sid = parse_qs(url.query).get("sid", [""])[0]
+            inf = session_info(sid) if SID_RE.match(sid) else None
+            return self._send(200 if inf else 404, json.dumps(inf or {"error": "That session is no longer running."}))
+        if self.path in ("/api/complete", "/api/suggest"):
+            q = parse_qs(url.query)
+            sid, line = q.get("sid", [""])[0], q.get("line", [""])[0][:2000]
+            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            if not cur or cur.get("agent") != "shell":
+                return self._send(404, json.dumps({"error": "completion is for shell chats"}))
+            if self.path == "/api/suggest":
+                return self._send(200, json.dumps({"rest": complete.suggest(line)}), cache="no-store")
+            return self._send(200, json.dumps(complete.complete(line, cur.get("cwd", ""))), cache="no-store")
+        if self.path in ("/api/commands", "/api/permissions", "/api/screen"):
+            sid = parse_qs(url.query).get("sid", [""])[0]
+            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            if not cur:
+                return self._send(404, json.dumps({"error": "That session is no longer running."}))
+            if self.path == "/api/commands":
+                return self._send(200, json.dumps(commands.list_commands(cur.get("agent", ""), cur.get("cwd", ""))))
+            if self.path == "/api/permissions":
+                return self._send(200, json.dumps(commands.read_permissions(cur.get("cwd", ""))))
+            text = providers.screen_text(cur.get("tty", ""), 80, "contents", max_age=0.3) if TTY_RE.match(cur.get("tty") or "") else ""
+            return self._send(200, json.dumps({"text": text, "locked": mac_locked(), "state": cur["state"]}))
+        if self.path == "/api/endpoints":
+            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS}))
+        if self.path == "/api/agents":
+            return self._send(200, json.dumps({"agents": [{"id": a["id"], "name": a["name"]} for a in agents()]}))
+        if self.path == "/api/folders":
+            return self._send(200, json.dumps({"folders": trusted_folders()[:60]}))
+        if self.path == "/api/events":
+            evs = load_events()
+            live = {x["session_id"] for x in sessions()}
+            for e in evs:
+                e["live"] = e["sid"] in live
+            return self._send(200, json.dumps({"events": evs[:100]}))
+        if self.path == "/api/push/key":
+            return self._send(200, json.dumps({"key": VAPID_PUB, "available": bool(webpush)}))
+        if self.path == "/favicon.ico":
+            return self._send(204, b"", "image/x-icon")
+        if self.path in ("/", "/index.html"):
+            return self._send(200, open(f"{HERE}/index.html", "rb").read(), "text/html; charset=utf-8", cache="no-cache")
+        self._send(404, "not found", "text/plain")
+
+    def do_POST(self):
+        self._t0 = time.time()
+        try:
+            return self._do_post()
+        except Exception as e:  # always answer, so the app never waits forever
+            print(f"{time.strftime('%H:%M:%S')} POST {self.path} crashed: {e!r:.150}", flush=True)
+            try:
+                self._send(500, json.dumps({"ok": False, "error": f"the Mac hit an error ({type(e).__name__})"}))
+            except Exception:
+                pass
+
+    UPLOAD_MAX = 25 * 1024 * 1024
+
+    def _upload(self):
+        """Save a file from the phone so a prompt can reference it by path."""
+        from urllib.parse import unquote
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0:
+            return self._send(400, json.dumps({"ok": False, "error": "empty file"}))
+        if n > self.UPLOAD_MAX:
+            return self._send(413, json.dumps({"ok": False, "error": "file is over 25 MB"}))
+        raw = unquote(self.headers.get("X-Filename") or "file")
+        base, ext = os.path.splitext(os.path.basename(raw))
+        base = re.sub(r"[^A-Za-z0-9._-]+", "-", base).strip("-.")[:60] or "file"
+        ext = re.sub(r"[^A-Za-z0-9.]", "", ext)[:10]
+        day = time.strftime("%Y-%m-%d")
+        folder = f"{HOME}/.claude/dashboard-uploads/{day}"
+        os.makedirs(folder, exist_ok=True)
+        path = f"{folder}/{time.strftime('%H%M%S')}-{base}{ext}"
+        left = n
+        with open(path, "wb") as f:
+            while left:
+                chunk = self.rfile.read(min(left, 1 << 20))
+                if not chunk:
+                    break
+                f.write(chunk)
+                left -= len(chunk)
+        if left:
+            os.remove(path)
+            return self._send(400, json.dumps({"ok": False, "error": "upload was cut off"}))
+        return self._send(200, json.dumps({"ok": True, "path": path, "size": n}))
+
+    # words Whisper should spell right; add your own project/client names in the config file ("voice_vocabulary")
+    VOCAB = ", ".join(["Claude", "Claude Code", "Cloudflare", "Vercel", "Supabase", "Slack", "GitHub", "PWA"]
+                      + CONFIG.get("voice_vocabulary", [])) + "."
+
+    def _transcribe(self):
+        """Voice note from the phone -> text, using the local Whisper server (free, stays on this Mac)."""
+        import tempfile, uuid, urllib.request
+        n = int(self.headers.get("Content-Length") or 0)
+        if n <= 0 or n > 15 * 1024 * 1024:
+            return self._send(400, json.dumps({"ok": False, "error": "recording is empty or over 15 MB"}))
+        data = self.rfile.read(n)
+        t0 = time.time()
+        with tempfile.TemporaryDirectory() as d:
+            src, wav = os.path.join(d, "in.audio"), os.path.join(d, "in.wav")
+            open(src, "wb").write(data)
+            r = subprocess.run([FFMPEG, "-loglevel", "error", "-y", "-i", src, "-ar", "16000", "-ac", "1", wav],
+                               capture_output=True, timeout=60)
+            if r.returncode or not os.path.exists(wav):
+                return self._send(200, json.dumps({"ok": False, "error": "couldn't read that recording"}))
+            # project names in the open tabs help Whisper spell them right
+            titles = ", ".join(sorted({x.get("tab_title", "") for x in sessions() if x.get("tab_title")}))[:400]
+            prompt = f"{self.VOCAB} {titles}"
+            b = uuid.uuid4().hex
+            parts = []
+            for k, v in (("response_format", "json"), ("temperature", "0"), ("prompt", prompt)):
+                parts.append(f'--{b}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n'.encode())
+            parts.append(f'--{b}\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\n'.encode()
+                         + open(wav, "rb").read() + b"\r\n")
+            parts.append(f"--{b}--\r\n".encode())
+            req = urllib.request.Request(CONFIG.get("whisper_url", "http://127.0.0.1:8178/inference"), data=b"".join(parts), method="POST",
+                                         headers={"Content-Type": f"multipart/form-data; boundary={b}"})
+            try:
+                text = json.load(urllib.request.urlopen(req, timeout=120)).get("text", "")
+            except Exception:
+                return self._send(200, json.dumps({"ok": False, "error": "the voice service on the Mac isn't running"}))
+        text = re.sub(r"\[(BLANK_AUDIO|MUSIC|NOISE|SILENCE)[^\]]*\]|\((?:music|silence|noise)\)", "", text, flags=re.I)
+        text = re.sub(r"\s+", " ", text).strip()
+        return self._send(200, json.dumps({"ok": True, "text": text, "seconds": round(time.time() - t0, 1)}))
+
+    def _do_post(self):
+        invalidate_sessions()
+        # Host + custom header + Origin: other websites can't drive this endpoint
+        # (the custom header forces a CORS preflight, which we never approve).
+        origin = self.headers.get("Origin")
+        if (not self._authed() or self.headers.get("X-Dash") != "1"
+                or (origin and origin not in (f"http://{self.headers.get('Host', '')}",
+                                              f"https://{self.headers.get('Host', '')}") and not self._cors_origin())):
+            return self._send(403, "forbidden", "text/plain")
+        if self.path == "/api/upload":
+            return self._upload()
+        if self.path == "/api/transcribe":
+            return self._transcribe()
+        n = min(int(self.headers.get("Content-Length") or 0), 64_000)
+        try:
+            body = json.loads(self.rfile.read(n) or b"{}")
+        except Exception:
+            return self._send(400, json.dumps({"ok": False, "error": "bad json"}))
+        if self.path == "/api/focus":
+            return self._send(200, json.dumps({"ok": focus_tab(body.get("tty", ""))}))
+        if self.path == "/api/key":
+            res = press_key(str(body.get("sid", "")), str(body.get("key", "")))
+            return self._send(200, json.dumps({"ok": res == "ok", "error": None if res == "ok" else res}))
+        if self.path == "/api/mark":
+            sid = str(body.get("sid", ""))
+            if not SID_RE.match(sid):
+                return self._send(400, json.dumps({"ok": False, "error": "bad session id"}))
+            with _state_lock:
+                st = load_state()
+                mine = st["sessions"].setdefault(sid, {})
+                if "priority" in body:
+                    pr = body["priority"]
+                    if pr in ("P0", "P1", "P2", "P3"):
+                        mine["priority"] = pr
+                    else:
+                        mine.pop("priority", None)
+                if "pin" in body:
+                    mine["pinned"] = bool(body["pin"]) or None
+                if "archive" in body:
+                    mine["archived"] = bool(body["archive"]) or None
+                if "mute" in body:
+                    mine["muted"] = bool(body["mute"]) or None
+                if "seen" in body:
+                    mine["seen"] = time.time()
+                for k in [k for k, v in mine.items() if v is None]:
+                    del mine[k]
+                if "park" in body:
+                    who = (body["park"] or "").strip()[:60]
+                    if who:
+                        mine["parked"] = {"who": who, "since": time.time()}
+                    else:
+                        mine.pop("parked", None)
+                live = {x["session_id"] for x in sessions()}
+                st["sessions"] = {k: v for k, v in st["sessions"].items() if v and k in live}
+                save_state(st)
+            return self._send(200, json.dumps({"ok": True}))
+        if self.path == "/api/events/read":
+            ids, sid = body.get("ids"), body.get("sid")
+            with _ev_lock:
+                evs = load_events()
+                for e in evs:
+                    if ids == "all" or (isinstance(ids, list) and e["id"] in ids) or (sid and e["sid"] == sid):
+                        e["read"] = True
+                json.dump(evs, open(EVENTS_FILE + ".tmp", "w")); os.replace(EVENTS_FILE + ".tmp", EVENTS_FILE)
+            return self._send(200, json.dumps({"ok": True}))
+        if self.path == "/api/push/subscribe":
+            sub = body.get("subscription") or {}
+            ok = isinstance(sub.get("endpoint"), str) and sub["endpoint"].startswith("https://") \
+                and isinstance(sub.get("keys"), dict) and sub["keys"].get("p256dh") and sub["keys"].get("auth")
+            if not ok:
+                return self._send(400, json.dumps({"ok": False, "error": "bad subscription"}))
+            with _state_lock:
+                st = load_state()
+                st["webpush"] = [x for x in st["webpush"] if x["endpoint"] != sub["endpoint"]] + [
+                    {"endpoint": sub["endpoint"], "keys": {"p256dh": sub["keys"]["p256dh"], "auth": sub["keys"]["auth"]},
+                     "added": time.time(), "ua": (self.headers.get("User-Agent") or "")[:120],
+                     **({"device": body["device"]} if body.get("device") in ("phone", "desktop") else {})}]
+                save_state(st)
+            return self._send(200, json.dumps({"ok": True}))
+        if self.path == "/api/push/test":
+            res = deliver("Test from Hailback", "Notifications work. Tap to open the dashboard.", "",
+                          only={"app"} if body.get("app") else None,
+                          endpoint=body.get("endpoint") if isinstance(body.get("endpoint"), str) else None)
+            return self._send(200, json.dumps({"ok": True, "result": res}))
+        if self.path == "/api/settings":
+            with _state_lock:
+                st = load_state()
+                if "push" in body:
+                    st["push"] = bool(body["push"])
+                if body.get("channel") in ("auto", "ntfy", "app", "both"):
+                    st["channel"] = body["channel"]
+                save_state(st)
+            return self._send(200, json.dumps({"ok": True, "push": st["push"]}))
+        if self.path == "/api/new":
+            return self._send(200, json.dumps(new_session(str(body.get("path", "")), str(body.get("prompt", ""))[:4000],
+                                                          str(body.get("agent", "claude-code")))))
+        if self.path == "/api/stop":
+            return self._send(200, json.dumps(stop(str(body.get("sid", "")))))
+        if self.path == "/api/interrupt":
+            return self._send(200, json.dumps(interrupt(str(body.get("sid", "")))))
+        if self.path == "/api/end":
+            sid = str(body.get("sid", ""))
+            if not SID_RE.match(sid):
+                return self._send(400, json.dumps({"ok": False, "error": "bad session id"}))
+            return self._send(200, json.dumps(end_session(sid)))
+        if self.path == "/api/needs-mac":
+            sid, action = str(body.get("sid", "")), body.get("action")
+            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            if not cur or not SID_RE.match(sid):
+                return self._send(404, json.dumps({"ok": False, "error": "That session is no longer running."}))
+            if action == "remind":
+                ok = set_mac_flag(sid, remind=True, reason=(cur.get("needs_mac") or {}).get("reason", ""))
+                return self._send(200, json.dumps({"ok": ok, "error": None if ok else "nothing to remind about"}))
+            if action in ("skip", "done"):
+                res = send_text(cur.get("tty", ""), MAC_SKIP_MSG if action == "skip" else MAC_DONE_MSG)
+                if res == "ok":
+                    set_mac_flag(sid, remove=True)
+                return self._send(200, json.dumps({"ok": res == "ok", "error": None if res == "ok" else res}))
+            if action == "clear":
+                set_mac_flag(sid, remove=True)
+                return self._send(200, json.dumps({"ok": True}))
+            return self._send(400, json.dumps({"ok": False, "error": "unknown action"}))
+        if self.path == "/api/answer":
+            ans = body.get("answers") if isinstance(body.get("answers"), list) else []
+            return self._send(200, json.dumps(answer_questions(str(body.get("sid", "")), ans[:10])))
+        if self.path == "/api/screen-choose":
+            try:
+                idx = int(body.get("index", -1))
+            except Exception:
+                idx = -1
+            res = screen_choose(str(body.get("sid", "")), idx)
+            if res.get("ok"):
+                invalidate_sessions()
+            return self._send(200, json.dumps(res))
+        if self.path == "/api/keys":
+            return self._send(200, json.dumps(press_keys(str(body.get("sid", "")), str(body.get("key", "")))))
+        if self.path == "/api/permissions":
+            sid = str(body.get("sid", ""))
+            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            if not cur:
+                return self._send(404, json.dumps({"ok": False, "error": "That session is no longer running."}))
+            res = commands.edit_permission(cur.get("cwd", ""), str(body.get("scope", "")), str(body.get("list", "")),
+                                           str(body.get("rule", "")), str(body.get("action", "")))
+            if res.get("ok"):
+                _log(f"permissions: {body.get('action')} {body.get('list')} {str(body.get('rule'))[:80]} ({body.get('scope')})")
+            return self._send(200, json.dumps(res))
+        if self.path == "/api/queue":
+            return self._send(200, json.dumps(queue_action(str(body.get("sid", "")), str(body.get("action", "")),
+                                                           str(body.get("text", "")), str(body.get("id", "")))))
+        if self.path == "/api/send":
+            at = time.time()
+            res = send_text(body.get("tty", ""), str(body.get("text", "")))
+            return self._send(200, json.dumps({"ok": res == "ok", "error": None if res == "ok" else res, "at": at}))
+        self._send(404, "not found", "text/plain")
+
+
+if __name__ == "__main__":
+    __import__("threading").Thread(target=push_watcher, daemon=True).start()
+    __import__("threading").Thread(target=queue_worker, daemon=True).start()
+    bind = "0.0.0.0" if LAN else "127.0.0.1"
+    print(f"Claude dashboard on http://127.0.0.1:{PORT}" + ("  (also on the LAN, key required)" if LAN else ""))
+    ThreadingHTTPServer((bind, PORT), H).serve_forever()

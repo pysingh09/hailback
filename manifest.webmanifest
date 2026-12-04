@@ -1,0 +1,36 @@
+{
+  "name": "Hailback",
+  "short_name": "Hailback",
+  "description": "Answer your terminal AI agents from anywhere: live status, replies and approvals.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#1a1712",
+  "theme_color": "#1a1712",
+  "icons": [
+    {
+      "src": "/icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png"
+    },
+    {
+      "src": "/icons/maskable-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ],
+  "id": "/",
+  "orientation": "any",
+  "categories": [
+    "productivity",
+    "developer"
+  ],
+  "lang": "en",
+  "dir": "ltr"
+}

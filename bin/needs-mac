@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Flag the current agent session as "Needs your Mac": the step it's blocked on can only be done at the
+# computer (a system setting, a login, a permission prompt, plugging something in).
+# The dashboard shows the flag on the phone with "Remind me at the Mac", "Skip for now" and "Done",
+# and alerts you on the Mac when you're back. The flag lapses as soon as you reply to the session.
+#
+# Usage:  needs-mac "<what you need to do at the Mac>" [session_id]
+#         needs-mac --clear [session_id]
+# session_id defaults to $CLAUDE_CODE_SESSION_ID (Claude Code sets it); other agents pass theirs.
+set -euo pipefail
+dir="${HAILBACK_FLAG_DIR:-$HOME/.claude/dashboard-flags}"
+if [[ "${1:-}" == "--clear" ]]; then
+  sid="${2:-${CLAUDE_CODE_SESSION_ID:-}}"; [[ -n "$sid" ]] || { echo "no session id" >&2; exit 1; }
+  rm -f "$dir/$sid.json"; echo "cleared"; exit 0
+fi
+reason="${1:?usage: needs-mac \"<reason>\" [session_id]}"
+sid="${2:-${CLAUDE_CODE_SESSION_ID:-}}"
+[[ "$sid" =~ ^[0-9a-f-]{36}$ ]] || { echo "need a session id (set CLAUDE_CODE_SESSION_ID or pass it)" >&2; exit 1; }
+mkdir -p "$dir"
+python3 -c 'import json,sys,time; json.dump({"reason": sys.argv[1][:300], "ts": time.time()}, open(sys.argv[2], "w"))' \
+  "$reason" "$dir/$sid.json"
+echo "flagged: needs your Mac"
