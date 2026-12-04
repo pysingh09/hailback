@@ -214,7 +214,9 @@
   /* action sheet */
   .sheet-bg { position:fixed; inset:0; background:rgba(0,0,0,.45); z-index:50; }
   .sheet { position:fixed; left:0; right:0; bottom:0; z-index:51; background:var(--panel); border-radius:16px 16px 0 0;
-           padding:8px calc(10px + var(--sar)) calc(12px + var(--sab)) calc(10px + var(--sal)); max-width:520px; margin:0 auto; }
+           padding:8px calc(10px + var(--sar)) calc(12px + var(--sab)) calc(10px + var(--sal)); max-width:520px; margin:0 auto;
+           /* never taller than the screen: long menus scroll (small phones, landscape) */
+           max-height:calc(100dvh - var(--sat, 0px) - 12px); overflow-y:auto; overscroll-behavior:contain; -webkit-overflow-scrolling:touch; }
   .sheet h3 { margin:8px 10px 6px; font-size:14px; color:var(--faint); font-weight:600; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
   .sheet button { display:block; width:100%; text-align:left; background:none; border:0; color:var(--fg); font-size:16px; padding:13px 12px; border-radius:10px; cursor:pointer; }
   .sheet button:hover { background:var(--raise); }
@@ -525,7 +527,8 @@
   .r-compose .note { max-width:calc(76ch + 40px); margin:6px auto 0; font-size:12px; color:var(--faint); min-height:1em; }
 
   /* ---------- phone ---------- */
-  @media (max-width: 760px), (max-height: 500px) {
+  /* phones and tablets in portrait (up to 1023px wide): single pane + bottom tab bar (Chats · Board · Settings) */
+  @media (max-width: 1023px), (max-height: 500px) {
     .r-head { flex-wrap:wrap; row-gap:6px; }
     .r-head .back { font-size:17px; }
     .r-head .back span:first-child { font-size:30px; line-height:0; margin-top:-3px; }
@@ -650,7 +653,7 @@
     .r-tools { padding:6px 14px; gap:6px 12px; font-size:12px; }
     .r-tools input { width:110px; }
   }
-  @media (max-width: 1100px) and (min-width: 761px) {
+  @media (max-width: 1100px) and (min-width: 1024px) {
     .app.reading { grid-template-columns:minmax(260px, 300px) minmax(0, 1fr); }
   }
   /* WhatsApp-style reply bar on every screen size */
@@ -2617,7 +2620,7 @@ $("#r-close").onclick = closeReader;
 /* iOS keyboard: keep the full-screen chat inside the *visible* area, so the reply box sits on the
    keyboard and the caret is drawn in the box (iOS otherwise scrolls the page under the fixed layer). */
 if (window.visualViewport) {
-  const vv = window.visualViewport, phone = () => matchMedia("(max-width: 760px), (max-height: 500px)").matches;
+  const vv = window.visualViewport, phone = () => matchMedia("(max-width: 1023px), (max-height: 500px)").matches;
   const fit = () => {
     const r = $("#reader"), th = $("#thread");
     if (!phone() || r.hidden) { r.style.height = ""; r.style.top = ""; document.body.classList.remove("kb-open"); return; }
@@ -2646,7 +2649,7 @@ $("#r-more").onclick = () => { const on = $("#reader").classList.toggle("show-to
   let x0 = null, y0 = 0, dx = 0;
   r.addEventListener("touchstart", e => {
     const t = e.touches[0];
-    if (t.clientX < 28 && matchMedia("(max-width: 760px), (max-height: 500px)").matches) { x0 = t.clientX; y0 = t.clientY; dx = 0; r.classList.add("swiping"); }
+    if (t.clientX < 28 && matchMedia("(max-width: 1023px), (max-height: 500px)").matches) { x0 = t.clientX; y0 = t.clientY; dx = 0; r.classList.add("swiping"); }
   }, { passive:true });
   r.addEventListener("touchmove", e => {
     if (x0 === null) return;
@@ -2777,7 +2780,7 @@ $("#gear").onclick = () => {
 /* pull to refresh (phone list screens): pull down from the top, release to check for updates and reload */
 (() => {
   const ptr = $("#ptr"); let y0 = null, dy = 0;
-  const enabled = () => matchMedia("(max-width: 760px), (max-height: 500px)").matches && !readingSid && !rec && scrollY <= 0
+  const enabled = () => matchMedia("(max-width: 1023px), (max-height: 500px)").matches && !readingSid && !rec && scrollY <= 0
     && !document.querySelector("header.show-opts") && !$("#sheet");
   addEventListener("touchstart", e => { if (enabled()) { y0 = e.touches[0].clientY; dy = 0; } }, { passive:true });
   addEventListener("touchmove", e => {
