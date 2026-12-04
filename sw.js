@@ -1,5 +1,5 @@
 // Service worker: offline shell + push notifications that open the right session.
-const SHELL = "shell-v79";
+const SHELL = "shell-v80";
 const FILES = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-180.png"];
 
 self.addEventListener("install", e => {

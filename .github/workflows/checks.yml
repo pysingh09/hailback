@@ -55,6 +55,8 @@ jobs:
         run: pipx run ruff check --select E9,F63,F7,F82,F401,F811,F841 --output-format github .
       - name: Agent CLIs recognised from the process list
         run: python tools/test_agent_names.py
+      - name: Folder browser (New chat)
+        run: python tools/test_folders.py
       - name: Messages count as sent only once they leave the input box
         run: python tools/test_submit_check.py
 
@@ -120,7 +122,7 @@ jobs:
       - name: Start with no config and an empty home folder
         run: PATH="/usr/bin:$PATH" ./tools/smoke_test.sh
       - name: Agent CLIs recognised (macOS system Python)
-        run: /usr/bin/python3 tools/test_agent_names.py
+        run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py
 
   starts-elsewhere:
     name: Starts on ${{ matrix.os }} (no crash)
@@ -149,6 +151,8 @@ jobs:
           kill $pid || true
       - name: Agent CLIs recognised from the process list
         run: python tools/test_agent_names.py
+      - name: Folder browser (New chat)
+        run: python tools/test_folders.py
       - name: Windows — type into, read and Ctrl-C a real console (winconsole.py)
         if: runner.os == 'Windows'
         run: python tools/ci_winconsole_test.py
