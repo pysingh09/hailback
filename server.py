@@ -1898,8 +1898,13 @@ def pick_folder_native():
 
 
 def agents():
-    """Agents offered by New chat: config "agents" (e.g. a wrapper command) or generic defaults."""
-    return CONFIG.get("agents") or providers.DEFAULT_AGENTS
+    """Agents offered by New chat: the ones installed on this computer (config "agents" sets launch commands or
+    adds your own), recently used first, at most 5 with the terminal last."""
+    try:
+        recent = [x.get("agent") for x in sorted(sessions(), key=lambda x: -(x.get("last_activity") or 0)) if x.get("agent")]
+    except Exception:
+        recent = []
+    return providers.new_chat_agents(CONFIG.get("agents"), [a for a in recent if a != "shell"])
 
 
 @terminal_action(lambda *a, **k: ('', NOT_AVAILABLE))
