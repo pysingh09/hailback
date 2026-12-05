@@ -75,18 +75,22 @@ your phone. CI starts it on macOS, Linux and Windows on every change.
 | | macOS | Windows (early) | Linux |
 |---|---|---|---|
 | Sessions, status, history, phone app, push notifications, voice | ✅ | ✅ | ✅ |
-| Reply, approve, menus as buttons, keys, Stop, Ctrl-C | ✅ Terminal.app | ✅ Windows Terminal and console windows | ❌ not yet (tmux backend planned) |
-| Other agents' tabs (Codex, Gemini, Cursor…, shells) | ✅ | ✅ | ❌ not yet |
-| New chat in a new tab | ✅ Terminal.app | ✅ Windows Terminal | ❌ not yet |
+| Reply, approve, menus as buttons, keys, Stop, Ctrl-C | ✅ Terminal.app, and tmux | ✅ Windows Terminal and console windows | ✅ in tmux |
+| Other agents' tabs (Codex, Gemini, Cursor…, shells) | ✅ | ✅ | ✅ in tmux |
+| New chat | ✅ a Terminal tab, or tmux | ✅ Windows Terminal | ✅ a tmux session (`tmux attach` to see it) |
+| Exact live terminal (real colours) | ✅ for agents in tmux | ❌ (plain text) | ✅ in tmux |
 | Away detection (alerts follow you to the phone) | ✅ | ✅ | ✅ with `xprintidle` (X11), else always counted as away |
 | Start at login | launchd | `windows\install-service.ps1` | a systemd user unit (by hand) |
 
-On Linux it works today as a read-only dashboard with notifications; typing into terminals needs the tmux
-backend ([roadmap](docs/ROADMAP.md)). iTerm2 isn't supported yet.
+**tmux** gives the most: Hailback reads the pane's exact screen with its real colours, and types and presses keys
+through tmux, which also works while the screen is locked and needs no Accessibility permission. Any agent you run
+inside tmux is picked up automatically, and when tmux is installed New chat starts new chats there by default (on a
+Mac it also opens a Terminal tab showing the session; Settings → Chats → *New chats open in* switches to a plain tab). On Linux, tmux is how Hailback controls terminals. iTerm2 isn't
+supported yet.
 
 ## Requirements
 
-- macOS with **Terminal.app**, Windows 10/11 with Windows Terminal (see below), or Linux (read-only for now)
+- macOS with **Terminal.app** (optionally tmux), Windows 10/11 with Windows Terminal (see below), or Linux with tmux
 - **Python 3.9+**. The one that comes with macOS (`/usr/bin/python3`) is enough for the core.
 - At least one agent CLI, e.g. [Claude Code](https://docs.claude.com/en/docs/claude-code) or Codex
 

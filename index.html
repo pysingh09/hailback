@@ -1675,7 +1675,7 @@ async function openScreen(sid) {
         const j = await (await api(`/api/screen?sid=${encodeURIComponent(sid)}`, { cache:"no-store" })).json();
         const pre = $("#scr"); if (!pre) return;
         const atEnd = pre.scrollHeight - pre.scrollTop - pre.clientHeight < 40;
-        pre.textContent = j.text || "(empty screen)";
+        if (j.ansi) pre.innerHTML = ansiToHtml(j.ansi); else pre.textContent = j.text || "(empty screen)";  // real colours from tmux
         if (atEnd) pre.scrollTop = pre.scrollHeight;
         $("#scr-warn").innerHTML = j.locked ? `<div class="warn">The ${HK()} is locked: you can watch, but keys won't reach the tab until it's unlocked.</div>` : "";
       } catch {}
@@ -1991,7 +1991,7 @@ function settingsHTML() {
     <section class="set-group"><h3>Chats</h3><div class="set-list">
       ${row("archive", "#8a8f98", "Archived chats", archivedN || "None", "archived")}
       ${row("check", "#3aa76d", "Mark all as read", null, "readall")}
-      ${(d.terminal || "macos-terminal") === "macos-terminal" ? row("plus", "#4f86d9", "New chats open in", d.new_chat_in === "window" ? "A new window" : "A new tab", "newin") : ""}
+      ${(d.terminal || "macos-terminal") === "macos-terminal" || d.tmux ? row("plus", "#4f86d9", "New chats open in", { window:"A new window", tmux:"tmux (exact view)" }[d.new_chat_in] || "A new tab", "newin") : ""}
     </div></section>
     <section class="set-group"><h3>About</h3><div class="set-list">
       ${row("mac", "#5a6472", hostName() || hostKind().replace(/^./, c => c.toUpperCase()), $("#stale").hidden ? "Connected" : "Not reachable", "none", " ")}
@@ -2013,8 +2013,11 @@ function wireSettings(board) {
       saveSetting({ push_hours:k === "always" ? "always" : k.split("-").map(Number) })]));
     else if (a === "away") sheet("Send to the phone after", Object.entries(AWAY).map(([k, l]) => [l + " away" + (String(d.away_after || 120) === k ? "  ✓" : ""), () =>
       saveSetting({ away_after:Number(k) })]));
-    else if (a === "newin") sheet("New chats open in", [["A new tab in the front window (like ⌘T)" + (d.new_chat_in !== "window" ? "  ✓" : ""), () => saveSetting({ new_chat_in:"tab" })],
-      ["A new window" + (d.new_chat_in === "window" ? "  ✓" : ""), () => saveSetting({ new_chat_in:"window" })]]);
+    else if (a === "newin") sheet("New chats open in", [
+      (d.terminal || "macos-terminal") === "macos-terminal" && ["A new tab in the front window (like ⌘T)" + (!["window", "tmux"].includes(d.new_chat_in) ? "  ✓" : ""), () => saveSetting({ new_chat_in:"tab" })],
+      (d.terminal || "macos-terminal") === "macos-terminal" && ["A new window" + (d.new_chat_in === "window" ? "  ✓" : ""), () => saveSetting({ new_chat_in:"window" })],
+      d.tmux ? ["tmux: the exact terminal (colours) in the chat, works while locked" + (d.new_chat_in === "tmux" ? "  ✓" : ""), () => saveSetting({ new_chat_in:"tmux" })]
+             : `<div class="nc-foot" style="text-align:left">Install tmux for chats with the exact terminal view (macOS: <code>brew install tmux</code>).</div>`]);
     else if (a === "snd-blocked" || a === "snd-done" || a === "snd-inchat") {
       const kind = { "snd-done":"done", "snd-inchat":"inchat" }[a] || "blocked", [key] = SOUND_FOR[kind];
       sheet({ done:"Another chat replies or finishes", inchat:"In the chat you're reading", blocked:"A chat needs you" }[kind], Object.entries(SOUNDS).map(([k, x]) => [x.name + (soundPick(kind) === k ? "  ✓" : ""), () => {
@@ -2813,9 +2816,53 @@ let liveTimer = null, liveBusy = false;
 // Live block, scrolling with the chat. It goes away when the step ends (the reply takes its place).
 const liveNode = Object.assign(document.createElement("div"), { className:"sh-live agent-live",
   innerHTML:'<div class="sh-live-h"><span class="dot"></span><span class="lv-t">Live terminal</span></div><pre> </pre>' });
+// The terminal's real colours (tmux capture-pane -e): SGR escape codes -> styled spans. 16 colours follow the
+// Terminal default palette; 256-colour and truecolour codes are exact.
+const ANSI16 = ["#000000","#c23621","#25bc24","#adad27","#492ee1","#d338d3","#33bbc8","#cbcccd",
+                "#818383","#fc391f","#31e722","#eaec23","#5833ff","#f935f8","#14f0f0","#e9ebeb"];
+function ansi256(n) {
+  if (n < 16) return ANSI16[n];
+  if (n >= 232) { const v = 8 + (n - 232) * 10; return `rgb(${v},${v},${v})`; }
+  n -= 16; const c = x => x ? 55 + x * 40 : 0;
+  return `rgb(${c(Math.floor(n / 36))},${c(Math.floor(n / 6) % 6)},${c(n % 6)})`;
+}
+function ansiToHtml(text) {
+  let st = {}, out = "";
+  const span = t => {
+    if (!t) return;
+    let fg = st.fg, bg = st.bg;
+    if (st.inv) [fg, bg] = [bg || "var(--bg)", fg || "var(--fg)"];
+    const css = [fg && `color:${fg}`, bg && `background:${bg}`, st.b && "font-weight:700", st.dim && "opacity:.65",
+                 st.it && "font-style:italic", st.ul && "text-decoration:underline", st.st && "text-decoration:line-through"].filter(Boolean).join(";");
+    out += css ? `<span style="${css}">${esc(t)}</span>` : esc(t);
+  };
+  const re = /\x1b\[([0-9;:]*)m|\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+  let last = 0, m;
+  while ((m = re.exec(text))) {
+    span(text.slice(last, m.index)); last = re.lastIndex;
+    if (m[1] === undefined) continue;  // not a colour code (cursor, title…): drop it
+    const c = (m[1] || "0").split(/[;:]/).map(Number);
+    for (let i = 0; i < c.length; i++) {
+      const n = c[i];
+      if (n === 0) st = {};
+      else if (n === 1) st.b = 1; else if (n === 2) st.dim = 1; else if (n === 3) st.it = 1; else if (n === 4) st.ul = 1;
+      else if (n === 7) st.inv = 1; else if (n === 9) st.st = 1;
+      else if (n === 22) { st.b = 0; st.dim = 0; } else if (n === 23) st.it = 0; else if (n === 24) st.ul = 0;
+      else if (n === 27) st.inv = 0; else if (n === 29) st.st = 0;
+      else if (n >= 30 && n <= 37) st.fg = ANSI16[n - 30]; else if (n >= 90 && n <= 97) st.fg = ANSI16[n - 82];
+      else if (n >= 40 && n <= 47) st.bg = ANSI16[n - 40]; else if (n >= 100 && n <= 107) st.bg = ANSI16[n - 92];
+      else if (n === 39) st.fg = ""; else if (n === 49) st.bg = "";
+      else if ((n === 38 || n === 48) && c[i + 1] === 5) { st[n === 38 ? "fg" : "bg"] = ansi256(c[i + 2] || 0); i += 2; }
+      else if ((n === 38 || n === 48) && c[i + 1] === 2) { st[n === 38 ? "fg" : "bg"] = `rgb(${c[i + 2] || 0},${c[i + 3] || 0},${c[i + 4] || 0})`; i += 4; }
+    }
+  }
+  span(text.slice(last));
+  return out;
+}
 // Show terminal text at the terminal's own width: the font shrinks to fit the columns (down to 8 px), then it scrolls sideways.
-function fitTerm(pre, text, cols) {
-  pre.textContent = text;
+function fitTerm(pre, text, cols, ansi) {
+  if (ansi) pre.innerHTML = ansiToHtml(ansi); else pre.textContent = text;
+  pre.classList.toggle("ansi", !!ansi);
   const n = cols || Math.max(40, ...text.split("\n").map(l => l.length));
   pre.style.setProperty("--cols", n);
   const avail = pre.clientWidth - 24;  // minus padding
@@ -2838,19 +2885,22 @@ async function liveTick() {
   liveBusy = true;
   try {
     const r = await (await api(`/api/screen?sid=${encodeURIComponent(s.session_id)}`, { cache:"no-store" })).json();
-    let lines = (r.text || "").replace(/\s+$/, "").split("\n");
+    // a tmux pane gives the screen with its real colours; Terminal.app only plain text. One capture feeds both.
+    const strip = l => l.replace(/\x1b\[[0-9;:?]*[A-Za-z]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, "");
+    let raw = (r.ansi || r.text || "").replace(/\s+$/, "").split("\n");
+    let lines = raw.map(strip);
     // Claude Code keeps its input box and footer at the bottom ("────", "❯ …", "────", "⏵⏵ …"): not output
     const prompt = lines.map((l, i) => /^\s*(❯|>)\s?/.test(l) || /^\s*│\s*>/.test(l) ? i : -1).filter(i => i >= 0).pop();
     if (prompt !== undefined && prompt >= lines.length - 8) {
       let top = prompt;
       while (top > 0 && !/^\s*[─━╭]{8,}/.test(lines[top - 1]) && prompt - top < 4) top--;
-      if (top > 0 && /^\s*[─━╭]{8,}/.test(lines[top - 1])) lines = lines.slice(0, top - 1);
-      while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+      if (top > 0 && /^\s*[─━╭]{8,}/.test(lines[top - 1])) { lines = lines.slice(0, top - 1); raw = raw.slice(0, top - 1); }
+      while (lines.length && !lines[lines.length - 1].trim()) { lines.pop(); raw.pop(); }
     }
     const th = $("#thread"), pinned = th.scrollHeight - th.scrollTop - th.clientHeight < 120;
-    // exactly the tab's text and line breaks: no re-wrapping, no guessed colours (Terminal shares plain text only)
     placeLive();  // on the page first, so its width can be measured
-    fitTerm(box.querySelector("pre"), lines.slice(-60).join("\n") || " ", r.cols);
+    // exactly the tab's text, line breaks and width; colours only when the terminal really has them (tmux)
+    fitTerm(box.querySelector("pre"), lines.slice(-60).join("\n") || " ", r.cols, r.ansi ? raw.slice(-60).join("\n") : "");
     if (pinned) th.scrollTop = th.scrollHeight;  // follow the end, unless you scrolled up to read
   } catch {} finally { liveBusy = false; }
 }
