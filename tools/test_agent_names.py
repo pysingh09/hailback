@@ -180,7 +180,7 @@ lst = P.new_chat_agents([{"id": "claude-code", "name": "Claude Code", "command":
                          {"id": "gemini", "name": "Gemini", "command": "gemini"}, {"id": "shell", "name": "Shell", "command": ""}])
 assert lst[0]["command"] == "my-wrap claude" and "gemini" in [a["id"] for a in lst], lst   # configured: offered even if not found
 assert len(lst) <= 5 and lst[-1]["id"] == "shell"
-assert P._title("⠏ plotaara", "Codex", "codex", "/x") == "plotaara" and P._title("✳ fix bug", "Claude", "claude", "/x") == "fix bug"
+assert P._title("⠏ my-project", "Codex", "codex", "/x") == "my-project" and P._title("✳ fix bug", "Claude", "claude", "/x") == "fix bug"
 print("New chat agent list: ok")
 lst = P.new_chat_agents([{"name": "Claude Code", "command": "claude"}, {"name": "My bot", "command": "my-wrap bot"}, {"name": "Shell", "command": ""}])
 assert [a["id"] for a in lst][:2] == ["my-bot", "claude-code"] and lst[-1]["id"] == "shell", lst   # old configs without ids
