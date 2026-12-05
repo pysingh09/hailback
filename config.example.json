@@ -1,6 +1,5 @@
 {
   "port": 7788,
-  "listen": "local",
   "agents": [
     {"name": "Claude Code", "command": "claude"},
     {"name": "Codex", "command": "codex"},

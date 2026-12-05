@@ -1950,6 +1950,45 @@ const hoursName = ph => HOURS[hoursKey(ph)] || (Array.isArray(ph) ? `${String(ph
 const AWAY = { 60:"1 minute", 120:"2 minutes", 300:"5 minutes", 600:"10 minutes" };
 const awayName = s => AWAY[s] || "2 minutes";
 async function saveSetting(patch) { await postJSON("/api/settings", patch); await tick(); lastSig = ""; render(); }
+async function openDevices() {
+  const dialog = document.createElement("dialog");
+  dialog.innerHTML = `<form method="dialog"><button>Close</button></form>
+    <h2>Paired devices</h2><ul></ul>
+    <form><label>HTTPS dashboard address <input type="url" required placeholder="https://"></label>
+      <button>Create pairing link</button></form>
+    <p role="status"></p><img alt="Scan with your phone camera" hidden><a hidden>Open pairing link</a>`;
+  document.body.append(dialog);
+  dialog.onclose = () => dialog.remove();
+  const list = dialog.querySelector("ul"), status = dialog.querySelector("[role=status]");
+  const load = async () => {
+    const response = await fetch("/api/devices");
+    if (!response.ok) { status.textContent = "Could not load paired devices."; return; }
+    list.replaceChildren(...(await response.json()).map(device => {
+      const item = document.createElement("li"), revoke = document.createElement("button");
+      revoke.textContent = "Revoke";
+      revoke.onclick = async () => {
+        const result = await postJSON("/api/devices/revoke", { id:device.id });
+        if (result.ok) await load();
+        else status.textContent = "Could not revoke this device.";
+      };
+      item.append(device.name + " ", revoke);
+      return item;
+    }));
+  };
+  dialog.querySelector("form:last-of-type").onsubmit = async event => {
+    event.preventDefault();
+    const response = await postJSON("/api/pair/create", { origin:dialog.querySelector("input").value });
+    const link = dialog.querySelector("a"), image = dialog.querySelector("img");
+    link.hidden = !response.url;
+    image.hidden = !response.image;
+    if (response.url) { link.href = response.url; link.textContent = response.url; }
+    if (response.image) image.src = response.image;
+    status.textContent = response.error || (response.image ? "Scan the QR code within five minutes." :
+      response.url ? "Copy this link to your phone within five minutes." : "Could not create a pairing link.");
+  };
+  dialog.showModal();
+  await load();
+}
 function settingsHTML() {
   const d = lastData || {}, ch = d.push ? d.channel : "off";
   const archivedN = (d.sessions || []).filter(s => s.archived).length;
@@ -1994,6 +2033,7 @@ function settingsHTML() {
       ${(d.terminal || "macos-terminal") === "macos-terminal" || d.tmux ? row("plus", "#4f86d9", "New chats open in", { window:"A new window", tmux:"tmux (exact view)" }[d.new_chat_in] || "A new tab", "newin") : ""}
     </div></section>
     <section class="set-group"><h3>About</h3><div class="set-list">
+      ${isLoopback && location.protocol === "http:" ? row("phone", "#4f86d9", "Paired devices", null, "devices") : ""}
       ${row("mac", "#5a6472", hostName() || hostKind().replace(/^./, c => c.toUpperCase()), $("#stale").hidden ? "Connected" : "Not reachable", "none", " ")}
       ${row("info", "#5a6472", "Connection", viaNow().label + (conn.base && conn.ms ? ` (${conn.ms} ms)` : ""), "none", " ")}
       ${conn.list.length ? row("info", "#5a6472", "Direct address", conn.base ? "in use" : conn.lastError ? "fell back · " + esc(conn.lastError) : "not reachable from here", "none", " ") : ""}
@@ -2041,6 +2081,7 @@ function wireSettings(board) {
       else if (pushState === "install") toast("Open this page in Safari → Share → Add to Home Screen, then open it from there.");
     }
     else if (a === "test") { const r = await postJSON("/api/push/test", { app:pushState === "on", endpoint:pushEndpoint }); toast(r.ok ? (pushState === "on" ? `Test sent to this ${DEVICE === "phone" ? "phone" : "computer"}` : "Test sent") : "Couldn't send: " + r.error); }
+    else if (a === "devices") { await openDevices(); }
     else if (a === "archived") { view = "chats"; chatFilter = "archived"; store.set("view", view); lastSig = ""; render(); }
     else if (a === "readall") { (d.sessions || []).filter(attention).forEach(s => clearChat(s.session_id)); markRead("all"); toast("All chats marked as read"); }
   });
@@ -3306,10 +3347,8 @@ function showOffline(err) {
    Direct addresses come from the config ("endpoints", e.g. a Tailscale HTTPS name). They're tried in the order
    listed; the first that answers within 1.5 s *and* recognises you (same install id) wins. Any failure falls
    back to this page's own address at once, and the check runs again on network changes and on return. */
-const conn = { base:"", name:"", ms:0, id:"", key:"", list:[], checking:false, at:0 };
-// direct addresses are a different origin: sign in with the key (from the signed-in /api/endpoints), not cookies
-const directOpts = opts => ({ ...opts, mode:"cors", credentials:"omit",
-  headers:{ ...(opts.headers || {}), ...(conn.key ? { Authorization:"Bearer " + conn.key } : {}) } });
+const conn = { base:"", name:"", ms:0, id:"", list:[], checking:false, at:0 };
+const directOpts = opts => ({ ...opts, mode:"cors", credentials:"include" });
 const isLoopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
 async function api(path, opts = {}) {
   const base = conn.base;
@@ -3344,7 +3383,7 @@ async function probeConn() {
   try {
     if (!conn.id) {
       const j = await (await fetch("/api/endpoints", { cache:"no-store" })).json();
-      conn.id = j.id || ""; conn.key = j.key || "";
+      conn.id = j.id || "";
       conn.list = (j.endpoints || []).filter(e => {
         try { const u = new URL(e.url); return u.origin !== location.origin && !(location.protocol === "https:" && u.protocol === "http:"); }
         catch { return false; }
@@ -3418,6 +3457,7 @@ async function tick() {
       data = { ...lastData, now:Date.now() / 1000 + clockSkew };
     } else {
       if (resp.redirected || resp.type === "opaqueredirect") throw Object.assign(new Error("401"), { login:true });
+      if (resp.status === 403 && location.protocol === "https:" && !conn.base) { location.replace("/pair"); return; }  // not (or no longer) paired
       if (!resp.ok) throw new Error(resp.status);
       etag = resp.headers.get("ETag");
       data = await resp.json();
