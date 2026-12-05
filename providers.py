@@ -316,6 +316,11 @@ def codex_rollout(cwd, started):
     return best
 
 
+# what Codex records as "user" messages but writes itself
+CODEX_INJECTED = ("<environment_context", "<recommended_plugins", "# AGENTS.md instructions", "<user_instructions",
+                  "<permissions", "<turn_aborted")
+
+
 def codex_parse(path):
     st = os.stat(path)
     key = (path, st.st_mtime, st.st_size)
@@ -323,6 +328,7 @@ def codex_parse(path):
         return _codex_cache[path][1]
     info = {"turns": [], "last_prompt": "", "last_reply": "", "last_tool": "", "reply_ts": [], "working": False,
             "context_tokens": 0, "context_window": None, "model": "", "last_prompt_ts": 0, "last_activity": st.st_mtime}
+    last_message_source = None
     with open(path, encoding="utf-8", errors="ignore") as fh:
         for line in fh:
             try:
@@ -331,13 +337,29 @@ def codex_parse(path):
                 continue
             t, p, ts = e.get("type"), e.get("payload") or {}, e.get("timestamp")
             pt = p.get("type")
-            if t == "event_msg" and pt == "user_message" and p.get("message"):
-                info["turns"].append({"role": "you", "text": p["message"][:20000], "ts": ts})
-                info["last_prompt"], info["last_prompt_ts"] = p["message"][:300], _ts(ts)
-            elif t == "event_msg" and pt == "agent_message" and p.get("message"):
-                info["turns"].append({"role": "agent", "text": p["message"][:40000], "ts": ts})
-                info["last_reply"] = p["message"].strip().split("\n\n")[-1][-300:]
-                info["reply_ts"].append(_ts(ts))
+            role, message = None, ""
+            if t == "event_msg" and pt in ("user_message", "agent_message"):
+                role = "you" if pt == "user_message" else "agent"
+                message = p.get("message") or ""
+            elif t == "response_item" and pt == "message" and p.get("role") in ("user", "assistant"):
+                role = "you" if p["role"] == "user" else "agent"
+                message = "\n".join(block["text"] for block in p.get("content", [])
+                                    if block.get("type") in ("input_text", "output_text") and block.get("text"))
+            if role == "you" and message.lstrip().startswith(CODEX_INJECTED):
+                continue  # context Codex adds itself (folder, AGENTS.md, plugins), not something you typed
+            if message:
+                text = message[:20000 if role == "you" else 40000]
+                previous = info["turns"][-1] if info["turns"] else {}
+                # Older rollouts can record the same message in both formats.
+                if last_message_source != t and previous.get("role") == role and previous.get("text") == text:
+                    continue
+                info["turns"].append({"role": role, "text": text, "ts": ts})
+                last_message_source = t
+                if role == "you":
+                    info["last_prompt"], info["last_prompt_ts"] = message[:300], _ts(ts)
+                else:
+                    info["last_reply"] = message.strip().split("\n\n")[-1][-300:]
+                    info["reply_ts"].append(_ts(ts))
             elif t == "response_item" and pt in ("function_call", "custom_tool_call", "local_shell_call"):
                 name = p.get("name") or pt
                 arg = p.get("arguments") or p.get("input") or ""
