@@ -84,8 +84,8 @@ your phone. CI starts it on macOS, Linux and Windows on every change.
 
 **tmux** gives the most: Hailback reads the pane's exact screen with its real colours, and types and presses keys
 through tmux, which also works while the screen is locked and needs no Accessibility permission. Any agent you run
-inside tmux is picked up automatically; Settings → Chats → *New chats open in: tmux* starts new chats there (on a Mac
-it also opens a Terminal tab showing the session). On Linux, tmux is how Hailback controls terminals. iTerm2 isn't
+inside tmux is picked up automatically, and when tmux is installed New chat starts new chats there by default (on a
+Mac it also opens a Terminal tab showing the session; Settings → Chats → *New chats open in* switches to a plain tab). On Linux, tmux is how Hailback controls terminals. iTerm2 isn't
 supported yet.
 
 ## Requirements

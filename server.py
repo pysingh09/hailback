@@ -154,6 +154,11 @@ WINDOWS_ACTIONS = {}  # action name -> Windows console implementation (registere
 TMUX_ACTIONS = {}     # action name -> tmux implementation, used for any session whose terminal is a tmux pane
 
 
+def new_chat_in(st=None):
+    """Where New chat opens: tmux by default when it's installed (exact live view, works while locked), else a tab."""
+    return (st or load_state()).get("new_chat_in") or ("tmux" if tmuxctl.tmux_bin() else "tab")
+
+
 def tmux_action(name):
     def wrap(fn):
         TMUX_ACTIONS[name] = fn
@@ -192,7 +197,7 @@ def terminal_action(fallback):
             name = fn.__name__
             if name in TMUX_ACTIONS and _tmux_target(a):  # a tmux pane, on any system: tmux drives it
                 return TMUX_ACTIONS[name](*a, **k)
-            if name == "new_session" and tmuxctl.tmux_bin() and (load_state().get("new_chat_in") == "tmux" or TERMINAL is None):
+            if name == "new_session" and tmuxctl.tmux_bin() and (new_chat_in() == "tmux" or TERMINAL is None):
                 return TMUX_ACTIONS["new_session"](*a, **k)  # New chats open in: tmux (Linux: always, there's no other way)
             if TERMINAL == "macos-terminal":
                 v = fn(*a, **k)
@@ -2020,7 +2025,7 @@ def new_session(path, prompt, agent_id="claude-code"):
         command = f"cd {shlex.quote(abspath)}" + (f" && {command}" if command else "")
     # Like Terminal's own ⌘T: a new tab in the front window (Settings → New chats open in: Tab / Window).
     # A window only when asked, or when keys can't reach Terminal (locked Mac, no Accessibility permission).
-    want = load_state().get("new_chat_in", "tab")
+    want = new_chat_in()
     tty, why = "", ""
     if want == "tab":
         if mac_locked():
@@ -2703,7 +2708,7 @@ def _push_info():
     st = load_state()
     return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(st["webpush"]),
             "app_push_available": bool(webpush), "active_channels": sorted(channels(st)), "terminal": TERMINAL,
-            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": st.get("new_chat_in", "tab"), "tmux": bool(tmuxctl.tmux_bin())}
+            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": new_chat_in(st), "tmux": bool(tmuxctl.tmux_bin())}
 
 
 class H(BaseHTTPRequestHandler):
