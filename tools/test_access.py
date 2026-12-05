@@ -129,6 +129,27 @@ with tempfile.TemporaryDirectory() as directory, patch.object(server, "STATE_FIL
                 status, cookie, _ = call("POST", "/api/pair/redeem", remote, {"code": pasted.split("#")[1], "name": "App"})
                 assert status == 200 and call("GET", "/api/ping", {**remote, "Cookie": cookie.split(";")[0]})[0] == 200
                 assert call("POST", "/api/pair/redeem", remote, {"code": pasted.split("#")[1]})[0] == 403
+
+                # a direct address under the paired host (endpoints): the cookie covers it, also for devices paired
+                # before (re-issued with /api/endpoints); without such an endpoint it stays host-only
+                with patch.object(server, "ENDPOINTS", [{"name": "Wi-Fi", "url": "https://lan.test.invalid:7789"}]):
+                    status, _, body = call("POST", "/api/pair/create", local, {"origin": "https://test.invalid"})
+                    code3 = json.loads(body)["url"].split("#")[1]
+                    status, cookie3, _ = call("POST", "/api/pair/redeem", remote, {"code": code3, "name": "Phone"})
+                    assert status == 200 and "Domain=test.invalid" in cookie3 and "SameSite=Strict" in cookie3, cookie3
+                    token3 = {**remote, "Cookie": cookie3.split(";")[0]}
+                    lan = {**token3, "Host": "lan.test.invalid:7789"}
+                    assert call("GET", "/api/ping", lan)[0] == 200                         # recognised on the direct address
+                    conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=5)
+                    conn.request("GET", "/api/endpoints", None, token3)
+                    r = conn.getresponse(); refreshed = r.getheader("Set-Cookie"); r.read(); conn.close()
+                    assert refreshed and "Domain=test.invalid" in refreshed and cookie3.split(";")[0] in refreshed, refreshed
+                    assert not call("GET", "/api/endpoints", remote)[1]                    # no cookie for unpaired requests
+                with patch.object(server, "ENDPOINTS", [{"name": "Other", "url": "https://elsewhere.invalid:7789"}]):
+                    status, _, body = call("POST", "/api/pair/create", local, {"origin": "https://test.invalid"})
+                    code4 = json.loads(body)["url"].split("#")[1]
+                    status, cookie4, _ = call("POST", "/api/pair/redeem", remote, {"code": code4})
+                    assert "Domain=" not in cookie4, cookie4                               # not a subdomain: host-only
             finally:
                 httpd.shutdown()
                 thread.join()
