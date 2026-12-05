@@ -13,6 +13,7 @@ Stdlib only. Binds to 127.0.0.1.
 """
 import glob, hmac, json, os, re, secrets, signal, subprocess, sys, time
 import providers
+import tmuxctl
 import commands
 import complete
 from http.cookies import SimpleCookie
@@ -138,7 +139,7 @@ def access_ok(jwt):
     except Exception:
         return False
 HERE = os.path.dirname(os.path.abspath(__file__))
-TTY_RE = re.compile(r"^win:\d+$" if os.name == "nt" else r"^/dev/ttys\d{3}$")  # Windows: the agent's console, by process id
+TTY_RE = re.compile(r"^win:\d+$" if os.name == "nt" else r"^/dev/(ttys\d{3}|pts/\d+)$")  # macOS ttysNNN, Linux pts/N; Windows: the agent's console, by process id
 
 # ---------- terminal backend ----------
 # Every action that drives the terminal app is marked @terminal_action. Together they are the interface a
@@ -150,6 +151,27 @@ NOT_AVAILABLE = (f"controlling the terminal isn't available on {sys.platform} ye
                  "(macOS Terminal only for now; see github.com/pysingh09/hailback/issues/1)")
 TERMINAL_ACTIONS = []
 WINDOWS_ACTIONS = {}  # action name -> Windows console implementation (registered below with @windows_action)
+TMUX_ACTIONS = {}     # action name -> tmux implementation, used for any session whose terminal is a tmux pane
+
+
+def tmux_action(name):
+    def wrap(fn):
+        TMUX_ACTIONS[name] = fn
+        return fn
+    return wrap
+
+
+def _tmux_target(args):
+    """The tmux pane an action is for (its first argument is a tab's tty or a session id), or None."""
+    first = args[0] if args else None
+    if not isinstance(first, str) or not first:
+        return None
+    if first.startswith("/dev/"):
+        return tmuxctl.pane(first)
+    if SID_RE.match(first) and tmuxctl.panes():
+        s = next((x for x in sessions() if x["session_id"] == first), None)
+        return tmuxctl.pane(s.get("tty", "")) if s else None
+    return None
 
 
 def windows_action(name):
@@ -167,11 +189,20 @@ def terminal_action(fallback):
 
         @functools.wraps(fn)
         def inner(*a, **k):
+            name = fn.__name__
+            if name in TMUX_ACTIONS and _tmux_target(a):  # a tmux pane, on any system: tmux drives it
+                return TMUX_ACTIONS[name](*a, **k)
+            if name == "new_session" and tmuxctl.tmux_bin() and (load_state().get("new_chat_in") == "tmux" or TERMINAL is None):
+                return TMUX_ACTIONS["new_session"](*a, **k)  # New chats open in: tmux (Linux: always, there's no other way)
             if TERMINAL == "macos-terminal":
-                return fn(*a, **k)
-            if TERMINAL == "windows-console" and fn.__name__ in WINDOWS_ACTIONS:
-                return WINDOWS_ACTIONS[fn.__name__](*a, **k)
-            return fallback(*a, **k)
+                v = fn(*a, **k)
+            elif TERMINAL == "windows-console" and name in WINDOWS_ACTIONS:
+                v = WINDOWS_ACTIONS[name](*a, **k)
+            else:
+                v = fallback(*a, **k)
+            if name == "terminal_tabs" and tmuxctl.tmux_bin():  # tmux panes are tabs too
+                v = {**v, **{tty: tmuxctl.title(p) for tty, p in tmuxctl.panes().items()}}
+            return v
         return inner
     return wrap
 
@@ -2191,6 +2222,199 @@ def _win_end_session(sid):
     return {"ok": True, "closed": False, "detail": "Ended. Windows Terminal closes the tab if its profile is set to close when the program exits."}
 
 
+# ---------- tmux backend (tmuxctl.py): any session whose terminal is a tmux pane, on macOS or Linux ----------
+# Real key presses through tmux: works while the screen is locked and needs no Accessibility permission.
+def _tab_of(tty):
+    return next((x for x in sessions() if x["tty"] == tty), None)
+
+
+def _session_of(sid):
+    return next((x for x in sessions() if x["session_id"] == sid), None)
+
+
+@tmux_action("terminal_tabs")
+def _tmux_terminal_tabs():
+    return {}  # (tmux titles are merged in by terminal_action for every backend)
+
+
+@tmux_action("focus_tab")
+def _tmux_focus_tab(tty):
+    return tmuxctl.select(tty)
+
+
+@tmux_action("send_text")
+def _tmux_send_text(tty, text):
+    tab = _tab_of(tty)
+    if not tab:
+        return "that tab isn't listed in the dashboard"
+    text = re.sub(r"[\x00-\x08\x0b-\x1f\x7f]", "", text)
+    lines = repl_lines(tab, text)
+    if lines is not None:  # python, psql…: line by line
+        for line in lines:
+            if (line and not tmuxctl.type_text(tty, line)) or not tmuxctl.keys(tty, "enter"):
+                return "couldn't type into the tab"
+            time.sleep(0.15)
+        return "ok"
+    slash = text.lstrip().startswith("/")
+    text = re.sub(r"\s*\n\s*", " ", text).strip()
+    if not text:
+        return "empty message"
+    if len(text) > 4000:
+        return "message too long (4000 characters max)"
+    if _menu_open(tab):
+        return "a menu is open in that tab: answer it first (its options are shown in the chat)"
+    if _picker_command(tab, text):  # Codex reads a fast burst as a paste: type its picker commands key by key
+        for ch in text:
+            tmuxctl.type_text(tty, ch)
+            time.sleep(0.04)
+        time.sleep(0.5)
+        return "ok" if tmuxctl.keys(tty, "enter") else "couldn't press Enter"
+    if not tmuxctl.type_text(tty, text):
+        return "couldn't type into the tab"
+    time.sleep(min(0.3 + len(text) / 300, 1.5))  # an Enter right behind a long burst can count as part of it
+    if not tmuxctl.keys(tty, "enter"):
+        return "couldn't press Enter"
+    if tab.get("agent") != "shell" and not slash:
+        return _submit_check(tty, text, lambda: tmuxctl.keys(tty, "enter"))
+    return "ok"
+
+
+@tmux_action("_type_in_tab")
+def _tmux_type_in_tab(tty, text):
+    return (not text or tmuxctl.type_text(tty, text)) and tmuxctl.keys(tty, "enter")
+
+
+@tmux_action("press_key")
+def _tmux_press_key(sid, key):
+    if not re.match(r"^[1-9]$", key or ""):
+        return "bad option"
+    s = _session_of(sid)
+    if not s:
+        return "that session is no longer running"
+    if s.get("agent") == "claude-code" and s["state"] != "approval":
+        return "that session isn't showing a menu any more"
+    return "ok" if tmuxctl.keys(s["tty"], key) else "couldn't press the key"
+
+
+@tmux_action("press_keys")
+def _tmux_press_keys(sid, key):
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    if key not in tmuxctl.KEYS and not re.match(r"^[A-Za-z0-9]$", key or ""):
+        return {"ok": False, "error": "unknown key"}
+    ok = tmuxctl.keys(s["tty"], key)
+    return {"ok": ok, "error": None if ok else "couldn't press the key"}
+
+
+@tmux_action("screen_choose")
+def _tmux_screen_choose(sid, index):
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    if not menu:
+        return {"ok": False, "error": "the menu isn't on screen any more"}
+    if not (0 <= index < len(menu["options"])):
+        return {"ok": False, "error": "no such option"}
+    delta = index - max(menu.get("selected", 0), 0)
+    if delta and not tmuxctl.keys(s["tty"], *(["down"] * delta if delta > 0 else ["up"] * -delta)):
+        return {"ok": False, "error": "couldn't press the keys"}
+    check = menu if not delta else None
+    for _ in range(10):  # never confirm something other than what was tapped
+        if check and check.get("selected") == index:
+            break
+        time.sleep(0.12)
+        check = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    if not check or check.get("selected") != index:
+        return {"ok": False, "error": "the menu didn't move as expected, so nothing was confirmed"}
+    ok = tmuxctl.keys(s["tty"], "enter")
+    return {"ok": ok, "error": None if ok else "couldn't press Enter"}
+
+
+@tmux_action("stop")
+def _tmux_stop(sid):
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that tab is no longer listed"}
+    ok = tmuxctl.keys(s["tty"], "esc" if s.get("agent") == "claude-code" else "ctrl-c")  # Esc stops Claude Code's step
+    return {"ok": ok, "error": None if ok else "couldn't press the key"}
+
+
+@tmux_action("interrupt")
+def _tmux_interrupt(sid):
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that tab is no longer listed"}
+    ok = tmuxctl.keys(s["tty"], "ctrl-c")
+    return {"ok": ok, "error": None if ok else "couldn't press Ctrl-C"}
+
+
+@tmux_action("end_session")
+def _tmux_end_session(sid):
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "That session is no longer running."}
+    tty, who = s["tty"], s.get("repl") or s.get("agent_label") or "Claude"
+    targets = []
+    if s.get("agent") == "claude-code":
+        out = subprocess.run(["ps", "-o", "pid=,ppid=,comm=", "-t", tty.replace("/dev/", "")], capture_output=True, text=True).stdout
+        procs = {int(r.split()[0]): (int(r.split()[1]), os.path.basename(r.split(None, 2)[2].strip())) for r in out.splitlines() if len(r.split()) >= 3}
+        for p_, (pp, comm) in procs.items():
+            if comm == "claude":
+                targets.append(p_)
+                if pp in procs and procs[pp][1] not in SHELLS and procs[pp][1] not in ("claude", "tmux"):
+                    targets.append(pp)  # a launcher wrapper that would restart it
+    elif s.get("agent") != "shell" or s.get("repl"):
+        targets = [s["pid"]]
+    for t in dict.fromkeys(targets):
+        try:
+            os.kill(t, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for _ in range(50):
+        if not any(alive(t) for t in targets):
+            break
+        time.sleep(0.2)
+    else:
+        return {"ok": False, "error": f"{who} didn't stop within 10 seconds. The pane is unchanged."}
+    for _ in range(30):
+        rest = _foreground_non_shell(tty)
+        if not rest:
+            break
+        time.sleep(0.2)
+    if rest:
+        return {"ok": True, "closed": False, "detail": f"{who} ended. The pane is still running {', '.join(sorted(set(rest)))}, so it was left open."}
+    tmuxctl.kill(tty)
+    return {"ok": True, "closed": True, "detail": "Session ended and its tmux pane closed."}
+
+
+@tmux_action("new_session")
+def _tmux_new_session(path, prompt, agent_id="claude-code"):
+    """New chat in tmux: a detached session in the folder running the agent; on a Mac also a Terminal tab
+    attached to it, so you see it there. Gives the exact live view and works while the screen is locked."""
+    agent = next((a for a in providers.new_chat_agents(CONFIG.get("agents"), limit=0) if a["id"] == agent_id), None)
+    if not agent:
+        return {"ok": False, "error": "unknown agent"}
+    folder = os.path.realpath(os.path.expanduser(path or "~"))
+    if not os.path.isdir(folder):
+        return {"ok": False, "error": "folder not found"}
+    name = f"hb-{agent_id}-{int(time.time()) % 100000}"
+    tty = tmuxctl.new_session(name, folder, agent.get("command") or "")
+    if not tty:
+        return {"ok": False, "error": "tmux couldn't start the session"}
+    shown = ""
+    if TERMINAL == "macos-terminal":  # show it in a Terminal tab too (a window when the Mac is locked)
+        attach = f"exec tmux attach -t {name}"  # exec: the tab finishes when the tmux session ends
+        t2 = system_new_tab.__wrapped__(attach)[0] if not mac_locked() else ""
+        if not TTY_RE.match(t2 or ""):
+            subprocess.run(["osascript", "-e", 'on run argv\n tell application "Terminal" to do script (item 1 of argv)\nend run', attach],
+                           capture_output=True, text=True, timeout=15)
+        shown = " and shown in Terminal"
+    res = _after_open(tty, prompt, agent_id, agent.get("command") or "")
+    return {**res, "opened_in": "tmux", "detail": f"Started in tmux session {name}{shown}."}
+
+
 def _win_track_new_tab(since):
     """Remember the console tab New chat just opened (the first one that starts after `since`), so it's listed
     even while it's an idle shell, like tabs started from the app on macOS."""
@@ -2479,7 +2703,7 @@ def _push_info():
     st = load_state()
     return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(st["webpush"]),
             "app_push_available": bool(webpush), "active_channels": sorted(channels(st)), "terminal": TERMINAL,
-            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": st.get("new_chat_in", "tab")}
+            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": st.get("new_chat_in", "tab"), "tmux": bool(tmuxctl.tmux_bin())}
 
 
 class H(BaseHTTPRequestHandler):
@@ -2694,7 +2918,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(commands.read_permissions(cur.get("cwd", ""))))
             text = providers.screen_text(cur.get("tty", ""), 80, "contents", max_age=0.3) if TTY_RE.match(cur.get("tty") or "") else ""
             cols = providers.screen_cols(cur["tty"]) if text else None  # the tab's width: shown at the terminal's own width
-            return self._send(200, json.dumps({"text": text, "locked": mac_locked(), "state": cur["state"], "cols": cols}))
+            ansi = tmuxctl.capture(cur["tty"], ansi=True) if tmuxctl.pane(cur.get("tty", "")) else ""  # exact colours (tmux)
+            locked = mac_locked() and not ansi  # keys reach a tmux pane while locked
+            return self._send(200, json.dumps({"text": text, "locked": locked, "state": cur["state"], "cols": cols, "ansi": ansi}))
         if self.path == "/api/endpoints":
             # The page needs the key to call a direct address (no shared cookie across addresses). It only
             # gets here signed in (this computer, a Cloudflare Access login, Tailscale or the key itself).
@@ -2905,7 +3131,7 @@ class H(BaseHTTPRequestHandler):
                     st.pop("push_hours", None)
                 if body.get("away_after") in (60, 120, 300, 600):
                     st["away_after"] = body["away_after"]
-                if body.get("new_chat_in") in ("tab", "window"):
+                if body.get("new_chat_in") in ("tab", "window", "tmux"):
                     st["new_chat_in"] = body["new_chat_in"]
                 save_state(st)
             return self._send(200, json.dumps({"ok": True, "push": st["push"]}))

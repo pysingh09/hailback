@@ -59,6 +59,10 @@ jobs:
         run: python tools/test_folders.py
       - name: Messages count as sent only once they leave the input box
         run: python tools/test_submit_check.py
+      - name: tmux backend (a real tmux pane is listed, typed into, read with colours, closed)
+        run: |
+          command -v tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq tmux)
+          python tools/test_tmux.py
 
   web:
     name: Page JavaScript
@@ -123,6 +127,8 @@ jobs:
         run: PATH="/usr/bin:$PATH" ./tools/smoke_test.sh
       - name: Agent CLIs recognised (macOS system Python)
         run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py && /usr/bin/python3 tools/test_submit_check.py
+      - name: tmux backend on macOS
+        run: (command -v tmux || brew install tmux) && /usr/bin/python3 tools/test_tmux.py
 
   starts-elsewhere:
     name: Starts on ${{ matrix.os }} (no crash)

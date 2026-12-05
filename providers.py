@@ -16,6 +16,8 @@ import time
 import uuid
 from datetime import datetime
 
+import tmuxctl
+
 try:
     import winproc  # Windows: process list, command lines, folders (stdlib ctypes)
 except ImportError:
@@ -85,7 +87,7 @@ def _foreground():
     _TAB_ROOT.clear()
     for line in out.splitlines():
         parts = line.split(None, 5)
-        if len(parts) < 6 or not parts[4].startswith("ttys"):
+        if len(parts) < 6 or not parts[4].startswith(("ttys", "pts/")):  # macOS ttysNNN, Linux pts/N
             continue
         tty, pid = "/dev/" + parts[4], int(parts[0])
         _TAB_ROOT[tty] = min(_TAB_ROOT.get(tty, pid), pid)
@@ -368,6 +370,11 @@ def screen_text(tty, lines=120, which="contents", max_age=1.0):
     hit = _screen_cache.get(key)
     if hit and time.time() - hit[0] < max_age:
         return hit[1]
+    if tmuxctl.pane(tty):  # a tmux pane: its exact screen (and real scrollback for "history")
+        text = tmuxctl.plain(tmuxctl.capture(tty, ansi=False, history=lines if which == "history" else 0))
+        text = "\n".join(text.split("\n")[-lines:])
+        _screen_cache[key] = (time.time(), text)
+        return text
     if tty.startswith("win:"):  # Windows: read the agent's console through the helper (no scrollback: visible window)
         import sys
         helper = os.path.join(os.path.dirname(os.path.abspath(__file__)), "winconsole.py")
@@ -391,8 +398,8 @@ def screen_cols(tty):
     hit = _cols_cache.get(tty)
     if hit and time.time() - hit[0] < 10:
         return hit[1]
-    cols = None
-    if sys.platform == "darwin" and tty.startswith("/dev/"):
+    cols = (tmuxctl.pane(tty) or {}).get("cols")
+    if not cols and sys.platform == "darwin" and tty.startswith("/dev/"):
         script = '''on run argv
           tell application "Terminal"
             repeat with w in windows
@@ -651,6 +658,8 @@ def other_tabs(claimed_ttys, tab_titles, show_idle=lambda tty: False):
     for tty, procs in fg.items():
         if tty in claimed_ttys or tty not in tab_titles or any(p[0] in claimed_pids for p in procs):
             continue
+        if any(_prog(a) == "tmux" for _, _, _, a in procs):
+            continue  # a terminal tab showing tmux: its panes are listed themselves
         claude = next(((pid, ppid, cpu, a) for pid, ppid, cpu, a in procs if _prog(a) == "claude"), None)
         if claude:
             # Claude Code before its session file exists: starting up, or waiting on a question that comes

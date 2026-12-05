@@ -4,6 +4,12 @@ Hailback drives the terminal app to type replies, press keys, read the screen an
 Every function that does this is marked `@terminal_action` in `server.py` (see `TERMINAL_ACTIONS`). Together
 they are the interface a terminal backend has to provide.
 
+**tmux** (`tmuxctl.py`) works next to either: any session whose terminal is a tmux pane is driven through tmux
+(`send-keys` for text and keys, `capture-pane -e` for the screen with its real colours and scrollback, `kill-pane`),
+on macOS and Linux, also while the screen is locked. Implementations are registered with `@tmux_action`; the
+`terminal_action` dispatcher checks first whether the action's tab or session is a tmux pane. New chat uses tmux
+when Settings → *New chats open in* is *tmux*, or always when there's no other backend (Linux).
+
 There are two backends: **macOS Terminal.app** (`TERMINAL = "macos-terminal"`, AppleScript and System Events) and
 the **Windows console** (`TERMINAL = "windows-console"`, `winconsole.py`: attaches to an agent's console and uses
 the console input/output functions; works in Windows Terminal tabs and console windows, no focus or unlocked
