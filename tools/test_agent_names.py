@@ -185,3 +185,18 @@ print("New chat agent list: ok")
 lst = P.new_chat_agents([{"name": "Claude Code", "command": "claude"}, {"name": "My bot", "command": "my-wrap bot"}, {"name": "Shell", "command": ""}])
 assert [a["id"] for a in lst][:2] == ["my-bot", "claude-code"] and lst[-1]["id"] == "shell", lst   # old configs without ids
 print("configs without ids: ok")
+
+# Codex rollouts: newer ones write response_item messages; context Codex injects isn't shown as yours
+import json as _j, tempfile as _t  # noqa: E402
+_f = _t.NamedTemporaryFile("w", suffix=".jsonl", delete=False)
+for rec in [{"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "<environment_context>\n<cwd>/x</cwd>"}]}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "# AGENTS.md instructions for /x"}]}},
+            {"type": "response_item", "payload": {"type": "message", "role": "user", "content": [{"type": "input_text", "text": "fix the bug"}]}},
+            {"type": "event_msg", "payload": {"type": "user_message", "message": "fix the bug"}},
+            {"type": "response_item", "payload": {"type": "message", "role": "assistant", "content": [{"type": "output_text", "text": "Done."}]}},
+            {"type": "event_msg", "payload": {"type": "agent_message", "message": "Done."}}]:
+    _f.write(_j.dumps(rec) + "\n")
+_f.close()
+_turns = P.codex_parse(_f.name)["turns"]
+assert [(x["role"], x["text"]) for x in _turns] == [("you", "fix the bug"), ("agent", "Done.")], _turns
+print("Codex rollouts (both formats, no duplicates, no injected context): ok")

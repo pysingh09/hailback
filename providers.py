@@ -316,6 +316,11 @@ def codex_rollout(cwd, started):
     return best
 
 
+# what Codex records as "user" messages but writes itself
+CODEX_INJECTED = ("<environment_context", "<recommended_plugins", "# AGENTS.md instructions", "<user_instructions",
+                  "<permissions", "<turn_aborted")
+
+
 def codex_parse(path):
     st = os.stat(path)
     key = (path, st.st_mtime, st.st_size)
@@ -340,6 +345,8 @@ def codex_parse(path):
                 role = "you" if p["role"] == "user" else "agent"
                 message = "\n".join(block["text"] for block in p.get("content", [])
                                     if block.get("type") in ("input_text", "output_text") and block.get("text"))
+            if role == "you" and message.lstrip().startswith(CODEX_INJECTED):
+                continue  # context Codex adds itself (folder, AGENTS.md, plugins), not something you typed
             if message:
                 text = message[:20000 if role == "you" else 40000]
                 previous = info["turns"][-1] if info["turns"] else {}
