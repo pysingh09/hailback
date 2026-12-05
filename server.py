@@ -11,7 +11,9 @@ Data sources (read-only, nothing is written to any session):
 Run:  python3 server.py [port]     then open http://127.0.0.1:7788
 Stdlib only. Binds to 127.0.0.1.
 """
-import glob, hmac, json, os, re, secrets, signal, subprocess, sys, time
+import glob, json, os, re, secrets, signal, subprocess, sys, time
+from hashlib import sha256
+from ssl import SSLSocket
 import providers
 import tmuxctl
 import commands
@@ -56,10 +58,8 @@ FFMPEG = CONFIG.get("ffmpeg") or shutil.which("ffmpeg") or next(
 
 # How the dashboard can be reached (docs/ACCESS.md). Command-line arguments win over the config.
 #   port             default 7788
-#   listen           "local" (this Mac only, the default) | "lan" (also the Wi-Fi address, key required)
-#   tailscale_users  logins allowed in without the key when they come through `tailscale serve`
+#   tailscale_users  logins allowed to pair and connect through `tailscale serve`
 PORT = int(ARGS[0]) if ARGS else int(CONFIG.get("port", 7788))
-LAN = "--lan" in sys.argv or CONFIG.get("listen", "local") == "lan"
 TAILSCALE_USERS = {u.strip().lower() for u in CONFIG.get("tailscale_users", []) if u.strip()}
 # Optional direct addresses for this same computer (e.g. a Tailscale HTTPS name). The page tries them in
 # order and uses the first that answers and recognises you, else the address it was opened from.
@@ -616,6 +616,9 @@ def classify(raw, pending, reply):
 
 STATE_FILE = f"{HOME}/.claude/dashboard-state.json"
 _state_lock = __import__("threading").Lock()
+_pairing_codes = {}
+PAIRING_SECONDS = 300
+DEVICE_SECONDS = 30 * 86400
 
 
 def load_state():
@@ -1487,7 +1490,7 @@ def channels(st):
         return set()
     ch = st.get("channel", "auto")
     if ch == "auto":
-        return {"app"} if (webpush and st.get("webpush")) else {"ntfy"}
+        return {"app"} if (webpush and active_subscriptions(st)) else {"ntfy"}
     return {"ntfy", "app"} if ch == "both" else {ch}
 
 
@@ -1499,7 +1502,14 @@ def _device_of(sub):
 
 
 def has_device(st, kind):
-    return any(_device_of(x) == kind for x in st.get("webpush", []))
+    return any(_device_of(x) == kind for x in active_subscriptions(st))
+
+
+def active_subscriptions(st):
+    now = time.time()
+    devices = st.get("paired_devices", {})
+    return [sub for sub in st.get("webpush", []) if sub.get("local")
+            or devices.get(sub.get("pairing"), {}).get("expires", 0) > now]
 
 
 def ntfy_topic():
@@ -1526,7 +1536,7 @@ def deliver(title, body, sid, urgent=False, only=None, device=None, endpoint=Non
         return {"skipped": f"the app is open on the {device}; it plays its own sound"}  # like WhatsApp
     st = load_state()
     chans = only or channels(st)
-    base = st.get("public_url") or (f"http://{_HOST}.local:{PORT}" if LAN else "")
+    base = st.get("public_url", "")
     url = f"{base}/#s={sid}" if sid else (base or "/")
     res = {}
     topic = ntfy_topic()
@@ -1545,9 +1555,9 @@ def deliver(title, body, sid, urgent=False, only=None, device=None, endpoint=Non
     if "app" in chans and webpush:
         subject = st.get("public_url") or "https://localhost"
         badge = sum(1 for x in sessions() if attention(x))
-        gone, subs = [], st.get("webpush", [])
+        gone, subs = [], active_subscriptions(st)
         if endpoint:
-            subs = [x for x in subs if x["endpoint"] == endpoint] or subs
+            subs = [x for x in subs if x["endpoint"] == endpoint]
         elif device:
             subs = [x for x in subs if _device_of(x) == device] or subs
         for sub in subs:
@@ -1563,18 +1573,6 @@ def deliver(title, body, sid, urgent=False, only=None, device=None, endpoint=Non
                 st2["webpush"] = [x for x in st2["webpush"] if x["endpoint"] not in gone]
                 save_state(st2)
     return res
-
-
-def _local_host_name():
-    """Bonjour name on a Mac (for http://<name>.local links); the plain host name elsewhere."""
-    try:
-        name = subprocess.run(["scutil", "--get", "LocalHostName"], capture_output=True, text=True, timeout=5).stdout.strip()
-    except (OSError, subprocess.SubprocessError):  # no scutil: Windows / Linux
-        name = ""
-    return name or __import__("socket").gethostname().split(".")[0]
-
-
-_HOST = _local_host_name()
 
 
 def _host_info():
@@ -2706,7 +2704,7 @@ def attention(x):
 
 def _push_info():
     st = load_state()
-    return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(st["webpush"]),
+    return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(active_subscriptions(st)),
             "app_push_available": bool(webpush), "active_channels": sorted(channels(st)), "terminal": TERMINAL,
             "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": new_chat_in(st), "tmux": bool(tmuxctl.tmux_bin())}
 
@@ -2720,7 +2718,7 @@ class H(BaseHTTPRequestHandler):
             who = "mac" if self._local() else ("phone" if self.headers.get("Cf-Connecting-Ip") else "remote")
             print(f"{time.strftime('%H:%M:%S')} {who} POST {self.path} -> {code} in {time.time() - t0:.1f}s", flush=True)
 
-    PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "Cf-Connecting-Ip", "Cf-Ray",
+    PROXY_HEADERS = ("X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "Cf-Connecting-Ip", "Cf-Ray",
                      "Tailscale-User-Login", "Forwarded")
 
     def _local(self):
@@ -2787,23 +2785,93 @@ class H(BaseHTTPRequestHandler):
             return False
         return login in TAILSCALE_USERS
 
+    def _local_browser(self):
+        host = self.headers.get("Host", "").rsplit(":", 1)[0]
+        return self._local() and host in ("127.0.0.1", "localhost") and not isinstance(self.connection, SSLSocket)
+
+    def _https(self):
+        if isinstance(self.connection, SSLSocket):
+            return True
+        return (self.client_address[0] in ("127.0.0.1", "::1")
+                and self.headers.get("X-Forwarded-Proto") == "https"
+                and (self._tailscale_ok() or access_ok(self.headers.get("Cf-Access-Jwt-Assertion"))))
+
     def _authed(self):
-        """This Mac: Host must be loopback (blocks DNS rebinding), no key needed.
-        Anything else, including tunnelled requests: must carry the key cookie."""
-        host = (self.headers.get("Host") or "").rsplit(":", 1)[0]
-        if self._local() and host in ("127.0.0.1", "localhost"):
+        """Loopback is local. Remote requests require HTTPS and a paired device."""
+        if self._local_browser():
             return True
-        if access_ok(self.headers.get("Cf-Access-Jwt-Assertion")):
-            return True
-        if self._tailscale_ok():
-            return True
-        auth = self.headers.get("Authorization") or ""
-        if auth.startswith("Bearer ") and hmac.compare_digest(auth[7:].strip(), TOKEN):
-            return True  # the page calling a direct address (it got the key over its signed-in connection)
-        c = SimpleCookie(self.headers.get("Cookie") or "")
-        return "dash" in c and hmac.compare_digest(c["dash"].value, TOKEN)
+        if not self._https():
+            return False
+        device = load_state().get("paired_devices", {}).get(self._device_key())
+        return bool(device and device["expires"] > time.time())
+
+    def _device_key(self):
+        cookie = SimpleCookie(self.headers.get("Cookie") or "").get("hb_device")
+        return sha256(cookie.value.encode()).hexdigest() if cookie else None
 
     _host_ok = _authed
+
+    def _manage_pairing(self, body):
+        now = time.time()
+        if self.path == "/api/devices/revoke":
+            with _state_lock:
+                state = load_state()
+                devices = state.get("paired_devices", {})
+                for key, device in list(devices.items()):
+                    if device["id"] == body.get("id"):
+                        del devices[key]
+                        state["webpush"] = [sub for sub in state["webpush"] if sub.get("pairing") != key]
+                save_state(state)
+            return self._send(200, '{"ok":true}')
+        try:
+            target = urlsplit(str(body.get("origin", "")))
+            if (target.scheme != "https" or not target.hostname or target.username is not None
+                    or target.path not in ("", "/") or target.query or target.fragment):
+                raise ValueError
+            origin = f"https://{target.netloc}"
+        except ValueError:
+            return self._send(400, '{"error":"Enter the HTTPS dashboard address."}')
+        code = secrets.token_urlsafe(24)
+        with _state_lock:
+            _pairing_codes.clear()
+            _pairing_codes[code] = (origin, now + PAIRING_SECONDS)
+        url = f"{origin}/pair#{code}"
+        image = ""
+        qrencode = shutil.which("qrencode", path=os.defpath + os.pathsep + os.environ.get("PATH", "")
+                               + os.pathsep + "/opt/homebrew/bin" + os.pathsep + "/usr/local/bin")
+        if qrencode:
+            import base64
+            try:
+                png = subprocess.run([qrencode, "-o", "-", "-s", "5"], input=url.encode(),
+                                     capture_output=True, check=True, timeout=5).stdout
+                image = "data:image/png;base64," + base64.b64encode(png).decode()
+            except (OSError, subprocess.SubprocessError):
+                pass
+        return self._send(200, json.dumps({"url": url, "image": image}))
+
+    def _redeem_pairing(self, body, origin):
+        code = str(body.get("code", ""))
+        now = time.time()
+        token = secrets.token_urlsafe(32)
+        with _state_lock:
+            expected_origin, expires = _pairing_codes.get(code, ("", 0))
+            if expected_origin != origin or expires <= now:
+                return self._send(403, '{"error":"This pairing link expired or was already used."}')
+            state = load_state()
+            devices = {key: device for key, device in state.get("paired_devices", {}).items()
+                       if device["expires"] > now}
+            devices[sha256(token.encode()).hexdigest()] = {
+                "id": secrets.token_hex(16), "name": str(body.get("name", "")).strip()[:80] or "Phone",
+                "expires": now + DEVICE_SECONDS,
+            }
+            state["paired_devices"] = devices
+            save_state(state)
+            del _pairing_codes[code]
+        self.send_response(200)
+        self.send_header("Set-Cookie", f"hb_device={token}; Path=/; Max-Age={DEVICE_SECONDS}; Secure; HttpOnly; SameSite=Strict")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", "0")
+        self.end_headers()
 
     def _send(self, code, body, ctype="application/json", cache="no-store", etag_body=None):
         """etag_body: bytes the ETag is computed from (defaults to the body). A matching
@@ -2838,14 +2906,8 @@ class H(BaseHTTPRequestHandler):
 
     def do_GET(self):
         url = urlsplit(self.path)
-        key = parse_qs(url.query).get("k", [""])[0]
-        if key and hmac.compare_digest(key, TOKEN):
-            # one-time link from the phone: store the key as a cookie, drop it from the URL
-            self.send_response(302)
-            self.send_header("Set-Cookie", f"dash={TOKEN}; Path=/; Max-Age=31536000; HttpOnly; SameSite=Strict")
-            self.send_header("Location", "/")
-            self.end_headers()
-            return
+        if url.path == "/pair" and self._https():
+            return self._send(200, open(os.path.join(HERE, "pair.html"), "rb").read(), "text/html; charset=utf-8")
         static = {"/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
                   "/sw.js": ("sw.js", "application/javascript")}
         if url.path in static or re.match(r"^/icons/[a-z0-9-]+\.png$", url.path):
@@ -2859,9 +2921,16 @@ class H(BaseHTTPRequestHandler):
             ok = self._authed()
             return self._send(200 if ok else 401, json.dumps({"ok": ok, "id": INSTANCE_ID if ok else ""}))
         if not self._authed():
-            return self._send(403, f"This dashboard needs its key. Open the link with ?k=... from the {HOST_INFO['kind']} "
-                                   "(the key is in ~/.claude/dashboard-token).", "text/plain; charset=utf-8")
+            if self._https() and not url.path.startswith("/api/"):
+                # an unpaired device over HTTPS (e.g. the installed phone app after an upgrade): the pairing page,
+                # where a link or code can be pasted, instead of a dead end
+                return self._send(403, open(os.path.join(HERE, "pair.html"), "rb").read(), "text/html; charset=utf-8")
+            return self._send(403, "Open Hailback on its host computer and pair this device from Settings.",
+                              "text/plain; charset=utf-8")
         self.path = url.path
+        if self.path == "/api/devices" and self._local_browser():
+            devices = load_state().get("paired_devices", {})
+            return self._send(200, json.dumps([d for d in devices.values() if d["expires"] > time.time()]))
         if self.path == "/api/conversation":
             q = parse_qs(url.query)
             sid = q.get("sid", [""])[0]
@@ -2927,9 +2996,7 @@ class H(BaseHTTPRequestHandler):
             locked = mac_locked() and not ansi  # keys reach a tmux pane while locked
             return self._send(200, json.dumps({"text": text, "locked": locked, "state": cur["state"], "cols": cols, "ansi": ansi}))
         if self.path == "/api/endpoints":
-            # The page needs the key to call a direct address (no shared cookie across addresses). It only
-            # gets here signed in (this computer, a Cloudflare Access login, Tailscale or the key itself).
-            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS, **({"key": TOKEN} if ENDPOINTS else {})}))
+            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS}))
         if self.path == "/api/agents":
             return self._send(200, json.dumps({"agents": [{"id": a["id"], "name": a["name"]} for a in agents()]}))
         if self.path == "/api/folders":
@@ -3038,9 +3105,14 @@ class H(BaseHTTPRequestHandler):
         # Host + custom header + Origin: other websites can't drive this endpoint
         # (the custom header forces a CORS preflight, which we never approve).
         origin = self.headers.get("Origin")
-        if (not self._authed() or self.headers.get("X-Dash") != "1"
-                or (origin and origin not in (f"http://{self.headers.get('Host', '')}",
-                                              f"https://{self.headers.get('Host', '')}") and not self._cors_origin())):
+        local = self._local_browser()
+        scheme = "http" if local else "https"
+        pairing = self.path == "/api/pair/redeem"
+        same_origin = origin == f"{scheme}://{self.headers.get('Host', '')}"
+        if ((not pairing and not self._authed()) or self.headers.get("X-Dash") != "1"
+                or (not local and (not self._https() or not origin or not origin.startswith("https://")))
+                or (pairing and (local or not same_origin))
+                or (origin and not same_origin and not self._cors_origin())):
             return self._send(403, "forbidden", "text/plain")
         if self.path == "/api/upload":
             return self._upload()
@@ -3051,6 +3123,14 @@ class H(BaseHTTPRequestHandler):
             body = json.loads(self.rfile.read(n) or b"{}")
         except Exception:
             return self._send(400, json.dumps({"ok": False, "error": "bad json"}))
+        if not isinstance(body, dict):
+            return self._send(400, '{"error":"Expected a JSON object."}')
+        if self.path == "/api/pair/redeem":
+            return self._redeem_pairing(body, origin)
+        if self.path in ("/api/pair/create", "/api/devices/revoke"):
+            if not local or not same_origin:
+                return self._send(403, "forbidden", "text/plain")
+            return self._manage_pairing(body)
         if self.path == "/api/focus":
             return self._send(200, json.dumps({"ok": focus_tab(body.get("tty", ""))}))
         if self.path == "/api/key":
@@ -3109,17 +3189,29 @@ class H(BaseHTTPRequestHandler):
                 return self._send(400, json.dumps({"ok": False, "error": "bad subscription"}))
             with _state_lock:
                 st = load_state()
+                owner = {"local": True} if local else {"pairing": self._device_key()}
                 st["webpush"] = [x for x in st["webpush"] if x["endpoint"] != sub["endpoint"]] + [
                     {"endpoint": sub["endpoint"], "keys": {"p256dh": sub["keys"]["p256dh"], "auth": sub["keys"]["auth"]},
                      "added": time.time(), "ua": (self.headers.get("User-Agent") or "")[:120],
+                     **owner,
                      **({"device": body["device"]} if body.get("device") in ("phone", "desktop") else {})}]
                 save_state(st)
             return self._send(200, json.dumps({"ok": True}))
         if self.path == "/api/push/test":
+            endpoint = body.get("endpoint") if isinstance(body.get("endpoint"), str) else None
+            if body.get("app"):
+                owned = [sub for sub in active_subscriptions(load_state())
+                         if (sub.get("local") if local else sub.get("pairing") == self._device_key())]
+                if not endpoint or not any(sub["endpoint"] == endpoint for sub in owned):
+                    return self._send(400, '{"ok":false,"error":"Enable notifications on this device first."}')
             res = deliver("Test from Hailback", "Notifications work. Tap to open the dashboard.", "",
                           only={"app"} if body.get("app") else None,
-                          endpoint=body.get("endpoint") if isinstance(body.get("endpoint"), str) else None)
-            return self._send(200, json.dumps({"ok": True, "result": res}))
+                          endpoint=endpoint)
+            accepted = res.get("ntfy")
+            ok = (isinstance(accepted, int) and 200 <= accepted < 300) or any(
+                re.search(r":2\d\d$", status) for status in res.get("app", []))
+            return self._send(200, json.dumps({"ok": ok, "result": res,
+                                               **({} if ok else {"error": "No push service accepted the notification."})}))
         if self.path == "/api/settings":
             with _state_lock:
                 st = load_state()
@@ -3213,8 +3305,7 @@ if __name__ == "__main__":
     else:
         __import__("threading").Thread(target=push_watcher, daemon=True).start()
         __import__("threading").Thread(target=queue_worker, daemon=True).start()
-    bind = "0.0.0.0" if LAN else "127.0.0.1"
-    print(f"Claude dashboard on http://127.0.0.1:{PORT}" + ("  (also on the LAN, key required)" if LAN else ""))
+    print(f"Claude dashboard on http://127.0.0.1:{PORT}")
     # Optional HTTPS listener, e.g. so a phone on the same Wi-Fi can connect directly (docs/ACCESS.md):
     #   "https": {"port": 7789, "cert": "~/.config/hailback/tls/fullchain.pem", "key": "~/.config/hailback/tls/key.pem"}
     # Every request on it needs the key (cookie or Authorization header); nothing counts as "this computer".
@@ -3234,4 +3325,4 @@ if __name__ == "__main__":
             print(f"  and on https://<this computer>:{hs.get('port', 7789)} (key required)")
         except Exception as e:
             print(f"HTTPS listener not started: {e!r:.160}", flush=True)
-    ThreadingHTTPServer((bind, PORT), H).serve_forever()
+    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

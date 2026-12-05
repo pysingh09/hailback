@@ -1,0 +1,48 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Pair a device with Hailback</title>
+<main>
+  <h1>Pair this device</h1>
+  <form>
+    <label id="code-row" hidden>Pairing link or code <input name="code" autocomplete="off" autocapitalize="off" spellcheck="false"
+      placeholder="Paste the link from the host computer"></label>
+    <label>Device name <input name="device" maxlength="80" value="Phone" required></label>
+    <button>Pair device</button>
+  </form>
+  <p role="status"></p>
+</main>
+<script>
+  let code = location.hash.slice(1);
+  history.replaceState(null, "", location.pathname);
+  const form = document.querySelector("form");
+  const status = document.querySelector("[role=status]");
+  const button = form.querySelector("button");
+  // Opened without a code (e.g. the installed app, which has its own cookies, separate from the browser):
+  // paste the pairing link or code here, so this app itself gets paired.
+  if (!code) {
+    document.getElementById("code-row").hidden = false;
+    form.elements.code.required = true;
+    status.textContent = "On the host computer: Settings → Paired devices → Create pairing link. Copy the link here.";
+  }
+  form.onsubmit = async event => {
+    event.preventDefault();
+    button.disabled = true;
+    try {
+      const pasted = (form.elements.code.value || "").trim();
+      const use = code || (pasted.includes("#") ? pasted.split("#").pop() : pasted);
+      const response = await fetch("/api/pair/redeem", {
+        method:"POST", headers:{ "Content-Type":"application/json", "X-Dash":"1" },
+        body:JSON.stringify({ code:use, name:form.elements.device.value })
+      });
+      if (response.ok) location.replace("/");
+      else { status.textContent = "Pairing failed: the link expired or was already used. Create a new one on the host computer."; button.disabled = false; }
+    } catch {
+      status.textContent = "Could not reach Hailback. Try again.";
+      button.disabled = false;
+    }
+  };
+</script>
+</html>

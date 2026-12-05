@@ -25,7 +25,7 @@ desktop browser or your phone.
   instruction; it's queued until the agent is ready.
 - **Optional extras:** voice messages transcribed on your Mac (Whisper), file uploads, slash commands,
   shell chats with Tab completion (also for interactive prompts like `python`, `psql`, `mysql`, `sqlite3`,
-  `sqlplus` or a Django shell: multi-line input is typed line by line), and remote access via Tailscale or Cloudflare.
+  `sqlplus` or a Django shell: multi-line input is typed line by line), and remote access via Tailscale or Cloudflare with device pairing.
 
 It's one small Python server and one HTML page. It needs no account and no cloud service, and nothing
 leaves your Mac unless you turn on remote access or push.
@@ -57,7 +57,7 @@ with tap-to-approve buttons.
  Terminal tabs on your Mac         Hailback                       You
  (claude, codex, gemini,     ──▶   python3 server.py       ──▶   desktop browser
   aider, zsh, bash)          ◀──   on 127.0.0.1:7788       ◀──   phone app (Tailscale,
-                                         │                        Cloudflare or LAN)
+                                         │                        or Cloudflare)
                                          └──▶ push (Web Push / ntfy) ──▶ your phone
 ```
 
@@ -178,8 +178,8 @@ instructions.
 
 | What | Where |
 |---|---|
-| Dashboard key (for other devices) | `~/.claude/dashboard-token` (created on first run, mode 600) |
-| App state: pins, mutes, queue, push subscriptions | `~/.claude/dashboard-state.json` |
+| Local install identity seed | `~/.claude/dashboard-token` (created on first run, mode 600) |
+| App state: pins, mutes, queue, paired devices, push subscriptions | `~/.claude/dashboard-state.json` |
 | Uploads | `~/.claude/dashboard-uploads/` |
 | Your config | `~/.config/hailback/config.json` |
 
