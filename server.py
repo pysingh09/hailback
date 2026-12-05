@@ -2868,12 +2868,22 @@ class H(BaseHTTPRequestHandler):
             save_state(state)
             del _pairing_codes[code]
         self.send_response(200)
-        self.send_header("Set-Cookie", f"hb_device={token}; Path=/; Max-Age={DEVICE_SECONDS}; Secure; HttpOnly; SameSite=Strict")
+        self.send_header("Set-Cookie", self._device_cookie(token, DEVICE_SECONDS))
         self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", "0")
         self.end_headers()
 
-    def _send(self, code, body, ctype="application/json", cache="no-store", etag_body=None):
+    def _device_cookie(self, token, max_age):
+        """The device cookie. Host-only, unless a configured direct address (endpoints) is a subdomain of the
+        address this request came to (e.g. lan.<host> under <host>): then it's set for <host> and its subdomains,
+        so the same paired device is recognised on the direct Wi-Fi address too. Never wider than that."""
+        host = (self.headers.get("Host") or "").rsplit(":", 1)[0].strip().lower()
+        sub = host and not host.replace(".", "").isdigit() and any(
+            (urlsplit(e["url"]).hostname or "").lower().endswith("." + host) for e in ENDPOINTS)
+        return (f"hb_device={token}; Path=/; Max-Age={int(max_age)}" + (f"; Domain={host}" if sub else "")
+                + "; Secure; HttpOnly; SameSite=Strict")
+
+    def _send(self, code, body, ctype="application/json", cache="no-store", etag_body=None, cookie=None):
         """etag_body: bytes the ETag is computed from (defaults to the body). A matching
         If-None-Match gets a bodyless 304. Text bodies over 1 KB are gzipped when accepted."""
         import gzip, hashlib
@@ -2895,6 +2905,8 @@ class H(BaseHTTPRequestHandler):
         self.send_response(code)
         self.send_header("Content-Type", ctype)
         self.send_header("Cache-Control", cache)
+        if cookie:
+            self.send_header("Set-Cookie", cookie)
         if etag:
             self.send_header("ETag", etag)
         if gz:
@@ -2996,7 +3008,15 @@ class H(BaseHTTPRequestHandler):
             locked = mac_locked() and not ansi  # keys reach a tmux pane while locked
             return self._send(200, json.dumps({"text": text, "locked": locked, "state": cur["state"], "cols": cols, "ansi": ansi}))
         if self.path == "/api/endpoints":
-            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS}))
+            # a device paired before its cookie covered the direct address: re-issue it (same token, same expiry)
+            refresh = None
+            raw = SimpleCookie(self.headers.get("Cookie") or "").get("hb_device")
+            if raw and ENDPOINTS and not self._local_browser():
+                dev = load_state().get("paired_devices", {}).get(self._device_key())
+                cookie = self._device_cookie(raw.value, (dev or {}).get("expires", 0) - time.time())
+                if dev and "Domain=" in cookie:
+                    refresh = cookie
+            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS}), cookie=refresh)
         if self.path == "/api/agents":
             return self._send(200, json.dumps({"agents": [{"id": a["id"], "name": a["name"]} for a in agents()]}))
         if self.path == "/api/folders":
