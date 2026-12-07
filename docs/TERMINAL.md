@@ -81,8 +81,8 @@ mirror of the pane, drawn by xterm.js in the page (served from `vendor/xterm/`, 
 spinner, the input box and the mode line look the same as in `tmux attach`. What you type goes straight into
 the pane, like the keyboard at the Mac.
 
-In Terminal mode the message box is replaced by a floating mic / file button at the bottom right of the
-terminal, above its input box. It types into the terminal without pressing Enter, through the same input path
+In Terminal mode the message box is replaced by a floating mic / file button at the right of the terminal,
+just above its input box (it moves up as Claude Code's input box grows, and never covers the cursor line). It types into the terminal without pressing Enter, through the same input path
 as your keys: the mic types what you said (hold to talk, or tap to start and tap again to stop), the paperclip
 uploads a file and types its path (quoted if it has spaces). Check it, then press Enter. If the view isn't
 connected, the text goes to the message box in Chat instead, with a "Not typed" note. Chat mode is unchanged.
@@ -131,3 +131,5 @@ The POSTs need the usual `X-Dash` header and the same access rules as `/api/send
 - An open chat follows the session id change when Claude Code finishes starting, instead of showing
   "This session is no longer running". A name, pin or queued message set during startup moves with it. A
   shell or Codex chat in which you start `claude` by hand keeps its own state and doesn't turn into the Claude chat.
+- A page opened on the startup id (a reload or bookmark with the old `#s=`, or a notification sent during the
+  trust menu) asks `GET /api/resolve?sid=<id>` once, opens the real chat and puts its id in the URL.

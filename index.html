@@ -3236,7 +3236,28 @@ const termView = (() => {
       if (!term || document.activeElement !== term.textarea) document.body.classList.remove("tv-focus"); }, 150));
     ro = new ResizeObserver(() => { clearTimeout(rTimer); rTimer = setTimeout(resized, 150); });
     ro.observe($("#termbox"));
+    for (const ev of [term.onRender, term.onResize, term.onScroll]) ev.call(term, placeFabSoon);
     connect();
+  }
+  // The mic / file floater sits just above the input box (Claude Code's grows to several lines), never over it
+  // or the cursor line: scan up from the cursor row for the box's top edge (a ╭ corner or a ─ rule). The
+  // fixed spot from the stylesheet when there's no cursor on screen (scrolled back).
+  let fabRaf = 0;
+  function placeFabSoon() { if (!fabRaf) fabRaf = requestAnimationFrame(placeFab); }
+  function placeFab() {
+    fabRaf = 0;
+    const fab = $("#tv-fab"), box = $("#termbox"), scr = term?.element?.querySelector(".xterm-screen");
+    if (!term || !scr) return void (fab.style.bottom = "");
+    const b = term.buffer.active, cur = b.baseY + b.cursorY - b.viewportY;
+    if (cur < 0 || cur >= term.rows) return void (fab.style.bottom = "");
+    const text = r => b.getLine(b.viewportY + r)?.translateToString(true) || "";
+    let top = cur;  // no box edge (a shell prompt): just above the cursor line
+    for (let r = cur - 1; r >= Math.max(0, cur - 20); r--)
+      if (/^(╭|[─━]{8,})/.test(text(r).trim())) { top = r; break; }
+    const br = box.getBoundingClientRect(), sr = scr.getBoundingClientRect(), ch = sr.height / term.rows;
+    const rowTop = sr.top - br.top + top * ch;
+    const bottom = br.height - rowTop + 6, max = br.height - fab.offsetHeight - 4;
+    fab.style.bottom = Math.round(Math.max(8, Math.min(bottom, max))) + "px";  // inside the terminal, whatever happens
   }
   function close() {
     dropInput(sid, "the Terminal view closed.");
@@ -3246,6 +3267,7 @@ const termView = (() => {
     clearTimeout(rTimer); clearTimeout(retryTimer); cancelAnimationFrame(inRaf);
     rTimer = retryTimer = null; inRaf = 0; inBuf = []; inLen = 0; retries = 0;
     term?.dispose(); term = null;
+    cancelAnimationFrame(fabRaf); fabRaf = 0; $("#tv-fab").style.bottom = "";
     host().textContent = "";
     sid = null; vid = ""; ended = false;
     document.body.classList.remove("tv-focus");
@@ -3292,9 +3314,40 @@ $("#r-mode").addEventListener("click", e => {
 });
 document.addEventListener("visibilitychange", termSync);
 
+// An id the list doesn't have may be a New chat's old stand-in id (a reload or bookmark with the old #s=, a
+// notification sent during the folder-trust question): ask the server once which chat it is now, and open
+// that one instead. True while the answer is pending or points elsewhere (don't say "no longer running").
+const resolved = {};  // id -> { to, at } once answered (to "" = not running)
+function resolveSid(sid) {
+  const r = resolved[sid];
+  if (r === undefined) {
+    resolved[sid] = null;
+    api(`/api/resolve?sid=${encodeURIComponent(sid)}`, { cache:"no-store" })
+      .then(res => res.ok ? res.json() : res.status === 404 ? {} : null).catch(() => null)
+      .then(j => {
+        if (!j) {  // offline, timed out or a server error: not an answer, so ask again shortly
+          delete resolved[sid];
+          setTimeout(() => { if (readingSid === sid) loadThread(true); }, 3000);
+          return;
+        }
+        resolved[sid] = { to:j.sid || "", at:Date.now() };
+        if (readingSid !== sid) return;
+        if (j.sid && j.sid !== sid) {
+          if (sid in drafts) { drafts[j.sid] ??= drafts[sid]; delete drafts[sid]; }
+          history.replaceState(history.state, "", location.pathname + location.search + "#s=" + j.sid);
+          showReader(j.sid);
+        } else loadThread(true);
+      });
+    return true;
+  }
+  if (r === null) return true;
+  if (r.to && r.to !== sid && readingSid === sid) { history.replaceState(history.state, "", location.pathname + location.search + "#s=" + r.to); showReader(r.to); return true; }
+  return r.to === sid && Date.now() - r.at < 5000;  // running, but not in this page's list yet: the next poll has it
+}
 async function loadThread(force) {
   const sid = readingSid;
   const s = findS(sid);
+  if (!s && (!lastData || resolveSid(sid))) return;  // wait for the first list, or for the server to say what it is now
   if (!s) { $("#thread").innerHTML = `<div class="r-empty">This session is no longer running.</div>`; return; }
   // the screen of a plain terminal tab changes without any recorded activity: refresh it on every tick while open
   const qsig = JSON.stringify(s.queue || []);

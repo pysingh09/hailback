@@ -3348,6 +3348,11 @@ class H(BaseHTTPRequestHandler):
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
+        if self.path == "/api/resolve":  # the id the page should open for an id it doesn't list (an old stand-in id)
+            cur = _session_of(parse_qs(url.query).get("sid", [""])[0])
+            if not cur:
+                return self._send(404, json.dumps({"error": "That session is no longer running."}))
+            return self._send(200, json.dumps({"sid": cur["session_id"]}))
         if self.path == "/api/info":
             sid = parse_qs(url.query).get("sid", [""])[0]
             inf = session_info(sid) if SID_RE.match(sid) else None
