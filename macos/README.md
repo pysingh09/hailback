@@ -21,6 +21,10 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 - Each chat started with **New Chat** (⌘N, in tmux) opens as a terminal: you type, paste, approve menus and scroll
   right there. Chats in plain Terminal tabs are listed but have no live view.
 - **End Chat** ends the chat and closes the Terminal tab New chat opened.
+- A strip of chats across the top shows each chat's status and which need you, so you can switch with the sidebar
+  closed. When a chat asks something (a permission, a question, a menu), its choices show as buttons (⌘1–⌘9).
+- **Rename** (⌘R, or right-click a chat) gives a chat your own name; empty goes back to the tab's title.
+- **Attach File** (⌘O) uploads files and types their paths into the chat (no Enter).
 
 ## How it works
 

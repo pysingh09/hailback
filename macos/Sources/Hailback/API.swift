@@ -5,6 +5,7 @@ struct Session: Decodable, Identifiable, Hashable {
     let session_id: String
     var id: String { session_id }
     let name: String?
+    let tab_title: String?
     let agent: String?
     let agent_label: String?
     let state: String?
@@ -14,8 +15,11 @@ struct Session: Decodable, Identifiable, Hashable {
     let last_activity: Double?
     let pinned: Bool?
     let archived: Bool?
+    let starting: Bool?
+    let pending_tool: PendingTool?
 
-    var title: String { (name?.isEmpty == false ? name : nil) ?? agent_label ?? "Chat" }
+    // the name you gave the chat (or the tab's title) first, like the web app
+    var title: String { [tab_title, name, agent_label].compactMap { $0 }.first { !$0.isEmpty } ?? "Chat" }
     var needsYou: Bool { state == "approval" || state == "needs_you" }
     var working: Bool { state == "working" }
     var hasTerminal: Bool { term == true }
@@ -24,6 +28,17 @@ struct Session: Decodable, Identifiable, Hashable {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return cwd.hasPrefix(home) ? "~" + cwd.dropFirst(home.count) : cwd
     }
+}
+
+/// What a chat is asking (permission, a question, a menu on screen), as the server parses it.
+struct PendingTool: Decodable, Hashable {
+    struct ScreenMenu: Decodable, Hashable { let question: String?; let options: [String]; let selected: Int? }
+    struct Option: Decodable, Hashable { let label: String; let description: String? }
+    struct Question: Decodable, Hashable { let question: String; let options: [Option]; let multi: Bool? }
+    let name: String?
+    let brief: String?
+    let screen_menu: ScreenMenu?
+    let questions: [Question]?
 }
 
 private struct SessionsResponse: Decodable { let sessions: [Session] }
@@ -61,6 +76,24 @@ final class HailbackAPI: @unchecked Sendable {
         let (data, resp) = try await session.data(for: req)
         try check(resp)
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+    }
+
+    /// Uploads a file to this computer (POST /api/upload); returns the path it was saved at.
+    func upload(_ url: URL) async throws -> String {
+        var req = URLRequest(url: base.appendingPathComponent("api/upload"))
+        req.httpMethod = "POST"
+        req.setValue("1", forHTTPHeaderField: "X-Dash")
+        req.setValue("req-" + UUID().uuidString, forHTTPHeaderField: "X-Hb-Req")
+        req.setValue(url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file", forHTTPHeaderField: "X-Filename")
+        req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 120
+        let (data, resp) = try await session.upload(for: req, fromFile: url)
+        try check(resp)
+        let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard let path = j["path"] as? String else {
+            throw NSError(domain: "Hailback", code: 0, userInfo: [NSLocalizedDescriptionKey: j["error"] as? String ?? "upload failed"])
+        }
+        return path
     }
 
     /// The live Server-Sent Events stream of a chat's terminal (GET /api/term/stream).

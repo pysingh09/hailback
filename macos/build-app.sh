@@ -47,6 +47,7 @@ echo "built $app ($version)"
 
 if [ "${1:-}" = "--install" ]; then
   pkill -x Hailback 2>/dev/null || true
+  for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x Hailback >/dev/null || break; sleep 0.3; done
   rm -rf /Applications/Hailback.app
   cp -R "$app" /Applications/
   open /Applications/Hailback.app

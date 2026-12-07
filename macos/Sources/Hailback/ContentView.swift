@@ -20,9 +20,12 @@ struct ContentView: View {
                 if let e = store.error { Text(e).font(.caption).foregroundStyle(.red).padding(8) }
             }
         } detail: {
+          VStack(spacing: 0) {
+            ChatStrip()
             if let sid = store.selected, let s = store.sessions.first(where: { $0.id == sid }) {
                 if s.hasTerminal {
                     VStack(spacing: 0) {
+                        ApprovalBar(session: s)
                         TerminalPane(controller: store.terminal, sid: sid)
                             .onAppear { store.screen.close() }
                         if !store.status.isEmpty {
@@ -34,12 +37,32 @@ struct ContentView: View {
                     .navigationSubtitle(s.folder)
                     .toolbar {
                         ToolbarItem {
+                            Button { store.rename(sid) } label: { Label("Rename", systemImage: "pencil") }
+                                .help("Rename this chat (⌘R)")
+                                .keyboardShortcut("r")
+                        }
+                        ToolbarItem {
+                            Button { store.attach() } label: { Label("Attach File", systemImage: "paperclip") }
+                                .help("Upload a file and type its path into the chat (⌘O)")
+                                .keyboardShortcut("o")
+                        }
+                        ToolbarItem {
                             Button(role: .destructive) { store.end(sid) } label: { Label("End Chat", systemImage: "xmark.circle") }
                                 .help("End this chat and close its tab")
                         }
                     }
                 } else {
-                    ScreenPane(controller: store.screen, session: s)
+                    VStack(spacing: 0) {
+                        ApprovalBar(session: s)
+                        ScreenPane(controller: store.screen, session: s)
+                    }
+                    .toolbar {
+                        ToolbarItem {
+                            Button { store.rename(sid) } label: { Label("Rename", systemImage: "pencil") }
+                                .help("Rename this chat (⌘R)")
+                                .keyboardShortcut("r")
+                        }
+                    }
                         .navigationTitle(s.title)
                         .navigationSubtitle(s.folder)
                         .onAppear { store.terminal.close() }
@@ -48,6 +71,7 @@ struct ContentView: View {
                 ContentUnavailableView("Pick a chat", systemImage: "terminal",
                                        description: Text("Or start one with New Chat (⌘N)."))
             }
+          }
         }
     }
 
@@ -64,6 +88,10 @@ struct ContentView: View {
                         }
                     }
                     .tag(s.id)
+                    .contextMenu {
+                        Button("Rename…") { store.rename(s.id) }
+                        if s.hasTerminal { Button("End Chat", role: .destructive) { store.end(s.id) } }
+                    }
                 }
             }
         }
