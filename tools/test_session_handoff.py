@@ -162,6 +162,41 @@ assert not errors, errors[:3]
 assert server._session_of(OLD) is real
 print("concurrent lookups and updates: ok")
 
+# a page opening an id it doesn't know (a reload or bookmark with the old #s=, a push notification sent during
+# the folder-trust question) asks GET /api/resolve which session that id is now
+import http.client, json  # noqa: E402,E401
+TTY5, ROOT5 = "/dev/ttys995", 9100
+providers._TAB_ROOT[TTY5] = ROOT5
+NEVER = providers.tab_id(TTY5, ROOT5)  # a shell tab's id, never listed as starting
+claude5 = {"session_id": "55555555-6666-7777-8888-999999999999", "tty": TTY5, "pid": 9300, "agent": "claude-code"}
+lists[0] = [real, other, claude5]
+with server.ThreadingHTTPServer(("127.0.0.1", 0), server.H) as httpd:
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    port = httpd.server_port
+
+    def resolve(sid, headers=None):
+        conn = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+        try:
+            conn.request("GET", f"/api/resolve?sid={sid}", headers=headers or {"Host": f"127.0.0.1:{port}"})
+            r = conn.getresponse()
+            body = r.read()
+            return r.status, json.loads(body) if r.status == 200 else body
+        finally:
+            conn.close()
+
+    try:
+        assert resolve(OLD) == (200, {"sid": NEW}), resolve(OLD)  # the stand-in id: the real session
+        assert resolve(NEW) == (200, {"sid": NEW})  # a listed id is itself
+        assert resolve("99999999-9999-9999-9999-999999999999")[0] == 404  # unknown
+        assert resolve(NEVER)[0] == 404, "a shell tab's id never resolves to Claude Code started in it"
+        assert resolve("")[0] == 404 and resolve("not-an-id")[0] == 404
+        # a remote request that isn't from a paired device gets nothing
+        assert resolve(OLD, {"Host": "test.invalid", "X-Forwarded-Proto": "https"})[0] == 403
+    finally:
+        httpd.shutdown()
+lists[0] = [real, other]
+print("GET /api/resolve: ok")
+
 # sessions() does the move itself once the real session shows up, and lists it with the moved state
 server.save_state({"sessions": {OLD: {"title": "Renamed while starting"}}, "queue": {}})
 calls = []

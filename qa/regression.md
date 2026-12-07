@@ -24,8 +24,9 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - 2026-12-07: New chat in tmux, with the tmux server started in a directory that was later deleted, crashed the agent: tmux ignores `-c` then. Fixed 2026-12-07 with an explicit `cd` (automated: `tools/test_tmux.py`). Re-test: start New chat after deleting the folder the tmux server started in; the agent starts in the chosen folder.
 - 2026-12-07: the open chat showed "This session is no longer running" when Claude Code finished starting and its session id changed. Fixed 2026-12-07 (automated: `tools/test_session_handoff.py`). Re-test: New chat in an untrusted folder, answer the trust menu from the app; the open chat stays open.
 - 2026-12-07: keys typed in the Terminal view before its stream connected were dropped. Fixed 2026-12-07. Re-test: open the Terminal view and type at once; the keys arrive.
+- 2026-12-07: opening a New chat by its startup (stand-in) id (a reload or bookmark with the old `#s=`, or a push sent during the trust menu) showed "This session is no longer running". Fixed 2026-12-07: the page asks `GET /api/resolve` (automated: `tools/test_session_handoff.py`). Re-test: New chat in an untrusted folder, note its id in `/api/sessions`, answer the trust menu, then load `/#s=<that id>`; the real chat opens and the URL shows its new id.
+- 2026-12-07: in Terminal mode the mic / file floater covered the right end of a tall Claude Code input box. Fixed 2026-12-07: it sits just above the box's top edge. Re-test: type a long message that wraps to 4+ lines (no Enter) at 1400×900 and 390×844; the buttons stay above the box.
 
 ## Known gaps (not bugs fixed)
 
-- Reloading the page with the old session id in the URL still shows "no longer running".
 - New chat once reported "shown in Terminal" with no Terminal tab attached (not reproduced yet).
