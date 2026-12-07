@@ -32,6 +32,7 @@ enum Prefs {
     static let copyOnSelect = "copyOnSelect"
     static let wheelSpeed = "wheelSpeed"        // 1, 2 or 3
     static let plainRefresh = "plainRefresh"    // seconds
+    static let fullScreenHideToolbar = "fullScreenHideToolbar"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -39,9 +40,17 @@ enum Prefs {
             showStrip: true, showIdle: true, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8,
-            optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0,
+            optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
             Theme.appearanceKey: "system", Theme.fontSizeKey: 13.0, Theme.blinkKey: false,
             Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false])
+    }
+
+    /// In full screen, slide the toolbar away with the menu bar; both come back when the pointer reaches the top.
+    /// macOS resets these options itself when the window leaves full screen.
+    static func applyFullScreenToolbar() {
+        guard NSApp.windows.contains(where: { $0.styleMask.contains(.fullScreen) }) else { return }
+        NSApp.presentationOptions = UserDefaults.standard.bool(forKey: fullScreenHideToolbar)
+            ? [.fullScreen, .autoHideMenuBar, .autoHideToolbar] : [.fullScreen, .autoHideMenuBar]
     }
 
     static func inQuietHours(_ date: Date = Date()) -> Bool {
@@ -243,6 +252,7 @@ private struct AppearanceTab: View {
     @AppStorage(Theme.cursorShapeKey) private var cursor = "bar"
     @AppStorage(Theme.blinkKey) private var blink = false
     @AppStorage(Theme.customColorsKey) private var custom = false
+    @AppStorage(Prefs.fullScreenHideToolbar) private var hideToolbar = true
     @State private var bg = Color(Theme.dark.bg)
     @State private var fg = Color(Theme.dark.fg)
 
@@ -254,6 +264,8 @@ private struct AppearanceTab: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: appearance) { _, _ in NSApp.appearance = Theme.nsAppearance; Prefs.notifyTheme() }
+                Toggle("Hide the toolbar in full screen (point at the top edge to show it)", isOn: $hideToolbar)
+                    .onChange(of: hideToolbar) { _, _ in Prefs.applyFullScreenToolbar() }
                 Toggle("Own terminal colours", isOn: $custom).onChange(of: custom) { _, _ in save() }
                 if custom {
                     ColorPicker("Background", selection: $bg, supportsOpacity: false).onChange(of: bg) { _, _ in save() }

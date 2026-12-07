@@ -55,6 +55,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NotificationCenter.default.post(name: .jumpToNeedsYou, object: nil)
         }
         if UserDefaults.standard.bool(forKey: Prefs.hotkeyOn) { HotKey.shared.register() }
+        NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: nil, queue: .main) { _ in
+            Prefs.applyFullScreenToolbar()
+        }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }  // stays in the menu bar
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
