@@ -852,6 +852,7 @@ def _sessions_uncached():
         # a name you gave the chat wins over the Terminal tab title everywhere (list, pushes, alerts)
         custom = ((st.get("sessions") or {}).get(x["session_id"]) or {}).get("title")
         x["terminal_title"] = x.get("tab_title", "")
+        x["term"] = term_eligible(x) == ""
         if custom:
             x["tab_title"], x["custom_title"] = custom, True
     order = {"approval": 0, "needs_you": 1, "working": 2, "waiting_others": 3, "done": 4}
@@ -2431,6 +2432,154 @@ def _tmux_new_session(path, prompt, agent_id="claude-code"):
     return {**res, "opened_in": "tmux", "detail": f"Started in tmux session {name}{shown}."}
 
 
+# ---------- Terminal view: a tmux client streamed to the browser, typing through send-keys ----------
+# Only for tmux sessions Hailback created (hb-*, one window, one pane). Each open view is a Viewer (a tmux client
+# on its own pty) read and closed only by its own stream thread; other threads touch its registry entry, never
+# the Viewer. The window is sized to the most recently active view and unpinned when the last one closes.
+TERM_DIR = os.path.join(HOME, ".config", "hailback", "terminfo")
+TERM_MAX = 8
+TERM_VIEWERS = {}  # vid -> {"tty", "pane", "sid", "viewer", "cols", "rows", "active", "want"}
+_term_lock = __import__("threading").Lock()       # the registry
+_term_size_lock = __import__("threading").Lock()  # one window resize decision at a time, applied in order
+_term_support = {"t": 0.0, "v": False}
+
+
+def _term_supported():
+    if time.time() - _term_support["t"] > 300:
+        _term_support.update(t=time.time(), v=tmuxctl.viewer_supported())
+    return _term_support["v"]
+
+
+def _term_why(tty):
+    """"" if the tmux pane on `tty` can have the Terminal view, else why not."""
+    if not _term_supported():
+        return "The Terminal view needs tmux 3.2 or newer."
+    p = tmuxctl.pane(tty) if tty else None
+    if not p:
+        return "This chat isn't in a tmux pane."
+    if not p["session"].startswith("hb-"):
+        return "Only chats started in tmux from Hailback have the Terminal view."
+    if tmuxctl.window_shape(tty) != (1, 1):
+        return "This tmux session has more than one window or pane."
+    return ""
+
+
+def term_eligible(s):
+    """"" if session `s` can have the Terminal view, else a short reason."""
+    return _term_why(s.get("tty") or "") if s else "That session is no longer running."
+
+
+def _term_size_clamp(cols, rows):
+    try:
+        return max(20, min(500, int(cols))), max(5, min(200, int(rows)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _term_pin(pane_id, pinned):
+    """Record (or forget) a window Hailback left with a manual size, so a restart can unpin it."""
+    if not pane_id:
+        return
+    with _state_lock:
+        st = load_state()
+        ids = st.get("term_pinned", [])
+        if (pane_id in ids) == pinned:
+            return
+        st["term_pinned"] = ids + [pane_id] if pinned else [i for i in ids if i != pane_id]
+        save_state(st)
+
+
+def _term_owner(tty):
+    """The open view of `tty` that was active most recently (it sets the window's size), or None."""
+    vs = [e for e in TERM_VIEWERS.values() if e["tty"] == tty and e["viewer"]]
+    return max(vs, key=lambda e: e["active"]) if vs else None
+
+
+def _term_size(tty, pane_id=""):
+    """Size the window to its most recently active view, or let tmux size it again when there is none."""
+    with _term_size_lock:
+        with _term_lock:
+            o = _term_owner(tty)
+            size, pane_id = ((o["cols"], o["rows"]), o["pane"]) if o else (None, pane_id)
+        if size:
+            _term_pin(pane_id, True)
+            tmuxctl.resize(tty, *size)
+        else:
+            tmuxctl.unpin(tty)
+            _term_pin(pane_id, False)
+
+
+def _term_entry(sid, vid):
+    with _term_lock:
+        e = TERM_VIEWERS.get(str(vid or ""))
+    return e if e and e["sid"] == sid and e["viewer"] else None
+
+
+def term_touch(vid):
+    """`vid` is in use (input or a resize from it): it sets the window's size from now on."""
+    with _term_lock:
+        e = TERM_VIEWERS.get(vid)
+        if not e:
+            return
+        owner = _term_owner(e["tty"]) is e
+        e["active"] = time.time()
+    if not owner:
+        _term_size(e["tty"])
+
+
+def term_close(vid):
+    """Close a view: called once, by its stream thread, on every way out."""
+    with _term_lock:
+        e = TERM_VIEWERS.pop(vid, None)
+    if not e:
+        return
+    if e["viewer"]:
+        e["viewer"].close()
+    _term_size(e["tty"], e["pane"])
+
+
+def term_post(path, body):
+    """POST /api/term/input {sid, vid, data: base64} and /api/term/resize {sid, vid, cols, rows}."""
+    import base64, binascii
+    vid = str(body.get("vid", ""))
+    e = _term_entry(str(body.get("sid", "")), vid)
+    if not e:
+        return {"ok": False, "error": "This Terminal view is closed."}
+    if path == "/api/term/resize":
+        size = _term_size_clamp(body.get("cols"), body.get("rows"))
+        if not size:
+            return {"ok": False, "error": "bad size"}
+        with _term_lock:
+            e["cols"], e["rows"] = size
+            e["want"] = size  # the stream thread resizes its viewer
+            owner = _term_owner(e["tty"]) is e
+        if owner:
+            _term_size(e["tty"])
+        return {"ok": True}
+    try:
+        data = base64.b64decode(str(body.get("data", "")), validate=True)
+    except (binascii.Error, ValueError):
+        return {"ok": False, "error": "bad data"}
+    term_touch(vid)
+    if data and not tmuxctl.send_bytes(e["tty"], data):
+        return {"ok": False, "error": "tmux couldn't type that"}
+    return {"ok": True}
+
+
+def term_startup_cleanup():
+    """Unpin windows a previous run left with a manual size (it stopped while a view was open)."""
+    with _state_lock:
+        st = load_state()
+        ids = st.pop("term_pinned", None)
+        if ids is not None:
+            save_state(st)
+    if ids:
+        live = {p["id"]: tty for tty, p in tmuxctl.panes(max_age=0).items()}
+        for i in ids:
+            if i in live:
+                tmuxctl.unpin(live[i])
+
+
 def _win_track_new_tab(since):
     """Remember the console tab New chat just opened (the first one that starts after `since`), so it's listed
     even while it's an idle shell, like tabs started from the app on macOS."""
@@ -2929,6 +3078,100 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _peer_gone(self):
+        """The browser closed the stream (or vanished): its socket reads as closed. It sends nothing after the GET."""
+        import select, ssl
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return False
+            return self.connection.recv(1) == b""
+        except ssl.SSLWantReadError:
+            return False
+        except (OSError, ValueError):
+            return True
+
+    def _term_stream(self, q):
+        """GET /api/term/stream: Server-Sent Events from a tmux client on the chat's pane (Terminal view)."""
+        import base64
+        t0 = time.time()
+        sid = q.get("sid", [""])[0]
+        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        why = term_eligible(cur)
+        if why:
+            return self._send(404, json.dumps({"error": why}))
+        cols, rows = _term_size_clamp(q.get("cols", ["80"])[0], q.get("rows", ["24"])[0]) or (80, 24)
+        tty, vid = cur["tty"], secrets.token_hex(8)
+        with _term_lock:
+            full = len(TERM_VIEWERS) >= TERM_MAX
+            if not full:  # reserved now, so the cap holds while the client starts
+                TERM_VIEWERS[vid] = {"tty": tty, "pane": (tmuxctl.pane(tty) or {}).get("id", ""), "sid": sid,
+                                     "viewer": None, "cols": cols, "rows": rows, "active": time.time(), "want": None}
+        if full:
+            return self._send(429, json.dumps({"error": "Too many Terminal views are open."}))
+        self.close_connection = True
+        reason = "closed"
+        try:
+            viewer = tmuxctl.Viewer.open(tty, cols, rows, tmuxctl.ensure_terminfo(TERM_DIR))
+            if not viewer:
+                return self._send(503, json.dumps({"error": "tmux couldn't attach to the session."}))
+            with _term_lock:
+                e = TERM_VIEWERS[vid]
+                e.update(viewer=viewer, active=time.time())
+            _term_size(tty)
+            self._logreq(200, t0)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            def event(name, data):
+                self.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
+                self.wfile.flush()
+
+            event("hello", json.dumps({"vid": vid, "cols": cols, "rows": rows}))
+            event("history", base64.b64encode(tmuxctl.history(tty).encode()).decode())
+            last_write = last_check = time.time()
+            while True:
+                if e["want"]:  # a resize from POST /api/term/resize, applied here: only this thread uses the viewer
+                    want, e["want"] = e["want"], None
+                    viewer.set_size(*want)
+                d = viewer.read(0.25)
+                gone = d is None
+                if d:  # coalesce: gather for ~16 ms or up to 64 KB, then one event
+                    end = time.time() + 0.016
+                    while len(d) < 65536 and time.time() < end:
+                        more = viewer.read(max(0.0, end - time.time()))
+                        if more is None:
+                            gone = True
+                        if not more:
+                            break
+                        d += more
+                    for i in range(0, len(d), 65536):
+                        event("data", base64.b64encode(d[i:i + 65536]).decode())
+                    last_write = time.time()
+                if gone:
+                    reason = "The tmux client exited." if tmuxctl.panes(max_age=0).get(tty) else "The chat ended."
+                    break
+                now = time.time()
+                if now - last_write >= 15:
+                    self.wfile.write(b": k\n\n")
+                    self.wfile.flush()
+                    last_write = now
+                if self._peer_gone():
+                    return
+                if now - last_check >= 2:
+                    last_check = now
+                    why = _term_why(tty)
+                    if why:
+                        reason = why
+                        break
+            event("end", json.dumps({"reason": reason}))
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            term_close(vid)
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/pair" and self._https():
@@ -2956,6 +3199,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/devices" and self._local_browser():
             devices = load_state().get("paired_devices", {})
             return self._send(200, json.dumps([d for d in devices.values() if d["expires"] > time.time()]))
+        if self.path == "/api/term/stream":
+            return self._term_stream(parse_qs(url.query))
         if self.path == "/api/conversation":
             q = parse_qs(url.query)
             sid = q.get("sid", [""])[0]
@@ -3325,6 +3570,8 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/queue":
             return self._send(200, json.dumps(queue_action(str(body.get("sid", "")), str(body.get("action", "")),
                                                            str(body.get("text", "")), str(body.get("id", "")))))
+        if self.path in ("/api/term/input", "/api/term/resize"):
+            return self._send(200, json.dumps(term_post(self.path, body)))
         if self.path == "/api/send":
             at = time.time()
             res = send_text(body.get("tty", ""), str(body.get("text", "")))
@@ -3338,6 +3585,7 @@ if __name__ == "__main__":
     else:
         __import__("threading").Thread(target=push_watcher, daemon=True).start()
         __import__("threading").Thread(target=queue_worker, daemon=True).start()
+        term_startup_cleanup()
     print(f"Claude dashboard on http://127.0.0.1:{PORT}")
     # Optional HTTPS listener, e.g. so a phone on the same Wi-Fi can connect directly (docs/ACCESS.md):
     #   "https": {"port": 7789, "cert": "~/.config/hailback/tls/fullchain.pem", "key": "~/.config/hailback/tls/key.pem"}
