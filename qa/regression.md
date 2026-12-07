@@ -31,6 +31,7 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - 2026-12-07: in Terminal mode the mic / file floater covered the right end of a tall Claude Code input box. Fixed 2026-12-07: it sits just above the box's top edge. Re-test: type a long message that wraps to 4+ lines (no Enter) at 1400×900 and 390×844; the buttons stay above the box.
 - 2026-12-07: one message sent from the phone was typed into Claude Code three times: the app gave a direct address 4 s, then resent the same POST on its own address while the first (a ~5 s send) was still typing. Fixed 2026-12-07: POSTs carry an `X-Hb-Req` key and a repeat is answered, not redone (automated: `tools/test_post_idempotency.py`). Re-test: from a phone on the same Wi-Fi with a direct address, send a message to a busy chat; it appears once.
 - 2026-12-07: ending a New chat left its Terminal tab on "[Process completed]". Fixed 2026-12-07: ending closes the tabs attached to that tmux session. Re-test: New chat, then End; its Terminal tab closes and other tabs stay.
+- 2026-12-07: after Hailback was restarted by launchd (minimal PATH), New chat's pane said `command not found: headroom` / `claude`. Fixed 2026-12-07: the pane is your login shell (from the user database) and the agent command is typed into it, like a new Terminal tab. Re-test: `launchctl kickstart -k` the service, then New chat with Claude Code; it starts.
 
 ## Known gaps (not bugs fixed)
 
