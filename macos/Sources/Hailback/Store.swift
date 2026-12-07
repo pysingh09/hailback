@@ -11,14 +11,16 @@ final class Store: ObservableObject {
     @Published var status = ""
     let terminal = TermController()
     let screen = ScreenController()
-    private var needed: Set<String> = []
+    private var lastState: [String: String] = [:]
     private var first = true
     private var timer: Timer?
 
     init() {
         terminal.onStatus = { [weak self] s in self?.status = s }
         screen.onStatus = { [weak self] s in self?.status = s }
-        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, err in
+            Self.log("notifications allowed=\(ok) error=\(err.map { String(describing: $0) } ?? "none")")
+        }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
@@ -47,18 +49,51 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Notifies when a chat starts needing you, or finishes (working -> idle), per your settings. Each kind has its
+    /// own sound; quiet hours silence both. Nothing while you're looking at the app, or for the first list.
     private func notifyNew() {
-        let now = Set(needsYou.map(\.id))
-        defer { needed = now; first = false }
-        guard !first, !NSApp.isActive else { return }
-        for s in needsYou where !needed.contains(s.id) {
-            let c = UNMutableNotificationContent()
-            c.title = s.title
-            c.body = s.state == "approval" ? "Needs your approval" : "Needs you"
-            c.sound = .default
-            c.userInfo = ["sid": s.id]
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id + "-" + String(Int(Date().timeIntervalSince1970)), content: c, trigger: nil))
+        let now = Dictionary(uniqueKeysWithValues: sessions.map { ($0.id, $0.state ?? "") })
+        defer { lastState = now; first = false }
+        guard !first else { return }
+        let d = UserDefaults.standard
+        for s in sessions where s.archived != true {
+            let before = lastState[s.id]
+            let needs = s.needsYou && !(before == "approval" || before == "needs_you")
+            let done = before == "working" && !s.working && !s.needsYou
+            if needs && d.bool(forKey: Prefs.notifyNeeds) {
+                post(s, body: s.state == "approval" ? "Needs your approval" : "Needs you", sound: Prefs.needsSound)
+            } else if done && d.bool(forKey: Prefs.notifyDone) {
+                post(s, body: "Finished", sound: Prefs.doneSound)
+            }
         }
+    }
+
+    /// A line in ~/Library/Logs/Hailback.log (notification and startup problems are otherwise invisible).
+    nonisolated static func log(_ line: String) {
+        let url = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Hailback.log")
+        let text = ISO8601DateFormatter().string(from: Date()) + " " + line + "\n"
+        if let h = try? FileHandle(forWritingTo: url) { h.seekToEndOfFile(); h.write(Data(text.utf8)); try? h.close() }
+        else { try? text.write(to: url, atomically: true, encoding: .utf8) }
+    }
+
+    private func post(_ s: Session, body: String, sound: String) {
+        if NSApp.isActive && selected == s.id { return }  // you're looking at it
+        let quiet = Prefs.inQuietHours()
+        let c = UNMutableNotificationContent()
+        c.title = s.title
+        c.subtitle = s.folder
+        c.body = body
+        c.sound = quiet ? nil : UNNotificationSound(named: UNNotificationSoundName(sound))
+        c.interruptionLevel = quiet ? .passive : .active
+        c.userInfo = ["sid": s.id]
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id + "-" + String(Int(Date().timeIntervalSince1970)), content: c, trigger: nil)) { err in
+            Self.log("notify \(body) for \(s.title): \(err.map { String(describing: $0) } ?? "ok")")
+        }
+    }
+
+    /// Brings the app forward on the chat that needs you most (global shortcut).
+    func jumpToNeedsYou() {
+        if let s = needsYou.first { selected = s.id }
     }
 
     func newChat(agent: String = "claude-code") {

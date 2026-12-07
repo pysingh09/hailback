@@ -23,6 +23,8 @@ done
 cp ../icons/icon-512.png "$set/icon_512x512@2x.png"  # privacy-ok: icon name, not an email
 iconutil -c icns "$set" -o "$app/Contents/Resources/Hailback.icns"
 rm -rf "$set"
+# notification sounds: needs you / finished (macOS system sounds, bundled so notifications can name them)
+cp /System/Library/Sounds/Glass.aiff /System/Library/Sounds/Hero.aiff "$app/Contents/Resources/"
 
 version=$(git -C .. describe --tags --always 2>/dev/null || echo dev)
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -42,7 +44,15 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
-codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true  # ad-hoc signature, enough to run on this Mac
+# Sign with your Apple Development certificate when there is one (macOS only allows notifications for a
+# properly signed app); otherwise an ad-hoc signature, which runs but can't notify. Override: SIGN_ID=...
+id="${SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')}"
+if [ -n "$id" ] && codesign --force --deep --options runtime --sign "$id" "$app" >/dev/null 2>&1; then
+  echo "signed with: $id"
+else
+  codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true
+  echo "signed ad-hoc (no certificate): notifications won't be allowed"
+fi
 echo "built $app ($version)"
 
 if [ "${1:-}" = "--install" ]; then

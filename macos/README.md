@@ -25,6 +25,11 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   closed. When a chat asks something (a permission, a question, a menu), its choices show as buttons (⌘1–⌘9).
 - **Rename** (⌘R, or right-click a chat) gives a chat your own name; empty goes back to the tab's title.
 - **Attach File** (⌘O) uploads files and types their paths into the chat (no Enter).
+- Notifications when a chat needs you (sound: Glass) or finishes (sound: Hero), each switchable, with quiet hours
+  (banner, no sound), in Settings (⌘,). ⌥Space brings Hailback forward on the chat that needs you. Open at login.
+- Notifications need the app signed with a real certificate: `build-app.sh` uses your Apple Development (or
+  Developer ID) certificate when there is one; an ad-hoc signed build runs but macOS refuses its notifications.
+  Problems are logged to `~/Library/Logs/Hailback.log`.
 
 ## How it works
 
