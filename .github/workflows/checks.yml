@@ -57,6 +57,8 @@ jobs:
         run: python tools/test_agent_names.py
       - name: Folder browser (New chat)
         run: python tools/test_folders.py
+      - name: A retried POST is done once
+        run: python tools/test_post_idempotency.py
       - name: A New chat keeps working when Claude Code gets its real session id
         run: python tools/test_session_handoff.py
       - name: Messages count as sent only once they leave the input box
@@ -133,7 +135,7 @@ jobs:
       - name: Start with no config and an empty home folder
         run: PATH="/usr/bin:$PATH" ./tools/smoke_test.sh
       - name: Agent CLIs recognised (macOS system Python)
-        run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py && /usr/bin/python3 tools/test_session_handoff.py && /usr/bin/python3 tools/test_submit_check.py && /usr/bin/python3 tools/test_queued_prompt.py
+        run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py && /usr/bin/python3 tools/test_session_handoff.py && /usr/bin/python3 tools/test_submit_check.py && /usr/bin/python3 tools/test_queued_prompt.py && /usr/bin/python3 tools/test_post_idempotency.py
       - name: tmux backend on macOS
         run: (command -v tmux || brew install tmux) && /usr/bin/python3 tools/test_tmux.py && /usr/bin/python3 tools/test_term_mirror.py
 
@@ -166,6 +168,8 @@ jobs:
         run: python tools/test_agent_names.py
       - name: Folder browser (New chat)
         run: python tools/test_folders.py
+      - name: A retried POST is done once
+        run: python tools/test_post_idempotency.py
       - name: A New chat keeps working when Claude Code gets its real session id
         run: python tools/test_session_handoff.py
       - name: Sending, push routing and away detection

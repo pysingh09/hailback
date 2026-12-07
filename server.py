@@ -341,6 +341,30 @@ SKIP_PREFIXES = ("<command-", "<local-command", "<task-notification", "<bash-",
 
 SID_RE = re.compile(r"^[0-9a-f-]{36}$")
 
+# POST idempotency: the app sends X-Hb-Req with every POST and reuses it when it retries the same request
+# on another address (a direct address that didn't answer in time). A repeat gets the first answer instead
+# of doing the action again (typing a message twice). Keys are kept a few minutes, at most REQ_KEEP_MAX.
+REQ_RE = re.compile(r"^req-[A-Za-z0-9_-]{8,64}$")
+REQ_KEEP_S, REQ_KEEP_MAX, REQ_WAIT_S = 180, 500, 60
+_req_seen = {}  # key -> {"t", "done": Event, "resp": (code, body, ctype)}
+_req_lock = __import__("threading").Lock()
+
+
+def _req_claim(key):
+    """(entry, True) the first time a key is seen (do the request), else (entry of the first one, False)."""
+    now = time.time()
+    with _req_lock:
+        if len(_req_seen) >= REQ_KEEP_MAX or any(now - e["t"] > REQ_KEEP_S for e in list(_req_seen.values())[:20]):
+            for k, e in sorted(_req_seen.items(), key=lambda kv: kv[1]["t"]):
+                if now - e["t"] > REQ_KEEP_S or len(_req_seen) >= REQ_KEEP_MAX:
+                    _req_seen.pop(k, None)
+        e = _req_seen.get(key)
+        if e and now - e["t"] <= REQ_KEEP_S:
+            return e, False
+        e = {"t": now, "done": __import__("threading").Event()}
+        _req_seen[key] = e
+        return e, True
+
 
 def _clean_prompt(t):
     t = re.sub(r"<system-reminder>.*?</system-reminder>", "", t, flags=re.S)
@@ -2495,8 +2519,44 @@ def _tmux_end_session(sid):
         time.sleep(0.2)
     if rest:
         return {"ok": True, "closed": False, "detail": f"{who} ended. The pane is still running {', '.join(sorted(set(rest)))}, so it was left open."}
+    p = tmuxctl.pane(tty)
+    tabs = tmuxctl.client_ttys(tty) if p and p["session"].startswith("hb-") else []  # tabs New chat attached
     tmuxctl.kill(tty)
+    if tabs and TERMINAL == "macos-terminal":
+        time.sleep(0.5)  # let `tmux attach` exit, so the tab is finished and closes without asking
+        close_terminal_tabs(tabs)
     return {"ok": True, "closed": True, "detail": "Session ended and its tmux pane closed."}
+
+
+def close_terminal_tabs(ttys):
+    """Close the Terminal.app tabs on these ttys (their program has exited): the window when it's the only
+    tab, else that tab with Cmd-W (Terminal can't close a single tab by script). Other tabs are never touched."""
+    script = '''on run argv
+      tell application "Terminal"
+        repeat with t in argv
+          repeat with w in (every window)
+            try
+              set hit to (every tab of w whose tty is (t as text))
+              if (count of hit) > 0 then
+                if (count of tabs of w) is 1 then
+                  close w
+                else
+                  set selected of (item 1 of hit) to true
+                  set index of w to 1
+                  delay 0.2
+                  tell application "System Events" to tell process "Terminal" to keystroke "w" using command down
+                end if
+                exit repeat
+              end if
+            end try
+          end repeat
+        end repeat
+      end tell
+    end run'''
+    try:
+        subprocess.run(["osascript", "-e", script, *[t for t in ttys if TTY_RE.match(t)]], capture_output=True, text=True, timeout=15)
+    except (OSError, subprocess.SubprocessError):
+        pass
 
 
 @tmux_action("new_session")
@@ -3092,7 +3152,7 @@ class H(BaseHTTPRequestHandler):
             return
         self.send_response(204)
         self.send_header("Access-Control-Allow-Methods", "GET, POST")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dash, X-Filename, If-None-Match, Authorization, X-Hb-Device, X-Hb-Visible")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, X-Dash, X-Filename, If-None-Match, Authorization, X-Hb-Device, X-Hb-Visible, X-Hb-Req")
         if self.headers.get("Access-Control-Request-Private-Network") == "true":
             self.send_header("Access-Control-Allow-Private-Network", "true")
         self.send_header("Access-Control-Max-Age", "600")
@@ -3214,6 +3274,11 @@ class H(BaseHTTPRequestHandler):
         If-None-Match gets a bodyless 304. Text bodies over 1 KB are gzipped when accepted."""
         import gzip, hashlib
         self._logreq(code, getattr(self, "_t0", time.time()))
+        entry = getattr(self, "_req_entry", None)
+        if entry is not None:  # remember the answer for a repeat of this request (see _req_claim)
+            self._req_entry = None
+            entry["resp"] = (code, body, ctype)
+            entry["done"].set()
         data = body if isinstance(body, bytes) else body.encode()
         etag = None
         if code == 200 and self.command == "GET":
@@ -3496,6 +3561,11 @@ class H(BaseHTTPRequestHandler):
                 self._send(500, json.dumps({"ok": False, "error": f"the {HOST_INFO['kind']} hit an error ({type(e).__name__})"}))
             except Exception:
                 pass
+        finally:
+            entry = getattr(self, "_req_entry", None)
+            if entry is not None:  # answered without _send (shouldn't happen): don't keep a repeat waiting
+                self._req_entry = None
+                entry["done"].set()
 
     UPLOAD_MAX = 25 * 1024 * 1024
 
@@ -3581,6 +3651,15 @@ class H(BaseHTTPRequestHandler):
                 or (pairing and (local or not same_origin))
                 or (origin and not same_origin and not self._cors_origin())):
             return self._send(403, "forbidden", "text/plain")
+        key = self.headers.get("X-Hb-Req", "")
+        if REQ_RE.match(key):  # the app's own retry of a request (another address after a timeout): do it once
+            entry, new = _req_claim(key)
+            if not new:
+                entry["done"].wait(REQ_WAIT_S)
+                code, body, ctype = entry.get("resp") or (200, json.dumps({"ok": False, "error": "still working on it"}),
+                                                          "application/json")
+                return self._send(code, body, ctype)
+            self._req_entry = entry
         if self.path == "/api/upload":
             return self._upload()
         if self.path == "/api/transcribe":
