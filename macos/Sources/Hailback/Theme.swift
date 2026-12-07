@@ -8,6 +8,31 @@ enum Theme {
     static let appearanceKey = "appearance"   // "system" | "light" | "dark"
     static let fontSizeKey = "fontSize"
     static let blinkKey = "cursorBlink"
+    static let fontNameKey = "fontName"          // "" = system monospaced
+    static let cursorShapeKey = "cursorShape"    // bar | block | underline
+    static let customColorsKey = "customColors"
+    static let customBgKey = "customBg"
+    static let customFgKey = "customFg"
+
+    /// Fixed-width fonts installed on this Mac.
+    static let monospacedFonts: [String] = NSFontManager.shared.availableFontFamilies.filter { f in
+        NSFont(name: f, size: 12)?.isFixedPitch == true
+    }.sorted()
+
+    static func font(size: CGFloat) -> NSFont {
+        let name = UserDefaults.standard.string(forKey: fontNameKey) ?? ""
+        if !name.isEmpty, let f = NSFont(name: name, size: size) { return f }
+        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+    }
+
+    static func customColor(_ key: String) -> NSColor? {
+        guard let d = UserDefaults.standard.data(forKey: key) else { return nil }
+        return try? NSKeyedUnarchiver.unarchivedObject(ofClass: NSColor.self, from: d)
+    }
+
+    static func setCustomColor(_ key: String, _ c: NSColor) {
+        UserDefaults.standard.set(try? NSKeyedArchiver.archivedData(withRootObject: c, requiringSecureCoding: true), forKey: key)
+    }
 
     struct Palette {
         let bg: NSColor, fg: NSColor, caret: NSColor, selection: NSColor
@@ -47,17 +72,27 @@ enum Theme {
 
     /// Applies the current palette, font and cursor style to a terminal view.
     static func apply(to view: TerminalView) {
+        let d = UserDefaults.standard
         let p = isDark ? dark : light
-        view.nativeBackgroundColor = p.bg
-        view.nativeForegroundColor = p.fg
+        let own = d.bool(forKey: customColorsKey)
+        view.nativeBackgroundColor = (own ? customColor(customBgKey) : nil) ?? p.bg
+        view.nativeForegroundColor = (own ? customColor(customFgKey) : nil) ?? p.fg
         view.caretColor = p.caret
         view.selectedTextBackgroundColor = p.selection
         view.installColors(p.ansi.map(color))
-        if abs(view.font.pointSize - fontSize) > 0.01 {
-            view.font = NSFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
+        let f = font(size: fontSize)
+        if view.font.fontName != f.fontName || abs(view.font.pointSize - f.pointSize) > 0.01 { view.font = f }
+        view.optionAsMetaKey = d.object(forKey: "optionAsMeta") as? Bool ?? true
+        view.copyOnSelect = d.bool(forKey: "copyOnSelect") ? .clipboard : .off
+        // cursor shape (DECSCUSR applied locally; nothing is sent to the pane): 1/2 block, 3/4 underline, 5/6 bar
+        let blink = d.bool(forKey: blinkKey)
+        let code: Int
+        switch d.string(forKey: cursorShapeKey) ?? "bar" {
+        case "block": code = blink ? 1 : 2
+        case "underline": code = blink ? 3 : 4
+        default: code = blink ? 5 : 6
         }
-        // cursor: a steady bar is calmer for long sessions (DECSCUSR applied locally; nothing is sent to the pane)
-        view.feed(text: UserDefaults.standard.bool(forKey: blinkKey) ? "\u{1B}[5 q" : "\u{1B}[6 q")
+        view.feed(text: "\u{1B}[\(code) q")
         view.needsDisplay = true
     }
 

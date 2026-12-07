@@ -22,14 +22,35 @@ final class Store: ObservableObject {
             Self.log("notifications allowed=\(ok) error=\(err.map { String(describing: $0) } ?? "none")")
         }
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
+        startTimer()
+        NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in
+                guard let self else { return }
+                let want = max(1, UserDefaults.standard.double(forKey: Prefs.refreshSec))
+                if abs((self.timer?.timeInterval ?? 0) - want) > 0.01 { self.startTimer() }
+                self.objectWillChange.send()  // list options (idle, sort, strip) apply at once
+            }
+        }
+    }
+
+    private func startTimer() {
+        timer?.invalidate()
+        let every = max(1, UserDefaults.standard.double(forKey: Prefs.refreshSec))
+        timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
     }
 
-    var needsYou: [Session] { sessions.filter { $0.needsYou && $0.archived != true } }
-    var working: [Session] { sessions.filter { $0.working && $0.archived != true } }
-    var idle: [Session] { sessions.filter { !$0.needsYou && !$0.working && $0.archived != true } }
+    private func ordered(_ l: [Session]) -> [Session] {
+        UserDefaults.standard.string(forKey: Prefs.sortOrder) == "name"
+            ? l.sorted { $0.title.localizedCaseInsensitiveCompare($1.title) == .orderedAscending } : l
+    }
+    var needsYou: [Session] { ordered(sessions.filter { $0.needsYou && $0.archived != true }) }
+    var working: [Session] { ordered(sessions.filter { $0.working && $0.archived != true }) }
+    var idle: [Session] {
+        UserDefaults.standard.bool(forKey: Prefs.showIdle)
+            ? ordered(sessions.filter { !$0.needsYou && !$0.working && $0.archived != true }) : []
+    }
 
     func refresh() {
         Task {
@@ -42,7 +63,7 @@ final class Store: ObservableObject {
                 if let sel = selected, !sessions.contains(where: { $0.id == sel }) {
                     if let r = try? await HailbackAPI.shared.resolve(sel), sessions.contains(where: { $0.id == r }) { selected = r }
                 }
-                NSApp.dockTile.badgeLabel = needsYou.isEmpty ? nil : String(needsYou.count)
+                NSApp.dockTile.badgeLabel = needsYou.isEmpty || !UserDefaults.standard.bool(forKey: Prefs.dockBadge) ? nil : String(needsYou.count)
             } catch {
                 self.error = "Can't reach Hailback at \(HailbackAPI.shared.base.absoluteString). Is it running?"
             }
@@ -61,9 +82,9 @@ final class Store: ObservableObject {
             let needs = s.needsYou && !(before == "approval" || before == "needs_you")
             let done = before == "working" && !s.working && !s.needsYou
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
-                post(s, body: s.state == "approval" ? "Needs your approval" : "Needs you", sound: Prefs.needsSound)
+                post(s, body: s.state == "approval" ? "Needs your approval" : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
             } else if done && d.bool(forKey: Prefs.notifyDone) {
-                post(s, body: "Finished", sound: Prefs.doneSound)
+                post(s, body: "Finished", sound: Prefs.soundFile(d.string(forKey: Prefs.doneSoundName) ?? "Hero"))
             }
         }
     }
@@ -77,7 +98,7 @@ final class Store: ObservableObject {
     }
 
     private func post(_ s: Session, body: String, sound: String) {
-        if NSApp.isActive && selected == s.id { return }  // you're looking at it
+        if NSApp.isActive && (selected == s.id || !UserDefaults.standard.bool(forKey: Prefs.notifyFront)) { return }
         let quiet = Prefs.inQuietHours()
         let c = UNMutableNotificationContent()
         c.title = s.title
@@ -96,13 +117,21 @@ final class Store: ObservableObject {
         if let s = needsYou.first { selected = s.id }
     }
 
-    func newChat(agent: String = "claude-code") {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.prompt = "Start chat here"
-        panel.message = "Choose the folder for the new chat"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
+    func newChat(agent: String? = nil) {
+        let agent = agent ?? UserDefaults.standard.string(forKey: Prefs.defaultAgent) ?? "claude-code"
+        let url: URL
+        if let f = UserDefaults.standard.string(forKey: Prefs.defaultFolder), !f.isEmpty,
+           FileManager.default.fileExists(atPath: f) {
+            url = URL(fileURLWithPath: f)
+        } else {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.prompt = "Start chat here"
+            panel.message = "Choose the folder for the new chat"
+            guard panel.runModal() == .OK, let u = panel.url else { return }
+            url = u
+        }
         Task {
             let r = try? await HailbackAPI.shared.post("api/new", ["path": url.path, "agent": agent, "prompt": ""])
             if (r?["ok"] as? Bool) != true { status = "Couldn't start the chat: \(r?["error"] as? String ?? "no answer from the server")"; return }
@@ -156,6 +185,7 @@ final class Store: ObservableObject {
 
     /// Asks before ending a chat: it stops the agent and closes its tab.
     func confirmEnd(_ sid: String) {
+        if !UserDefaults.standard.bool(forKey: Prefs.confirmEnd) { end(sid); return }
         let name = sessions.first { $0.id == sid }?.title ?? "this chat"
         let a = NSAlert()
         a.messageText = "End \(name)?"

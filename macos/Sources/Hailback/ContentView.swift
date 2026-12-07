@@ -3,6 +3,7 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var store: Store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage(Prefs.showStrip) private var showStrip = true
 
     var body: some View {
         let calm: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.18)
@@ -24,8 +25,8 @@ struct ContentView: View {
             }
         } detail: {
           VStack(spacing: 0) {
-            ChatStrip()
-                .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") + (store.selected ?? "") })
+            if showStrip { ChatStrip()
+                .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") + (store.selected ?? "") }) }
             if let sid = store.selected, let s = store.sessions.first(where: { $0.id == sid }) {
                 if s.hasTerminal {
                     VStack(spacing: 0) {

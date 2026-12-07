@@ -35,6 +35,18 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   Developer ID) certificate when there is one; an ad-hoc signed build runs but macOS refuses its notifications.
   Problems are logged to `~/Library/Logs/Hailback.log`.
 
+## Settings (⌘,)
+
+- **General:** server address (with a connection test), chat list refresh rate, open at login, ⌥Space, menu bar item,
+  Dock badge.
+- **Chats:** chat strip on/off, show idle chats, sort by recent or name, ask before ending, New Chat's agent and folder
+  (or ask each time).
+- **Notifications:** needs-you and finished on/off, a sound for each (any macOS system sound, with preview), also while
+  Hailback is in front, quiet hours.
+- **Appearance:** follow system / light / dark, your own terminal background and text colours, any installed
+  monospaced font, text size, cursor bar / block / underline, blinking.
+- **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps, refresh rate for plain Terminal tabs.
+
 ## How it works
 
 The terminal uses the server's Terminal view endpoints (see `docs/TERMINAL.md`): `GET /api/term/stream`

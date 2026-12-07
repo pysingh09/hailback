@@ -157,7 +157,8 @@ final class TermController: NSObject, TerminalViewDelegate {
 
     func wheel(_ e: NSEvent) -> Bool {
         guard mode != "local", !vid.isEmpty else { return false }
-        let step = e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 16 : e.scrollingDeltaY
+        let speed = Double(max(1, UserDefaults.standard.integer(forKey: Prefs.wheelSpeed)))
+        let step = (e.hasPreciseScrollingDeltas ? e.scrollingDeltaY / 16 : e.scrollingDeltaY) * speed
         wheelAcc += step
         let lines = Int(wheelAcc.magnitude)
         guard lines >= 1, !wheelBusy else { return true }

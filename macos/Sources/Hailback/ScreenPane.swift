@@ -34,7 +34,8 @@ final class ScreenController: NSObject, TerminalViewDelegate {
         view.resetToInitialState()
         timer?.invalidate()
         refresh()
-        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in self?.refresh() }
+        let every = max(0.5, UserDefaults.standard.double(forKey: Prefs.plainRefresh))
+        timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { [weak self] _ in self?.refresh() }
     }
 
     func close() { timer?.invalidate(); timer = nil; sid = "" }
@@ -76,7 +77,7 @@ final class ScreenController: NSObject, TerminalViewDelegate {
         let probe = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
         let cw = ("M" as NSString).size(withAttributes: [.font: probe]).width / 13  // per point  // width per point of font size
         let size = max(8, min(Theme.fontSize, floor((view.bounds.width - 16) / (CGFloat(n) * cw) * 2) / 2))
-        if abs(view.font.pointSize - size) > 0.01 { view.font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular) }
+        if abs(view.font.pointSize - size) > 0.01 { view.font = Theme.font(size: size) }
     }
 
     /// Types a reply into the tab and presses Enter (the same as the web app's reply box).
@@ -129,7 +130,7 @@ struct ScreenPane: View {
                 Button("Send") { send() }.disabled(reply.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(8)
-            Text("Plain Terminal tab: its live text, refreshed every second. Chats you start with New Chat get the full terminal.")
+            Text("Plain Terminal tab: its live text, refreshed live. Chats you start with New Chat get the full terminal.")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.bottom, 6)
         }

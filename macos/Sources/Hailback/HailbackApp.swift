@@ -6,6 +6,9 @@ import UserNotifications
 struct HailbackApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var delegate
     @StateObject private var store = Store()
+    @AppStorage(Prefs.menuBar) private var menuBar = true
+
+    init() { Prefs.registerDefaults() }  // before the store reads any setting
 
     var body: some Scene {
         WindowGroup("Hailback", id: "main") {
@@ -28,7 +31,7 @@ struct HailbackApp: App {
 
         Settings { SettingsView() }
 
-        MenuBarExtra {
+        MenuBarExtra(isInserted: $menuBar) {
             MenuBarList().environmentObject(store)
         } label: {
             MenuBarLabel(count: store.needsYou.count)
