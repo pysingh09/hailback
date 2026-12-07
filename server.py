@@ -2661,6 +2661,16 @@ def term_post(path, body):
     return {"ok": True}
 
 
+def term_scroll_mode(m):
+    """How the wheel scrolls a pane with modes `m` (tmuxctl.pane_modes): "mouse" (a full-screen program that
+    tracks the mouse), "keys" (another full-screen program) or "local" (the normal screen: the page scrolls its
+    own scrollback). Mouse tracking only counts on the alternate screen: a program that crashed can leave the
+    flags on at a shell prompt (Claude Code always runs on the alternate screen)."""
+    if not m or not m["alternate_on"]:
+        return "local"
+    return "mouse" if m["mouse_any_flag"] or m["mouse_button_flag"] or m["mouse_standard_flag"] else "keys"
+
+
 def term_wheel(body):
     """POST /api/term/wheel {sid, vid, dir: up|down, lines, col, row}: the wheel (or a drag on a phone) over the
     Terminal view, passed on the way a real terminal would, decided by the pane's modes:
@@ -2684,18 +2694,15 @@ def term_wheel(body):
     m = tmuxctl.pane_modes(e["tty"], e["pane"])
     if not m:
         return {"ok": False, "error": "tmux couldn't read the pane"}
-    # mouse tracking only counts on the alternate screen: a program that crashed can leave the flags on at a
-    # shell prompt (Claude Code always runs on the alternate screen)
-    if m["alternate_on"] and (m["mouse_any_flag"] or m["mouse_button_flag"] or m["mouse_standard_flag"]):
-        mode = "mouse"
+    mode = term_scroll_mode(m)
+    if mode == "mouse":
         col = max(1, min(col, m["pane_width"] or col or 1))
         row = max(1, min(row, m["pane_height"] or row or 1))
         if m["mouse_sgr_flag"]:
             ev = f"\x1b[<{64 if up else 65};{col};{row}M".encode()
         else:  # the legacy encoding: one byte per value, so at most 223
             ev = b"\x1b[M" + bytes([32 + (64 if up else 65), 32 + min(col, 223), 32 + min(row, 223)])
-    elif m["alternate_on"]:
-        mode = "keys"
+    elif mode == "keys":
         ev = (b"\x1bO" if m["keypad_cursor_flag"] else b"\x1b[") + (b"A" if up else b"B")
     else:
         return {"ok": True, "mode": "local"}
@@ -3287,12 +3294,16 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
                 self.wfile.flush()
 
-            event("hello", json.dumps({"vid": vid, "cols": cols, "rows": rows}))
+            # the pane's scroll mode, so the page knows from the start whether xterm keeps its own scrollback
+            pm = tmuxctl.pane_modes(tty, e["pane"] or None)
+            mode = term_scroll_mode(pm) if pm else ""
+            event("hello", json.dumps({"vid": vid, "cols": cols, "rows": rows, "mode": mode}))
             # \r\n between lines: the page's terminal (convertEol off, as the live bytes need) would start each
             # line of a bare \n where the previous one ended
             hist = tmuxctl.history(tty).replace("\r\n", "\n").replace("\n", "\r\n")
             event("history", base64.b64encode(hist.encode()).decode())
-            last_write = last_check = time.time()
+            last_write = last_check = mode_check = time.time()
+            mode_dirty = False
             while True:
                 if e["want"]:  # a resize from POST /api/term/resize, applied here: only this thread uses the viewer
                     want, e["want"] = e["want"], None
@@ -3311,6 +3322,7 @@ class H(BaseHTTPRequestHandler):
                     for i in range(0, len(d), 65536):
                         event("data", base64.b64encode(d[i:i + 65536]).decode())
                     last_write = time.time()
+                    mode_dirty = True
                 if gone:
                     reason = "The tmux client exited." if tmuxctl.panes(max_age=0).get(tty) else "The chat ended."
                     break
@@ -3321,6 +3333,14 @@ class H(BaseHTTPRequestHandler):
                     last_write = now
                 if self._peer_gone():
                     return
+                # a program taking or leaving the screen always draws: after output, at most twice a second, tell
+                # the page when the scroll mode changes (the private terminal type shows no screen switch)
+                if mode_dirty and now - mode_check >= 0.5:
+                    mode_dirty, mode_check = False, now
+                    pm = tmuxctl.pane_modes(tty, e["pane"] or None)
+                    if pm and term_scroll_mode(pm) != mode:
+                        mode = term_scroll_mode(pm)
+                        event("mode", json.dumps({"mode": mode}))
                 if now - last_check >= 2:
                     last_check = now
                     why = _term_why(tty)

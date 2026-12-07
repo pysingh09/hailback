@@ -111,9 +111,20 @@ per pane from tmux's flags (`#{alternate_on}`, `#{mouse_any_flag}`, `#{mouse_but
   (`ESC O A` / `ESC O B` in application cursor-key mode).
 - **local**: the normal screen (a shell): nothing is sent, and the page scrolls its own scrollback.
 
-The page keeps the last answer for 1.5 s and asks again when the stream (re)connects. Pixel wheel deltas count
-one line per 40 px; one POST per animation frame, one in flight, at most 20 lines each. A drag on a phone sends
-one line per cell height (drag down = earlier). Clicks, motion and focus reports are still never passed on.
+The stream's `hello` carries the pane's mode, and a `mode` event follows when it changes (checked at most twice
+a second, after output: the private terminal type shows no screen switch). The page also keeps each wheel
+answer for 1.5 s. Pixel wheel deltas count one line per 40 px (about 3 per mouse notch); one POST per animation
+frame, one in flight, at most 20 lines each, and lines still waiting 250 ms after the gesture's last move are
+dropped. A drag on a phone sends one line per cell height (drag down = earlier), with no momentum.
+Clicks, motion and focus reports are still never passed on.
+
+In **mouse** and **keys** mode the browser terminal shows exactly the live screen: xterm keeps no scrollback of
+its own (`scrollback` 0, so what it had is dropped), stays at the bottom, and the terminal surface has
+`touch-action: none`, with every touch move taken by the page's handler (none reach xterm's own touch
+scrolling). Otherwise tmux's full-screen redraws and every resize (the phone keyboard, the key bar, rotation,
+another device taking the size) pile stale copies of the screen into xterm's scrollback, and any scroll of its
+viewport shows them over the live screen. Back in **local** mode (a pager or an agent quit) the scrollback is
+5000 lines again and the view reconnects, which brings the shell's history back from tmux.
 The wheel is never left to xterm while xterm itself is on its alternate screen (the xterm-256color fallback):
 with no scrollback there, xterm would turn it into arrow keys, typed into the pane.
 To check a pane: `tmux display -p -t <pane> '#{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}'`.
@@ -130,7 +141,7 @@ at startup, in case it stopped uncleanly. To check: `tmux display -p '#{window_w
 
 | Endpoint | Body / query | Answer |
 |---|---|---|
-| `GET /api/term/stream` | `sid`, `cols`, `rows` | Server-Sent Events: `hello` `{vid, cols, rows}`, `history` (base64), `data` (base64, up to 64 KB each), `end` `{reason}`. Keep-alive comments every 15 s. 404 with a reason if the chat can't have the view, 429 when 8 views are open. |
+| `GET /api/term/stream` | `sid`, `cols`, `rows` | Server-Sent Events: `hello` `{vid, cols, rows, mode}`, `history` (base64), `data` (base64, up to 64 KB each), `mode` `{mode}` when the scroll mode changes, `end` `{reason}`. Keep-alive comments every 15 s. 404 with a reason if the chat can't have the view, 429 when 8 views are open. |
 | `POST /api/term/input` | `{sid, vid, data}` (base64 bytes) | `{ok}`; `{ok: false, error}` if the view is closed. |
 | `POST /api/term/resize` | `{sid, vid, cols, rows}` | `{ok}`. Counts as activity: this view sets the size. |
 | `POST /api/term/wheel` | `{sid, vid, dir: "up"\|"down", lines: 0-20, col, row}` (1-based cell, clamped to the pane) | `{ok, mode: "mouse"\|"keys"\|"local"}` (see Scrolling). `lines: 0` only asks the mode. Counts as activity, like input, only when it sends something (mouse / keys). |
