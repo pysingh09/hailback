@@ -2,14 +2,14 @@
 
 ## Project Structure
 
-Hailback is a terminal and coding-agent dashboard. `server.py` is the Python entry point, and `providers.py` handles agent-specific discovery and session data. Keep agent-specific behavior in the relevant provider and shared behavior compatible with ordinary shell sessions. `index.html` contains the browser UI, `sw.js` handles offline caching and push notifications, and `manifest.webmanifest` and `icons/` contain installable app assets. Tests and maintenance scripts live in `tools/`, operational guides in `docs/`, and service installers in `launchd/` and `windows/`.
+Hailback is a terminal and coding-agent dashboard. `server.py` is the Python entry point, and `providers.py` handles agent-specific discovery and session data. Keep agent-specific behavior in the relevant provider and shared behavior compatible with ordinary shell sessions. `tmuxctl.py` drives tmux panes (also the Terminal view's mirror), `index.html` contains the browser UI (the Terminal view uses the vendored, unmodified xterm.js in `vendor/xterm/`, which the secret scan skips via `.gitleaks.toml`), `sw.js` handles offline caching and push notifications, and `manifest.webmanifest` and `icons/` contain installable app assets. Tests and maintenance scripts live in `tools/`, operational guides in `docs/` (design specs and plans in `docs/superpowers/`), QA checks in `qa/regression.md`, and service installers in `launchd/` and `windows/`.
 
 ## Local Development and Checks
 
 - Run `python3 server.py 7790` and open `http://127.0.0.1:7790`. The frontend runs directly from source. If you run Hailback daily, develop in a separate clone.
 - Run `python3 tools/check_web.py` with Node installed to syntax-check inline JavaScript and the service worker.
 - Run `./tools/smoke_test.sh` to check startup and responses with a fresh user environment.
-- Run `python3 tools/check_private.py` before submitting. Enable the repository hooks with `git config core.hooksPath tools/hooks`.
+- Run `python3 tools/check_private.py` before submitting, and `python3 tools/check_private.py --history` before pushing: CI rejects any email address in commit messages, so leave out trailers such as `Co-Authored-By: … <email>`. Enable the repository hooks with `git config core.hooksPath tools/hooks`.
 
 ## Coding Style and Configuration
 
@@ -17,7 +17,7 @@ Use four-space indentation and `snake_case` for Python, and follow the surroundi
 
 ## Testing
 
-Run checks directly with Python, for example `python3 tools/test_folders.py`. Follow the `tools/test_<behavior>.py` pattern for standalone checks. The Windows CI job also runs `tools/ci_windows_backend_test.py` and related console checks. See `.github/workflows/checks.yml` for the full suite.
+Run checks directly with Python, for example `python3 tools/test_folders.py`. Follow the `tools/test_<behavior>.py` pattern for standalone checks. Tests that need tmux (`test_tmux.py`, `test_term_mirror.py`) use a private tmux server and skip when tmux is missing. Every POST from the app carries an `X-Hb-Req` key so a retried request runs once (`test_post_idempotency.py`); keep that when adding POST routes. The Windows CI job also runs `tools/ci_windows_backend_test.py` and related console checks. See `.github/workflows/checks.yml` for the full suite.
 
 ## Commits and Pull Requests
 

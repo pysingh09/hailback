@@ -127,6 +127,13 @@ def select(tty):
     return bool(r1 and r2 and r1.returncode == 0 and r2.returncode == 0)
 
 
+def client_ttys(tty):
+    """Terminals attached to the pane's session with `tmux attach` (e.g. the Terminal tab New chat opened)."""
+    p = pane(tty)
+    r = _run("list-clients", "-t", p["session"], "-F", "#{client_tty}") if p else None
+    return [t for t in (r.stdout.split() if r and r.returncode == 0 else []) if t.startswith("/dev/")]
+
+
 def kill(tty):
     """Close the pane (its window and session go too when it was the last one)."""
     p = pane(tty)

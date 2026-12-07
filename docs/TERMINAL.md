@@ -166,3 +166,9 @@ The POSTs need the usual `X-Dash` header and the same access rules as `/api/send
   shell or Codex chat in which you start `claude` by hand keeps its own state and doesn't turn into the Claude chat.
 - A page opened on the startup id (a reload or bookmark with the old `#s=`, or a notification sent during the
   trust menu) asks `GET /api/resolve?sid=<id>` once, opens the real chat and puts its id in the URL.
+- Ending a New chat (End in the app) closes its tmux session and the Terminal tab New chat attached to it,
+  instead of leaving the tab on "[Process completed]". Only tabs attached to that session are closed: the
+  window when it's the only tab, otherwise that tab with Cmd-W (needs Accessibility, like New chat's Cmd-T).
+- Every POST from the app carries `X-Hb-Req: req-<random>`. When a direct address doesn't answer in time the
+  app retries on the page's own address with the same key, and the server answers the repeat with the first
+  result instead of doing it again (a message typed once, not twice).

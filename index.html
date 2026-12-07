@@ -3857,6 +3857,12 @@ const conn = { base:"", name:"", ms:0, id:"", list:[], checking:false, at:0 };
 const directOpts = opts => ({ ...opts, mode:"cors", credentials:"include" });
 const isLoopback = /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname);
 async function api(path, opts = {}) {
+  if ((opts.method || "GET").toUpperCase() === "POST") {
+    // one key per request, the same on the retry below: the computer does a repeated request only once
+    const h = new Headers(opts.headers || {});
+    if (!h.has("X-Hb-Req")) h.set("X-Hb-Req", "req-" + (crypto.randomUUID ? crypto.randomUUID() : Math.random().toString(36).slice(2) + Date.now().toString(36)));
+    opts = { ...opts, headers:h };
+  }
   const base = conn.base;
   if (!base) return fetch(path, opts);
   // A direct address must answer quickly; a stalled one must never hang the app. Give up after 4 s
