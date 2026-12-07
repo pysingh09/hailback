@@ -49,7 +49,7 @@ final class HailbackAPI: @unchecked Sendable {
     static let shared = HailbackAPI()
 
     var base: URL {
-        URL(string: UserDefaults.standard.string(forKey: "serverURL") ?? "http://127.0.0.1:7788")!
+        URL(string: (UserDefaults.standard.string(forKey: "serverURL") ?? "").trimmingCharacters(in: .whitespaces)) ?? URL(string: "http://127.0.0.1:7788")!
     }
 
     private let session: URLSession = {
