@@ -157,7 +157,14 @@ def new_session(name, folder, command, cols=200, rows=50):
     if out.startswith("/dev/") and name.startswith("hb-"):
         _run("set-option", "-t", name, "status", "off")  # the Terminal view mirrors the pane, not tmux's status bar
     if out.startswith("/dev/") and command:
-        # typed like you would: the shell reads it once it has started (keys typed early wait in the terminal)
+        # typed like you would, once the shell shows its prompt (a login shell can take a moment to start)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            r2 = _run("capture-pane", "-p", "-t", name)
+            if r2 and r2.returncode == 0 and r2.stdout.strip():
+                break
+            time.sleep(0.1)
+        time.sleep(0.2)
         _run("send-keys", "-t", name, "-l", command)
         _run("send-keys", "-t", name, "Enter")
     return out if out.startswith("/dev/") else ""
