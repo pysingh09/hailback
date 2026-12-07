@@ -98,6 +98,26 @@ connected, the text goes to the message box in Chat instead, with a "Not typed" 
 - On open, the page gets the history above the screen (`capture-pane -e`, about 2000 lines), then the live bytes.
 - Typing is sent as raw bytes with `tmux send-keys -H`. Keys you type before the stream connects wait for it.
 
+### Scrolling
+
+The wheel (desktop) and a vertical drag (phone) scroll like they do in the real terminal. The server decides
+per pane from tmux's flags (`#{alternate_on}`, `#{mouse_any_flag}`, `#{mouse_button_flag}`,
+`#{mouse_standard_flag}`, `#{mouse_sgr_flag}`, `#{keypad_cursor_flag}`, read in one `display-message`):
+
+- **mouse**: the program is on the alternate screen and tracks the mouse (Claude Code does, and scrolls its own
+  conversation on wheel events). Mouse flags left on at a shell prompt (a program that crashed) don't count. Hailback sends wheel events into the pane at the cell under the pointer: SGR
+  (`ESC [ < 64 ; col ; row M` up, `65` down) when `mouse_sgr_flag` is set, else the legacy X10 encoding.
+- **keys**: the alternate screen without mouse tracking (a pager, an editor): Up / Down key presses
+  (`ESC O A` / `ESC O B` in application cursor-key mode).
+- **local**: the normal screen (a shell): nothing is sent, and the page scrolls its own scrollback.
+
+The page keeps the last answer for 1.5 s and asks again when the stream (re)connects. Pixel wheel deltas count
+one line per 40 px; one POST per animation frame, one in flight, at most 20 lines each. A drag on a phone sends
+one line per cell height (drag down = earlier). Clicks, motion and focus reports are still never passed on.
+The wheel is never left to xterm while xterm itself is on its alternate screen (the xterm-256color fallback):
+with no scrollback there, xterm would turn it into arrow keys, typed into the pane.
+To check a pane: `tmux display -p -t <pane> '#{alternate_on} #{mouse_any_flag} #{mouse_sgr_flag}'`.
+
 ### Size
 
 The most recently active app view (opened, typed in, or resized) sets the window's size, so the agent
@@ -113,6 +133,7 @@ at startup, in case it stopped uncleanly. To check: `tmux display -p '#{window_w
 | `GET /api/term/stream` | `sid`, `cols`, `rows` | Server-Sent Events: `hello` `{vid, cols, rows}`, `history` (base64), `data` (base64, up to 64 KB each), `end` `{reason}`. Keep-alive comments every 15 s. 404 with a reason if the chat can't have the view, 429 when 8 views are open. |
 | `POST /api/term/input` | `{sid, vid, data}` (base64 bytes) | `{ok}`; `{ok: false, error}` if the view is closed. |
 | `POST /api/term/resize` | `{sid, vid, cols, rows}` | `{ok}`. Counts as activity: this view sets the size. |
+| `POST /api/term/wheel` | `{sid, vid, dir: "up"\|"down", lines: 0-20, col, row}` (1-based cell, clamped to the pane) | `{ok, mode: "mouse"\|"keys"\|"local"}` (see Scrolling). `lines: 0` only asks the mode. Counts as activity, like input, only when it sends something (mouse / keys). |
 
 The POSTs need the usual `X-Dash` header and the same access rules as `/api/send`.
 
@@ -122,7 +143,8 @@ The POSTs need the usual `X-Dash` header and the same access rules as `/api/send
 - Only tmux sessions Hailback started (names begin `hb-`) with one window and one pane. If a second
   window or pane appears, the view ends and you are back in Chat.
 - At most 8 views open at once.
-- Mouse reporting is ignored, so use keys. On a phone, use the key bar.
+- Clicks and mouse motion aren't passed to the program (only the wheel is, see Scrolling), so use keys. On a
+  phone, use the key bar.
 
 ### Related behaviour
 

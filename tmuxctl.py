@@ -213,6 +213,25 @@ def send_bytes(tty, data, pane_id=None):
     return True
 
 
+PANE_MODES = ("alternate_on", "mouse_any_flag", "mouse_button_flag", "mouse_standard_flag", "mouse_sgr_flag",
+              "keypad_cursor_flag", "pane_width", "pane_height")
+
+
+def pane_modes(tty, pane_id=None):
+    """The pane's screen and input modes (alternate screen, mouse tracking and its encoding, application cursor
+    keys) and size, as ints keyed by tmux format name: one tmux call. None if the pane is gone (or, with
+    `pane_id`, if that isn't the pane on `tty` any more)."""
+    p = pane(tty)
+    if not p or (pane_id is not None and p["id"] != pane_id):
+        return None
+    r = _run("display-message", "-p", "-t", p["id"], "\t".join("#{%s}" % k for k in PANE_MODES))
+    try:
+        vals = r.stdout.rstrip("\n").split("\t")
+        return {k: int(v or 0) for k, v in zip(PANE_MODES, vals)} if len(vals) == len(PANE_MODES) else None
+    except (AttributeError, ValueError, TypeError):
+        return None
+
+
 def resize(tty, cols, rows):
     """Set the pane's window to cols x rows (this also pins the window size, tmux's `manual`)."""
     p = pane(tty)
