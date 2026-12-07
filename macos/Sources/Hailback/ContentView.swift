@@ -24,6 +24,7 @@ struct ContentView: View {
                 if s.hasTerminal {
                     VStack(spacing: 0) {
                         TerminalPane(controller: store.terminal, sid: sid)
+                            .onAppear { store.screen.close() }
                         if !store.status.isEmpty {
                             Text(store.status).font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
@@ -38,9 +39,10 @@ struct ContentView: View {
                         }
                     }
                 } else {
-                    ContentUnavailableView("No terminal for this chat",
-                                           systemImage: "terminal",
-                                           description: Text("It runs in a plain Terminal tab, not in tmux. Chats you start with New Chat (⌘N) open here."))
+                    ScreenPane(controller: store.screen, session: s)
+                        .navigationTitle(s.title)
+                        .navigationSubtitle(s.folder)
+                        .onAppear { store.terminal.close() }
                 }
             } else {
                 ContentUnavailableView("Pick a chat", systemImage: "terminal",
@@ -58,11 +60,10 @@ struct ContentView: View {
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(s.title).lineLimit(1)
-                            Text(s.hasTerminal ? s.folder : "Terminal tab · no live view").font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(s.hasTerminal ? s.folder : "Terminal tab · " + s.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .tag(s.id)
-                    .opacity(s.hasTerminal ? 1 : 0.55)
                 }
             }
         }

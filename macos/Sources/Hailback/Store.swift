@@ -10,12 +10,14 @@ final class Store: ObservableObject {
     @Published var error: String?
     @Published var status = ""
     let terminal = TermController()
+    let screen = ScreenController()
     private var needed: Set<String> = []
     private var first = true
     private var timer: Timer?
 
     init() {
         terminal.onStatus = { [weak self] s in self?.status = s }
+        screen.onStatus = { [weak self] s in self?.status = s }
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
         refresh()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in

@@ -25,8 +25,7 @@ struct HailbackApp: App {
         MenuBarExtra {
             MenuBarList().environmentObject(store)
         } label: {
-            Label(store.needsYou.isEmpty ? "Hailback" : "\(store.needsYou.count)",
-                  systemImage: store.needsYou.isEmpty ? "terminal" : "exclamationmark.bubble.fill")
+            MenuBarLabel(count: store.needsYou.count)
         }
     }
 }
@@ -45,6 +44,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NotificationCenter.default.post(name: .openChat, object: sid)
         }
         done()
+    }
+}
+
+/// The menu bar icon. It's drawn at launch, so it also opens the main window when SwiftUI started without one
+/// (it does that when the app was quit with its window closed).
+struct MenuBarLabel: View {
+    let count: Int
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Label(count == 0 ? "Hailback" : "\(count)", systemImage: count == 0 ? "terminal" : "exclamationmark.bubble.fill")
+            .onAppear {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
+                        openWindow(id: "main")
+                        NSApp.activate(ignoringOtherApps: true)
+                    }
+                }
+            }
     }
 }
 
