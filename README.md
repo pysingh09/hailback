@@ -15,6 +15,7 @@ desktop browser or your phone.
 - **Approve with a tap:** permission prompts and menus become buttons.
 - **See what the terminal sees:** every step with its command and output, edits as diffs, and the agent's
   to-do list. You can also turn on a live copy of the Terminal tab while an agent works.
+  For chats started in tmux, a Terminal view mirrors the real terminal exactly, and you can type into it.
 - **Get pinged when you're away:** push notifications to your phone (installable web app) or via ntfy.
   You choose what notifies you (needs approval, needs an answer, finished), the hours, and how long
   you're away before it goes to the phone.

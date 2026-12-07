@@ -73,3 +73,61 @@ it stops; falls back to a Startup-folder shortcut), `windows\run-server.pyw` (no
    `TERMINAL`).
 3. CI already starts the server on Windows and Linux; add tests for the new backend's pieces that can run there.
 4. Test on a real machine: typing a reply, answering a permission menu, Esc/Ctrl-C, opening and ending a tab.
+
+## Terminal view
+
+Chats Hailback started in tmux get a **Chat | Terminal** switch in the chat header. Terminal is a byte-exact
+mirror of the pane, drawn by xterm.js in the page (served from `vendor/xterm/`, no CDN): colours, diffs, the
+spinner, the input box and the mode line look the same as in `tmux attach`. What you type goes straight into
+the pane, like the keyboard at the Mac.
+
+In Terminal mode the message box is replaced by a floating mic / file button at the bottom right of the
+terminal, above its input box. It types into the terminal without pressing Enter, through the same input path
+as your keys: the mic types what you said (hold to talk, or tap to start and tap again to stop), the paperclip
+uploads a file and types its path (quoted if it has spaces). Check it, then press Enter. If the view isn't
+connected, the text goes to the message box in Chat instead, with a "Not typed" note. Chat mode is unchanged.
+
+### How it works
+
+- Each open view is one tmux client on its own pty: `tmux attach-session -t <session> -f ignore-size`. It
+  isn't `read-only`, because tmux refuses `send-keys` for a session while a read-only client is attached.
+  Nothing is ever written to the pty.
+- The client runs with a private terminal type, `hailback` (`xterm-256color` without the alternate screen,
+  compiled with `infocmp` and `tic` into `~/.config/hailback/terminfo`), so the output has scrollback in the
+  browser. If `infocmp` or `tic` is missing it uses `xterm-256color` and has no scrollback.
+- On open, the page gets the history above the screen (`capture-pane -e`, about 2000 lines), then the live bytes.
+- Typing is sent as raw bytes with `tmux send-keys -H`. Keys you type before the stream connects wait for it.
+
+### Size
+
+The most recently active app view (opened, typed in, or resized) sets the window's size, so the agent
+re-wraps to fit your screen. When the last view of a window closes (you switch to Chat, the page is hidden, or
+the server stops), Hailback unsets `window-size`, so tmux sizes the window from the attached terminals again
+and the Mac tab goes back to its own size. Windows Hailback pinned are recorded in its state file and unpinned
+at startup, in case it stopped uncleanly. To check: `tmux display -p '#{window_width}x#{window_height} #{window-size}'`.
+
+### Endpoints
+
+| Endpoint | Body / query | Answer |
+|---|---|---|
+| `GET /api/term/stream` | `sid`, `cols`, `rows` | Server-Sent Events: `hello` `{vid, cols, rows}`, `history` (base64), `data` (base64, up to 64 KB each), `end` `{reason}`. Keep-alive comments every 15 s. 404 with a reason if the chat can't have the view, 429 when 8 views are open. |
+| `POST /api/term/input` | `{sid, vid, data}` (base64 bytes) | `{ok}`; `{ok: false, error}` if the view is closed. |
+| `POST /api/term/resize` | `{sid, vid, cols, rows}` | `{ok}`. Counts as activity: this view sets the size. |
+
+The POSTs need the usual `X-Dash` header and the same access rules as `/api/send`.
+
+### Limits
+
+- tmux 3.2 or newer, on macOS or Linux (not Windows).
+- Only tmux sessions Hailback started (names begin `hb-`) with one window and one pane. If a second
+  window or pane appears, the view ends and you are back in Chat.
+- At most 8 views open at once.
+- Mouse reporting is ignored, so use keys. On a phone, use the key bar.
+
+### Related behaviour
+
+- New chat's tmux pane runs `cd` into the folder itself. A tmux server started from a deleted directory
+  ignores `-c`, which used to make the agent crash on start.
+- An open chat follows the session id change when Claude Code finishes starting, instead of showing
+  "This session is no longer running". A name, pin or queued message set during startup moves with it. A
+  shell or Codex chat in which you start `claude` by hand keeps its own state and doesn't turn into the Claude chat.

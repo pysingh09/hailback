@@ -174,7 +174,7 @@ def _tmux_target(args):
     if first.startswith("/dev/"):
         return tmuxctl.pane(first)
     if SID_RE.match(first) and tmuxctl.panes():
-        s = next((x for x in sessions() if x["session_id"] == first), None)
+        s = _session_of(first)
         return tmuxctl.pane(s.get("tty", "")) if s else None
     return None
 
@@ -738,8 +738,100 @@ def sessions(max_age=1.0):
         if _sess_cache["v"] is not None and time.time() - _sess_cache["t"] < max_age:
             return _sess_cache["v"]
         v = _sessions_uncached()
+        note_starting(v)
+        if carry_over_state(v):  # a pin, name or queued message from startup moved: list it under the real id
+            v = _sessions_uncached()
         _sess_cache.update(t=time.time(), v=v)
         return v
+
+
+# A New chat is listed under a stand-in id while Claude Code starts (providers.tab_id, flagged "starting"),
+# then under its real session id once Claude Code writes its session file. The helpers below let anything
+# still holding the stand-in id (an open chat, an API call, state saved meanwhile) carry on. Only ids really
+# listed as "starting" count, and only if they had no saved state (per-chat entry or queue) when first listed
+# so: a shell or Codex tab has the same id while `claude` run in it by hand starts (folder-trust question
+# included), and that must not hand the tab's chat (its mute, archive, title, queue) to Claude Code. A New chat
+# tab is new, so it has none. (Limiting this to tabs opened by New chat instead would miss Claude Code
+# started in a fresh tab outside Hailback, and New chat on Windows, where the tab isn't known when it opens.)
+STARTING_KEEP = 600.0  # a stand-in id still resolves this long after it was last listed
+_starting_seen = {}    # stand-in id -> (tty, last time listed as starting); tty "" = had state, never hands over
+_starting_lock = __import__("threading").Lock()  # request threads read it while sessions() updates it
+
+
+def note_starting(ss):
+    """Record the stand-in ids in a freshly computed session list (sessions() calls this for each one)."""
+    now = time.time()
+    listed = [x for x in ss if x.get("starting") and x.get("tty")]
+
+    def with_state():  # ids of chats with saved state: first listed as starting, such a chat is someone else's tab
+        st = load_state()
+        return set(st.get("sessions") or {}) | {k for k, v in (st.get("queue") or {}).items() if v}
+    with _starting_lock:
+        fresh = any(x["session_id"] not in _starting_seen for x in listed)
+    had = with_state() if fresh else None
+    with _starting_lock:
+        for x in listed:
+            sid = x["session_id"]
+            prev = _starting_seen.get(sid)
+            if prev is None and had is None:  # dropped by another thread meanwhile (rare)
+                had = with_state()
+            ok = sid not in had if prev is None else bool(prev[0])
+            _starting_seen[sid] = (x["tty"] if ok else "", now)
+        for k, (_, t) in list(_starting_seen.items()):
+            if now - t > STARTING_KEEP:
+                _starting_seen.pop(k, None)
+
+
+def _handoff_target(sid, ss):
+    """The real Claude Code session that replaced the stand-in id `sid` (same tab), or None."""
+    with _starting_lock:
+        tty, t = _starting_seen.get(sid, ("", 0.0))
+    if not tty or time.time() - t > STARTING_KEEP:
+        return None
+    return next((x for x in ss if x.get("agent") == "claude-code" and not x.get("starting") and x.get("tty") == tty
+                 and sid in providers.starting_ids(x["tty"], x.get("pid"))), None)
+
+
+def _session_of(sid, max_age=1.0):
+    """The listed session with this id. An id a tab had while Claude Code was starting finds that tab's
+    real session, so a chat opened (or an action started) during startup keeps working afterwards."""
+    ss = sessions(max_age)  # already recorded its stand-in ids (note_starting) when it computed this list
+    s = next((x for x in ss if x["session_id"] == sid), None)
+    if s or not SID_RE.match(sid or ""):
+        return s
+    return _handoff_target(sid, ss)
+
+
+def carry_over_state(ss):
+    """Move per-chat state (name, pin, mute, seen, priority, park, queued messages) saved under a stand-in
+    id to the real session that replaced it. Returns True if anything moved. Never waits for the state
+    lock: a caller already holding it (it may be listing sessions) just has it done on the next look."""
+    live = {x["session_id"] for x in ss}
+    if not any(x.get("agent") == "claude-code" and not x.get("starting") and x.get("tty") for x in ss):
+        return False
+    if not _state_lock.acquire(blocking=False):
+        return False
+    try:
+        st = load_state()
+        per, qs = st.get("sessions") or {}, st.get("queue") or {}
+        moved = False
+        for old in [k for k in set(per) | set(qs) if k not in live]:
+            x = _handoff_target(old, ss)
+            if not x:
+                continue
+            new = x["session_id"]
+            if old in per:
+                per[new] = {**per.pop(old), **(per.get(new) or {})}  # anything set on the real id wins
+            if old in qs:
+                qs[new] = qs.pop(old) + qs.get(new, [])  # messages queued during startup go first
+            _log(f"handoff: state of {old[:8]} moved to {new[:8]}")
+            moved = True
+        if moved:
+            st["sessions"], st["queue"] = per, qs
+            save_state(st)
+        return moved
+    finally:
+        _state_lock.release()
 
 
 def invalidate_sessions():
@@ -852,6 +944,7 @@ def _sessions_uncached():
         # a name you gave the chat wins over the Terminal tab title everywhere (list, pushes, alerts)
         custom = ((st.get("sessions") or {}).get(x["session_id"]) or {}).get("title")
         x["terminal_title"] = x.get("tab_title", "")
+        x["term"] = term_eligible(x) == ""
         if custom:
             x["tab_title"], x["custom_title"] = custom, True
     order = {"approval": 0, "needs_you": 1, "working": 2, "waiting_others": 3, "done": 4}
@@ -1109,7 +1202,7 @@ def queue_action(sid, action, text="", qid=""):
         save_state(st)
     invalidate_sessions()
     if send_item:
-        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        cur = _session_of(sid)
         res = send_text(cur["tty"], send_item["text"]) if cur else "that session is no longer running"
         if res != "ok":
             with _state_lock:  # put it back at the front
@@ -1234,7 +1327,7 @@ def press_keys(sid, key):
     """A real key press in the session's tab (System Events): arrows, Enter, Esc, Tab, Shift+Tab, Space,
     Backspace, or one digit/letter. Focuses the tab, presses, then gives focus back to the app you were in.
     Needs Accessibility permission and an unlocked Mac (macOS drops synthetic keys on the lock screen)."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
     if key == "shift-tab":
@@ -1285,9 +1378,10 @@ def press_keys(sid, key):
 def screen_choose(sid, index):
     """Pick option `index` of the menu on the tab's screen: arrow to it, then Enter (System Events).
     When the option is already the selected one, a plain Enter (do script) does it, which works locked too."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
@@ -1356,9 +1450,10 @@ def answer_questions(sid, answers):
     Mac is locked. So: close the question (Esc when the Mac is unlocked; else its "Chat about this" option,
     which plain typing can pick), then send the answers as a normal message through the queue, so they
     arrive as soon as Claude is ready. answers: [{"question", "picks": [labels], "other": text}]"""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     if s["state"] != "approval":
         return {"ok": False, "error": "that question isn't open any more"}
     parts = []
@@ -1387,7 +1482,7 @@ def answer_questions(sid, answers):
     for _ in range(20):  # the question must really be gone before anything else is typed
         time.sleep(0.25)
         invalidate_sessions()
-        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        cur = _session_of(sid)
         if not cur or cur["state"] != "approval":
             break
     else:
@@ -1402,7 +1497,7 @@ def press_key(sid, key):
     """Answer an open menu (permission prompt / question) by its option number."""
     if not re.match(r"^[1-9]$", key or ""):
         return "bad option"
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return "that session is no longer running"
     if s.get("agent") == "claude-code" and s["state"] != "approval":
@@ -1767,9 +1862,10 @@ def mac_reminder(st, chans, x, proj, mf):
 # ---------- session info (the "contact info" page) ----------
 _info_cache = {}
 def session_info(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return None
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if s.get("agent") == "claude-code" else []
     info = {"agent": s.get("agent_label", "Claude Code"), "agent_id": s.get("agent", "claude-code"), "level": s.get("level", 2),
             "title": s.get("tab_title") or s.get("name"), "cwd": s["cwd"], "state": s["state"], "pid": s["pid"],
@@ -2161,7 +2257,7 @@ def _win_type_in_tab(tty, text):
 def _win_press_key(sid, key):
     if not re.match(r"^[1-9]$", key or ""):
         return "bad option"
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return "that session is no longer running"
     if s.get("agent") == "claude-code" and s["state"] != "approval":
@@ -2172,7 +2268,7 @@ def _win_press_key(sid, key):
 
 @windows_action("press_keys")
 def _win_press_keys(sid, key):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
     if key in ("up", "down", "left", "right", "enter", "esc", "tab", "shift-tab", "space", "backspace") or re.match(r"^[0-9]$", key or ""):
@@ -2186,7 +2282,7 @@ def _win_press_keys(sid, key):
 
 @windows_action("screen_choose")
 def _win_screen_choose(sid, index):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
     menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
@@ -2208,9 +2304,10 @@ def _win_locked():
 
 @windows_action("stop")
 def _win_stop(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that tab is no longer listed"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     if s.get("agent") == "claude-code":
         ok, err = _win_keys(s["tty"], "esc")  # like pressing Esc: stops the current step
         return {"ok": ok, "error": None if ok else err}
@@ -2219,7 +2316,7 @@ def _win_stop(sid):
 
 @windows_action("interrupt")
 def _win_interrupt(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that tab is no longer listed"}
     ok, _, err = _win("ctrlc", s["tty"])
@@ -2228,7 +2325,7 @@ def _win_interrupt(sid):
 
 @windows_action("end_session")
 def _win_end_session(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "That session is no longer running."}
     pid = int(s["tty"][4:]) if TTY_RE.match(s.get("tty") or "") else s.get("pid")
@@ -2243,9 +2340,6 @@ def _win_end_session(sid):
 def _tab_of(tty):
     return next((x for x in sessions() if x["tty"] == tty), None)
 
-
-def _session_of(sid):
-    return next((x for x in sessions() if x["session_id"] == sid), None)
 
 
 @tmux_action("terminal_tabs")
@@ -2431,6 +2525,172 @@ def _tmux_new_session(path, prompt, agent_id="claude-code"):
     return {**res, "opened_in": "tmux", "detail": f"Started in tmux session {name}{shown}."}
 
 
+# ---------- Terminal view: a tmux client streamed to the browser, typing through send-keys ----------
+# Only for tmux sessions Hailback created (hb-*, one window, one pane). Each open view is a Viewer (a tmux client
+# on its own pty) read and closed only by its own stream thread; other threads touch its registry entry, never
+# the Viewer. The window is sized to the most recently active view and unpinned when the last one closes.
+TERM_DIR = os.path.join(HOME, ".config", "hailback", "terminfo")
+TERM_MAX = 8
+TERM_VIEWERS = {}  # vid -> {"tty", "pane", "sid", "viewer", "cols", "rows", "active", "want"}
+_term_lock = __import__("threading").Lock()       # the registry
+_term_size_lock = __import__("threading").Lock()  # one window resize decision at a time, applied in order
+_term_support = {"t": 0.0, "v": False}
+
+
+def _term_supported():
+    if time.time() - _term_support["t"] > 300:
+        _term_support.update(t=time.time(), v=tmuxctl.viewer_supported())
+    return _term_support["v"]
+
+
+def _term_why(tty):
+    """"" if the tmux pane on `tty` can have the Terminal view, else why not."""
+    if not _term_supported():
+        return "The Terminal view needs tmux 3.2 or newer."
+    p = tmuxctl.pane(tty) if tty else None
+    if not p:
+        return "This chat isn't in a tmux pane."
+    if not p["session"].startswith("hb-"):
+        return "Only chats started in tmux from Hailback have the Terminal view."
+    if tmuxctl.window_shape(tty) != (1, 1):
+        return "This tmux session has more than one window or pane."
+    return ""
+
+
+def term_eligible(s):
+    """"" if session `s` can have the Terminal view, else a short reason."""
+    return _term_why(s.get("tty") or "") if s else "That session is no longer running."
+
+
+def _term_size_clamp(cols, rows):
+    try:
+        return max(20, min(500, int(cols))), max(5, min(200, int(rows)))
+    except (TypeError, ValueError):
+        return None
+
+
+def _term_pin(pane_id, pinned):
+    """Record (or forget) a window Hailback left with a manual size, so a restart can unpin it."""
+    if not pane_id:
+        return
+    with _state_lock:
+        st = load_state()
+        ids = st.get("term_pinned", [])
+        if (pane_id in ids) == pinned:
+            return
+        st["term_pinned"] = ids + [pane_id] if pinned else [i for i in ids if i != pane_id]
+        save_state(st)
+
+
+def _term_owner(tty):
+    """The open view of `tty` that was active most recently (it sets the window's size), or None."""
+    vs = [e for e in TERM_VIEWERS.values() if e["tty"] == tty and e["viewer"]]
+    return max(vs, key=lambda e: e["active"]) if vs else None
+
+
+def _term_size(tty, pane_id=""):
+    """Size the window to its most recently active view, or let tmux size it again when there is none."""
+    with _term_size_lock:
+        with _term_lock:
+            o = _term_owner(tty)
+            size, pane_id = ((o["cols"], o["rows"]), o["pane"]) if o else (None, pane_id)
+        if size:
+            _term_pin(pane_id, True)
+            tmuxctl.resize(tty, *size)
+        else:
+            tmuxctl.unpin(tty)
+            _term_pin(pane_id, False)
+
+
+def _term_entry(sid, vid):
+    with _term_lock:
+        e = TERM_VIEWERS.get(str(vid or ""))
+    if not e or not e["viewer"]:
+        return None
+    # opened while Claude Code was starting, typed into after it got its real id (or the other way round): same tab
+    return e if e["sid"] == sid or (_session_of(sid) or {}).get("tty") == e["tty"] else None
+
+
+def term_touch(vid):
+    """`vid` is in use (input or a resize from it): it sets the window's size from now on."""
+    with _term_lock:
+        e = TERM_VIEWERS.get(vid)
+        if not e:
+            return
+        owner = _term_owner(e["tty"]) is e
+        e["active"] = time.time()
+    if not owner:
+        _term_size(e["tty"])
+
+
+def term_close(vid):
+    """Close a view: called once, by its stream thread, on every way out."""
+    with _term_lock:
+        e = TERM_VIEWERS.pop(vid, None)
+    if not e:
+        return
+    if e["viewer"]:
+        e["viewer"].close()
+    _term_size(e["tty"], e["pane"])
+
+
+def term_post(path, body):
+    """POST /api/term/input {sid, vid, data: base64} and /api/term/resize {sid, vid, cols, rows}."""
+    import base64, binascii
+    vid = str(body.get("vid", ""))
+    e = _term_entry(str(body.get("sid", "")), vid)
+    if not e:
+        return {"ok": False, "error": "This Terminal view is closed."}
+    if path == "/api/term/resize":
+        size = _term_size_clamp(body.get("cols"), body.get("rows"))
+        if not size:
+            return {"ok": False, "error": "bad size"}
+        with _term_lock:  # a resize counts as activity: this view sets the window's size from now on
+            e["cols"], e["rows"] = size
+            e["want"] = size  # the stream thread resizes its viewer
+            e["active"] = time.time()
+        _term_size(e["tty"])
+        return {"ok": True}
+    try:
+        data = base64.b64decode(str(body.get("data", "")), validate=True)
+    except (binascii.Error, ValueError):
+        return {"ok": False, "error": "bad data"}
+    term_touch(vid)
+    if data and not tmuxctl.send_bytes(e["tty"], data, pane_id=e["pane"]):  # the pane it opened on, not a reused tty
+        return {"ok": False, "error": "tmux couldn't type that"}
+    return {"ok": True}
+
+
+def term_unpin_all():
+    """Let tmux size every window Hailback pinned again: the open views' windows and those recorded in state.
+    On startup (a previous run stopped uncleanly) and when the server stops. Recorded ids are forgotten once
+    unpinned or gone. Does nothing without tmux."""
+    if not tmuxctl.tmux_bin():
+        return
+    with _term_lock:
+        ttys = {e["tty"] for e in TERM_VIEWERS.values()}
+    with _state_lock:
+        ids = list(load_state().get("term_pinned", []))
+    for tty in ttys:
+        tmuxctl.unpin(tty)
+    # tmux reuses pane ids after its server restarts, so a recorded id may now be a pane of a session you made:
+    # unpin only Hailback's own hb- sessions that way (other ids are just forgotten)
+    live = {p["id"]: (tty, p["session"]) for tty, p in tmuxctl.panes(max_age=0).items()} if ids else {}
+    done = {i for i in ids if i not in live or not live[i][1].startswith("hb-") or tmuxctl.unpin(live[i][0])}
+    if done:
+        with _state_lock:
+            st = load_state()
+            keep = [i for i in st.get("term_pinned", []) if i not in done]
+            if keep:
+                st["term_pinned"] = keep
+            else:
+                st.pop("term_pinned", None)
+            save_state(st)
+
+
+term_startup_cleanup = term_unpin_all
+
+
 def _win_track_new_tab(since):
     """Remember the console tab New chat just opened (the first one that starts after `since`), so it's listed
     even while it's an idle shell, like tabs started from the app on macOS."""
@@ -2536,9 +2796,10 @@ def _after_open(tty, prompt, agent_id, command):
 def stop(sid):
     """Stop the current step. Claude Code: a real Esc key press (focus the tab, press Esc via
     System Events; needs Accessibility permission and an unlocked Mac). Anything else: Ctrl-C."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that tab is no longer listed"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     if s.get("agent") != "claude-code":
         return interrupt(sid)
     script = '''on run argv
@@ -2572,7 +2833,7 @@ def stop(sid):
     for _ in range(12):  # confirm Claude stopped
         time.sleep(0.25)
         invalidate_sessions()
-        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        cur = _session_of(sid)
         if not cur or cur["raw_status"] != "busy":
             return {"ok": True}
     return {"ok": False, "error": "Esc was pressed but Claude is still working. Is the Mac locked?"}
@@ -2581,7 +2842,7 @@ def stop(sid):
 @terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
 def interrupt(sid):
     """Stop what's running in a tab, like pressing Ctrl-C (SIGINT to its foreground process group)."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that tab is no longer listed"}
     out = subprocess.run(["ps", "-o", "pgid=,stat=", "-t", s["tty"].replace("/dev/", "")], capture_output=True, text=True).stdout
@@ -2616,7 +2877,7 @@ def _foreground_non_shell(tty):
 def end_session(sid):
     """Stop one Claude session (SIGTERM, like closing it normally) and close its tab
     when only the shell is left. Never force-kills anything."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "That session is no longer running."}
     pid, tty = s["pid"], s["tty"]
@@ -2929,12 +3190,112 @@ class H(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(data)
 
+    def _peer_gone(self):
+        """The browser closed the stream (or vanished): its socket reads as closed. It sends nothing after the GET."""
+        import select, ssl
+        try:
+            if not select.select([self.connection], [], [], 0)[0]:
+                return False
+            return self.connection.recv(1) == b""
+        except ssl.SSLWantReadError:
+            return False
+        except (OSError, ValueError):
+            return True
+
+    def _term_stream(self, q):
+        """GET /api/term/stream: Server-Sent Events from a tmux client on the chat's pane (Terminal view)."""
+        import base64
+        t0 = time.time()
+        sid = q.get("sid", [""])[0]
+        cur = _session_of(sid)
+        why = term_eligible(cur)
+        if why:
+            return self._send(404, json.dumps({"error": why}))
+        sid = cur["session_id"]  # a stand-in id from startup: use the real one from here on
+        cols, rows = _term_size_clamp(q.get("cols", ["80"])[0], q.get("rows", ["24"])[0]) or (80, 24)
+        tty, vid = cur["tty"], secrets.token_hex(8)
+        with _term_lock:
+            full = len(TERM_VIEWERS) >= TERM_MAX
+            if not full:  # reserved now, so the cap holds while the client starts
+                TERM_VIEWERS[vid] = {"tty": tty, "pane": (tmuxctl.pane(tty) or {}).get("id", ""), "sid": sid,
+                                     "viewer": None, "cols": cols, "rows": rows, "active": time.time(), "want": None}
+        if full:
+            return self._send(429, json.dumps({"error": "Too many Terminal views are open."}))
+        self.close_connection = True
+        reason = "closed"
+        try:
+            viewer = tmuxctl.Viewer.open(tty, cols, rows, tmuxctl.ensure_terminfo(TERM_DIR))
+            if not viewer:
+                return self._send(503, json.dumps({"error": "tmux couldn't attach to the session."}))
+            with _term_lock:
+                e = TERM_VIEWERS[vid]
+                e.update(viewer=viewer, active=time.time())
+            _term_size(tty)
+            self._logreq(200, t0)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/event-stream")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Accel-Buffering", "no")
+            self.end_headers()
+
+            def event(name, data):
+                self.wfile.write(f"event: {name}\ndata: {data}\n\n".encode())
+                self.wfile.flush()
+
+            event("hello", json.dumps({"vid": vid, "cols": cols, "rows": rows}))
+            # \r\n between lines: the page's terminal (convertEol off, as the live bytes need) would start each
+            # line of a bare \n where the previous one ended
+            hist = tmuxctl.history(tty).replace("\r\n", "\n").replace("\n", "\r\n")
+            event("history", base64.b64encode(hist.encode()).decode())
+            last_write = last_check = time.time()
+            while True:
+                if e["want"]:  # a resize from POST /api/term/resize, applied here: only this thread uses the viewer
+                    want, e["want"] = e["want"], None
+                    viewer.set_size(*want)
+                d = viewer.read(0.25)
+                gone = d is None
+                if d:  # coalesce: gather for ~16 ms or up to 64 KB, then one event
+                    end = time.time() + 0.016
+                    while len(d) < 65536 and time.time() < end:
+                        more = viewer.read(max(0.0, end - time.time()))
+                        if more is None:
+                            gone = True
+                        if not more:
+                            break
+                        d += more
+                    for i in range(0, len(d), 65536):
+                        event("data", base64.b64encode(d[i:i + 65536]).decode())
+                    last_write = time.time()
+                if gone:
+                    reason = "The tmux client exited." if tmuxctl.panes(max_age=0).get(tty) else "The chat ended."
+                    break
+                now = time.time()
+                if now - last_write >= 15:
+                    self.wfile.write(b": k\n\n")
+                    self.wfile.flush()
+                    last_write = now
+                if self._peer_gone():
+                    return
+                if now - last_check >= 2:
+                    last_check = now
+                    why = _term_why(tty)
+                    if why:
+                        reason = why
+                        break
+            event("end", json.dumps({"reason": reason}))
+        except (BrokenPipeError, ConnectionResetError, OSError):
+            pass
+        finally:
+            term_close(vid)
+
     def do_GET(self):
         url = urlsplit(self.path)
         if url.path == "/pair" and self._https():
             return self._send(200, open(os.path.join(HERE, "pair.html"), "rb").read(), "text/html; charset=utf-8")
         static = {"/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
-                  "/sw.js": ("sw.js", "application/javascript")}
+                  "/sw.js": ("sw.js", "application/javascript"),
+                  "/vendor/xterm/xterm.js": ("vendor/xterm/xterm.js", "application/javascript"),
+                  "/vendor/xterm/xterm.css": ("vendor/xterm/xterm.css", "text/css")}
         if url.path in static or re.match(r"^/icons/[a-z0-9-]+\.png$", url.path):
             name, ctype = static.get(url.path, (url.path.lstrip("/"), "image/png"))
             path = os.path.join(HERE, name)
@@ -2956,12 +3317,15 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/devices" and self._local_browser():
             devices = load_state().get("paired_devices", {})
             return self._send(200, json.dumps([d for d in devices.values() if d["expires"] > time.time()]))
+        if self.path == "/api/term/stream":
+            return self._term_stream(parse_qs(url.query))
         if self.path == "/api/conversation":
             q = parse_qs(url.query)
             sid = q.get("sid", [""])[0]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur:
                 return self._send(404, json.dumps({"error": "That session is no longer running."}))
+            sid = cur["session_id"]  # a stand-in id from startup: use the real one from here on
             # the agent's own status line (model · mode · folder), read from the tab for the open chat only
             status = providers.status_line(providers.screen_text(cur["tty"], 60, max_age=1.5)) \
                 if cur.get("agent") != "shell" and TTY_RE.match(cur.get("tty") or "") else ""
@@ -2991,7 +3355,7 @@ class H(BaseHTTPRequestHandler):
         if self.path in ("/api/complete", "/api/suggest"):
             q = parse_qs(url.query)
             sid, line = q.get("sid", [""])[0], q.get("line", [""])[0][:2000]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur or cur.get("agent") != "shell":
                 return self._send(404, json.dumps({"error": "completion is for shell chats"}))
             if cur.get("repl"):  # python, psql...: shell file/command completion and history don't apply
@@ -3002,13 +3366,13 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(complete.complete(line, cur.get("cwd", ""))), cache="no-store")
         if self.path == "/api/status-line":  # the open chat's agent status line, refreshed every few seconds
             sid = parse_qs(url.query).get("sid", [""])[0]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             ok = cur and cur.get("agent") != "shell" and TTY_RE.match(cur.get("tty") or "")
             line = providers.status_line(providers.screen_text(cur["tty"], 60, max_age=1.5)) if ok else ""
             return self._send(200, json.dumps({"status_line": line}), cache="no-store")
         if self.path in ("/api/commands", "/api/permissions", "/api/screen"):
             sid = parse_qs(url.query).get("sid", [""])[0]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur:
                 return self._send(404, json.dumps({"error": "That session is no longer running."}))
             if self.path == "/api/commands":
@@ -3173,6 +3537,7 @@ class H(BaseHTTPRequestHandler):
             sid = str(body.get("sid", ""))
             if not SID_RE.match(sid):
                 return self._send(400, json.dumps({"ok": False, "error": "bad session id"}))
+            sid = (_session_of(sid) or {}).get("session_id", sid)  # renamed during startup: save it for the real id
             with _state_lock:
                 st = load_state()
                 mine = st["sessions"].setdefault(sid, {})
@@ -3283,9 +3648,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(end_session(sid)))
         if self.path == "/api/needs-mac":
             sid, action = str(body.get("sid", "")), body.get("action")
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur or not SID_RE.match(sid):
                 return self._send(404, json.dumps({"ok": False, "error": "That session is no longer running."}))
+            sid = cur["session_id"]  # a stand-in id from startup: use the real one from here on
             if action == "remind":
                 ok = set_mac_flag(sid, remind=True, reason=(cur.get("needs_mac") or {}).get("reason", ""))
                 return self._send(200, json.dumps({"ok": ok, "error": None if ok else "nothing to remind about"}))
@@ -3314,7 +3680,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(press_keys(str(body.get("sid", "")), str(body.get("key", "")))))
         if self.path == "/api/permissions":
             sid = str(body.get("sid", ""))
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur:
                 return self._send(404, json.dumps({"ok": False, "error": "That session is no longer running."}))
             res = commands.edit_permission(cur.get("cwd", ""), str(body.get("scope", "")), str(body.get("list", "")),
@@ -3323,8 +3689,12 @@ class H(BaseHTTPRequestHandler):
                 _log(f"permissions: {body.get('action')} {body.get('list')} {str(body.get('rule'))[:80]} ({body.get('scope')})")
             return self._send(200, json.dumps(res))
         if self.path == "/api/queue":
-            return self._send(200, json.dumps(queue_action(str(body.get("sid", "")), str(body.get("action", "")),
+            sid = str(body.get("sid", ""))
+            sid = (_session_of(sid) or {}).get("session_id", sid) if SID_RE.match(sid) else sid
+            return self._send(200, json.dumps(queue_action(sid, str(body.get("action", "")),
                                                            str(body.get("text", "")), str(body.get("id", "")))))
+        if self.path in ("/api/term/input", "/api/term/resize"):
+            return self._send(200, json.dumps(term_post(self.path, body)))
         if self.path == "/api/send":
             at = time.time()
             res = send_text(body.get("tty", ""), str(body.get("text", "")))
@@ -3338,6 +3708,7 @@ if __name__ == "__main__":
     else:
         __import__("threading").Thread(target=push_watcher, daemon=True).start()
         __import__("threading").Thread(target=queue_worker, daemon=True).start()
+        term_startup_cleanup()
     print(f"Claude dashboard on http://127.0.0.1:{PORT}")
     # Optional HTTPS listener, e.g. so a phone on the same Wi-Fi can connect directly (docs/ACCESS.md):
     #   "https": {"port": 7789, "cert": "~/.config/hailback/tls/fullchain.pem", "key": "~/.config/hailback/tls/key.pem"}
@@ -3358,4 +3729,12 @@ if __name__ == "__main__":
             print(f"  and on https://<this computer>:{hs.get('port', 7789)} (key required)")
         except Exception as e:
             print(f"HTTPS listener not started: {e!r:.160}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    if "--test" not in sys.argv:  # stopping (Ctrl-C, SIGTERM from launchd/systemd) unpins viewed windows
+        import atexit
+        atexit.register(term_unpin_all)
+        signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    try:
+        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    finally:
+        if "--test" not in sys.argv:
+            term_unpin_all()

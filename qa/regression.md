@@ -15,7 +15,17 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 6. A message queued while the agent works is delivered and answered.
 7. The conversation view shows the prompt, each tool step with command/output, and the reply; `/api/screen` returns the live pane.
 8. Desktop (1400×900) and phone (390×844) layouts render with no console errors.
+9. The Terminal view matches `tmux attach` side by side, on desktop and at phone width (390×844): text, colours, diff, spinner, input box and mode line. Typing in it answers a menu (↓, Enter).
+10. After leaving the Terminal view (switch to Chat, close the page, or stop the server) the window goes back to the Mac tab's size: `tmux display -p '#{window_width}x#{window_height} #{window-size}'` shows the tab's size and `latest`.
 
 ## Bugs found by QA (re-test each one)
 
 - 2026-12-07: a message typed into a busy Claude Code chat (queued from Hailback, or typed mid-turn in the terminal) is missing from the conversation view. Claude Code stores it as an `attachment` of type `queued_command`, which the transcript reader ignored. Fixed 2026-12-07 (automated: `tools/test_queued_prompt.py`). Re-test live: queue a message while Claude Code runs a tool, then check a "You" bubble with that text appears.
+- 2026-12-07: New chat in tmux, with the tmux server started in a directory that was later deleted, crashed the agent: tmux ignores `-c` then. Fixed 2026-12-07 with an explicit `cd` (automated: `tools/test_tmux.py`). Re-test: start New chat after deleting the folder the tmux server started in; the agent starts in the chosen folder.
+- 2026-12-07: the open chat showed "This session is no longer running" when Claude Code finished starting and its session id changed. Fixed 2026-12-07 (automated: `tools/test_session_handoff.py`). Re-test: New chat in an untrusted folder, answer the trust menu from the app; the open chat stays open.
+- 2026-12-07: keys typed in the Terminal view before its stream connected were dropped. Fixed 2026-12-07. Re-test: open the Terminal view and type at once; the keys arrive.
+
+## Known gaps (not bugs fixed)
+
+- Reloading the page with the old session id in the URL still shows "no longer running".
+- New chat once reported "shown in Terminal" with no Terminal tab attached (not reproduced yet).

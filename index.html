@@ -768,6 +768,48 @@
   #r-keys button { flex:none; border:1px solid var(--line); background:var(--raise); color:var(--fg); border-radius:7px; padding:5px 11px;
                    font:12.5px ui-monospace, "SF Mono", Menlo, monospace; cursor:pointer; }
   #reader.shell .r-compose.working #r-keys [data-shk="ctrlc"] { background:var(--t-red); border-color:var(--t-red); color:var(--bg); font-weight:700; }
+  /* ---------- Terminal view: the real tmux screen (Chat | Terminal switch) ---------- */
+  .tv-switch { display:inline-flex; flex:none; border:1px solid var(--line); border-radius:9px; padding:2px; gap:2px; background:var(--bg); }
+  .tv-switch[hidden] { display:none; }
+  .tv-switch button { border:0; background:none; color:var(--dim); font:inherit; font-size:12.5px; padding:4px 10px; border-radius:7px; cursor:pointer; }
+  .tv-switch button[aria-pressed="true"] { background:var(--raise); color:var(--fg); box-shadow:0 1px 3px rgba(0,0,0,.18); }
+  #termbox, .tv-keys { display:none; }
+  body.tview #thread, body.tview #newmsg { display:none !important; }
+  body.tview #termbox { display:block; flex:1; min-height:0; overflow:hidden; padding:8px 10px; background:var(--bg); }
+  #termbox .tv-host { width:100%; height:100%; overflow:hidden; }
+  #termbox .xterm-viewport { scrollbar-width:thin; }
+  /* nine keys share the width (no sideways scroll: a key fires as soon as it's touched) */
+  body.tview.tv-focus .tv-keys { display:flex; gap:4px; padding:6px 6px; background:var(--bg); flex:none; max-width:560px; width:100%; margin:0 auto; box-sizing:border-box; }
+  .tv-keys button { flex:1 1 0; min-width:0; border:1px solid var(--line); background:var(--raise); color:var(--fg); border-radius:7px; padding:8px 0;
+                    font:13px ui-monospace, "SF Mono", Menlo, monospace; cursor:pointer; touch-action:manipulation; }
+  /* the terminal has its own input line and mode line: the message box goes, a small mic / file floater types into
+     the pane instead (no Enter). It sits above the input box and the mode line, faint until you point at it. */
+  body.tview .r-compose { border:0; padding:0; }
+  body.tview .r-compose > :not(#r-mac), body.tview #r-appr { display:none !important; }
+  body.tview #r-mac { margin:8px auto; }
+  body.tview #termbox { position:relative; }
+  #tv-fab { position:absolute; right:12px; bottom:96px; z-index:3; display:flex; flex-direction:column; align-items:flex-end; gap:6px; }
+  #tv-fab .tv-fab-row { display:flex; align-items:center; gap:6px; }
+  #tv-fab button { width:36px; height:36px; border-radius:50%; border:1px solid var(--line); background:var(--raise); color:var(--fg); padding:0;
+                   display:grid; place-items:center; cursor:pointer; opacity:.55; transition:opacity .15s; touch-action:manipulation; }
+  #tv-fab button svg { width:18px; height:18px; }
+  #tv-fab:hover button, #tv-fab button:focus-visible, #tv-fab button:active, #tv-fab.recording button, #tv-fab.busy button { opacity:1; }
+  #tv-fab .tv-rec-x, #tv-fab .rec-spin, #tv-rec-t { display:none; }
+  #tv-fab.recording .tv-rec-x { display:grid; color:var(--dim); }
+  #tv-fab.recording #tv-mic { background:#e06c6c; border-color:#e06c6c; color:#fff; animation:breathe 1s infinite; }
+  #tv-fab.recording #tv-rec-t, #tv-fab.busy #tv-rec-t { display:block; font:12px ui-monospace, "SF Mono", Menlo, monospace; color:var(--fg);
+                   background:var(--raise); border:1px solid var(--line); border-radius:9px; padding:3px 7px; }
+  #tv-fab.busy #tv-mic svg { display:none; } #tv-fab.busy #tv-mic .rec-spin { display:block; }
+  #tv-note { max-width:min(360px, calc(100vw - 80px)); font-size:12.5px; line-height:1.35; padding:6px 10px; border-radius:9px;
+             background:var(--raise); border:1px solid var(--line); color:var(--fg); box-shadow:0 2px 10px rgba(0,0,0,.25); }
+  #tv-note:empty { display:none; } #tv-note.err { border-color:var(--t-red, #e06c6c); }
+  @media (max-width: 1023px), (max-height: 500px) {
+    #tv-fab { right:8px; bottom:80px; }
+    body.tview #termbox { padding:calc(var(--rh, 70px) + 4px) 4px 4px; }
+    #reader .r-head .tv-switch { background:color-mix(in srgb, var(--panel) 72%, transparent); -webkit-backdrop-filter:blur(18px) saturate(1.8);
+      backdrop-filter:blur(18px) saturate(1.8); border:1px solid color-mix(in srgb, var(--fg) 9%, transparent); border-radius:22px; padding:3px; }
+    #reader .r-head .tv-switch button { padding:7px 10px; border-radius:18px; font-size:13px; }
+  }
   /* ---------- desktop full-screen mode: the chat fills the screen and reads like a terminal ---------- */
   #termtabs, #r-full, .term-hint { display:none; }
   @media (min-width: 1024px) {
@@ -923,6 +965,8 @@
       <button class="linkbtn" id="r-open" hidden>Open the tab</button>
       <button class="endbtn" id="r-end" hidden>End session</button>
       <button class="linkbtn more" id="r-more" hidden>More</button>
+      <div class="tv-switch" id="r-mode" role="group" aria-label="View" hidden>
+        <button data-mode="chat" aria-pressed="true">Chat</button><button data-mode="terminal" aria-pressed="false">Terminal</button></div>
       <button id="r-full" aria-label="Full screen" title="Full screen (F) · Esc to leave">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
       <button class="kebab" id="r-menu" aria-label="Chat menu" aria-haspopup="dialog">
@@ -946,6 +990,22 @@
       <button class="linkbtn" id="r-mute">Mute</button>
     </div>
     <div id="thread"></div>
+    <div id="termbox" aria-label="Terminal"><div class="tv-host"></div>
+      <div id="tv-fab">
+        <div class="tv-fab-row"><div id="tv-note" role="status"></div></div>
+        <div class="tv-fab-row"><span id="tv-rec-t">0:00</span>
+          <button class="tv-rec-x" id="tv-rec-x" aria-label="Cancel recording" title="Cancel">✕</button>
+          <button id="tv-mic" aria-label="Record a voice message; the words are typed into the terminal without Enter" title="Hold to talk · tap to start/stop">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"/><path d="M5 11a7 7 0 0 0 14 0M12 18v3"/></svg>
+            <span class="rec-spin" aria-hidden="true"></span></button></div>
+        <div class="tv-fab-row"><button id="tv-attach" aria-label="Attach a file; its path is typed into the terminal" title="Attach a file (types its path)">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M20 11.5l-8.2 8.2a5 5 0 0 1-7.1-7.1l8.6-8.6a3.4 3.4 0 0 1 4.8 4.8l-8.6 8.6a1.7 1.7 0 0 1-2.4-2.4l7.9-7.9"/></svg></button></div>
+      </div></div>
+    <div class="tv-keys" id="tv-keys" role="toolbar" aria-label="Terminal keys">
+      <button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="stab">⇧Tab</button>
+      <button data-k="up" aria-label="Up">↑</button><button data-k="down" aria-label="Down">↓</button>
+      <button data-k="left" aria-label="Left">←</button><button data-k="right" aria-label="Right">→</button>
+      <button data-k="ctrlc">^C</button><button data-k="enter" aria-label="Enter">⏎</button></div>
     <button class="newmsg" id="newmsg" hidden>New messages ↓</button>
     <div id="r-appr" hidden></div>
     <div class="r-compose">
@@ -1810,6 +1870,27 @@ $("#fab").onclick = newChat;
 $("#rail-new").onclick = newChat;
 $("#empty-new").onclick = newChat;
 addEventListener("resize", () => { lastSig = ""; render(); });
+// A New chat is listed under a stand-in id while Claude Code starts, then under its real session id. When the
+// open chat's id (listed as starting on the last poll) leaves the list and a new id shows up for the same tab
+// (same tty, same agent), the open chat follows it: same mode (Chat or Terminal), same draft and note, no new history entry.
+function followHandoff(prev, data) {
+  if (!readingSid || !prev || data.sessions.some(x => x.session_id === readingSid)) return;
+  // only a chat that was still starting a moment ago (the list can be old after the app was in the background)
+  const old = prev.sessions.find(x => x.session_id === readingSid);
+  if (!old?.tty || !old.starting || data.now - prev.now > 60) return;
+  const had = new Set(prev.sessions.map(x => x.session_id));
+  const s = data.sessions.find(x => x.tty === old.tty && x.agent === old.agent && !had.has(x.session_id));
+  if (!s) return;
+  const from = readingSid, to = s.session_id;
+  if (from in drafts) { drafts[to] ??= drafts[from]; delete drafts[from]; }
+  if (from in notes) { notes[to] ??= notes[from]; delete notes[from]; }
+  if (tvSkip.delete(from)) tvSkip.add(to);
+  if (pendingNew?.sid === from) pendingNew.sid = to;
+  termView.rename(from, to);
+  readingSid = to;
+  history.replaceState(history.state, "", location.pathname + location.search + "#s=" + to);
+  threadSig = ""; threadActivity = 0;  // the thread reloads for the new id on this tick
+}
 function trackNewChat(data) {
   if (!pendingNew) return;
   const s = data.sessions.find(x => x.tty === pendingNew.tty);
@@ -2337,6 +2418,8 @@ function setNote(sid, note) {
     n.className = "note" + (note ? (note.ok ? " ok" : " err") : "");
     const sh = findS(sid)?.agent === "shell";
     n.textContent = note ? note.text : (touch ? "" : sh ? "Enter runs · ↑ ↓ history" : "Enter sends · Shift+Enter for a new line");
+    const tn = $("#tv-note");  // the Terminal view hides the message box: its notes show by the floater
+    tn.className = note ? (note.ok ? "ok" : "err") : ""; tn.textContent = note ? note.text : "";
   }
   lastSig = ""; render();
 }
@@ -2499,7 +2582,7 @@ function closeReader() {
 function showReader(sid) {
   const changed = sid !== readingSid;
   readingSid = sid;
-  if (changed) { stepOpen.clear(); syncLive(); syncStatus(); }
+  if (changed) { stepOpen.clear(); syncLive(); syncStatus(); termSync(); }
   $("#reader").hidden = !sid;
   $("#app").classList.toggle("reading", !!sid);
   document.body.classList.toggle("reading", !!sid);
@@ -2521,6 +2604,7 @@ function showReader(sid) {
   if (!touch) setTimeout(() => $("#r-text").focus({ preventScroll:true }), 0);
 }
 function updateReaderHead() {
+  termSync();
   const s = findS(readingSid);
   if (!s) return;
   const k = lane(s);
@@ -2617,7 +2701,14 @@ $("#r-mute").onclick = () => { const s = findS(readingSid); if (s) mark(readingS
 const rc = () => document.querySelector(".r-compose");
 function syncSendMic() { rc().classList.toggle("has-text", !!$("#r-text").value.trim()); }
 $("#r-text").addEventListener("input", syncSendMic);
-let rec = null;  // { mr, chunks, stream, t0, timer, cancelled, sid, held }
+let rec = null;  // { mr, chunks, stream, t0, timer, cancelled, sid, held, term }
+// the recording state, on the message box's bar and on the Terminal view's floating mic: "" | "recording" | "busy"
+function recUI(state) {
+  rc().classList.toggle("recording", !!state);
+  $("#r-rec").hidden = !state; $("#r-rec").classList.toggle("busy", state === "busy");
+  $("#tv-fab").classList.toggle("recording", state === "recording"); $("#tv-fab").classList.toggle("busy", state === "busy");
+}
+const recT = t => { $("#r-rec-t").textContent = t; $("#tv-rec-t").textContent = t; };
 let micDown = false;  // is a finger / mouse button on the mic right now
 // Microphone permission: the app only asks when you record (or press "Allow" in Settings), never on load.
 let micState = "unknown";  // granted | prompt | denied | unknown
@@ -2643,7 +2734,7 @@ async function askMic() {
   } catch { micState = "denied"; toast("Microphone is blocked. " + micHelp()); }
   lastSig = ""; render();
 }
-async function startRec(held) {
+async function startRec(held, term) {  // term: type the words into the Terminal view, not the message box
   if (rec) return;
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) { setNote(readingSid, { ok:false, text:"This browser can't record audio." }); return; }
   let stream;
@@ -2654,11 +2745,11 @@ async function startRec(held) {
   if (held && !micDown) held = false;
   const type = ["audio/mp4", "audio/webm;codecs=opus", "audio/webm"].find(t => MediaRecorder.isTypeSupported?.(t)) || "";
   const mr = new MediaRecorder(stream, type ? { mimeType:type } : undefined);
-  rec = { mr, chunks:[], stream, t0:Date.now(), cancelled:false, sid:readingSid, held };
+  rec = { mr, chunks:[], stream, t0:Date.now(), cancelled:false, sid:readingSid, held, term };
   mr.ondataavailable = e => e.data.size && rec?.chunks.push(e.data);
   mr.onstop = finishRec;
   mr.start(250);
-  rc().classList.add("recording"); $("#r-rec").hidden = false; $("#r-rec").classList.remove("busy");
+  recUI("recording");
   // live level bars, so you can see the mic is hearing you
   try {
     const ac = actx || (actx = new (window.AudioContext || window.webkitAudioContext)()); ac.resume();
@@ -2676,7 +2767,7 @@ async function startRec(held) {
   $("#r-rec-hint").textContent = held ? "Release to finish · slide away to cancel" : "Recording… tap Done when finished";
   rec.timer = setInterval(() => {
     const t = Math.floor((Date.now() - rec.t0) / 1000);
-    $("#r-rec-t").textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+    recT(`${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`);
     if (t >= 300) stopRec(false);  // 5 minute cap
   }, 250);
 }
@@ -2685,11 +2776,11 @@ function stopRec(cancel) {
   rec.cancelled = cancel;
   clearInterval(rec.timer); clearInterval(rec.meter);
   if (!cancel) {  // immediate feedback while the Mac converts it
-    const bar = $("#r-rec"); bar.classList.add("busy");
+    recUI("busy");
     $("#r-rec-hint").textContent = "Converting to text…";
     const t0 = Date.now();
-    rec.busyTimer = setInterval(() => { $("#r-rec-t").textContent = Math.round((Date.now() - t0) / 1000) + "s"; }, 300);
-    $("#r-rec-t").textContent = "0s";
+    rec.busyTimer = setInterval(() => recT(Math.round((Date.now() - t0) / 1000) + "s"), 300);
+    recT("0s");
   }
   try { rec.mr.state !== "inactive" ? rec.mr.stop() : finishRec(); } catch { finishRec(); }
 }
@@ -2697,7 +2788,7 @@ async function finishRec() {
   const r = rec; if (!r) return;
   rec = null;
   r.stream.getTracks().forEach(t => t.stop());
-  const done = () => { clearInterval(r.busyTimer); rc().classList.remove("recording"); $("#r-rec").hidden = true; $("#r-rec").classList.remove("busy"); };
+  const done = () => { clearInterval(r.busyTimer); recUI(""); };
   if (r.cancelled) { done(); setNote(r.sid, null); return; }
   if (Date.now() - r.t0 < 700) { done(); setNote(r.sid, { ok:false, text:"Too short. Hold the mic while you talk, or tap it once to start." }); return; }
   const blob = new Blob(r.chunks, { type:r.mr.mimeType || "audio/mp4" });
@@ -2709,34 +2800,42 @@ async function finishRec() {
   done();
   if (!res.ok) { setNote(r.sid, { ok:false, text:`Voice not converted: ${res.error}` }); return; }
   if (!res.text) { setNote(r.sid, { ok:false, text:"Didn't catch any words. Try again a little closer to the mic." }); return; }
+  if (r.term) return typeInTerm(r.sid, res.text.replace(/\s+/g, " ").trim() + " ", `Transcribed in ${res.seconds}s and typed. Check it, then press Enter.`);
   drafts[r.sid] = ((drafts[r.sid] || "").trim() + " " + res.text).trim();
   if (r.sid === readingSid) { const ta = $("#r-text"); ta.value = drafts[r.sid]; grow(ta, 42); syncSendMic(); if (!touch) ta.focus();
     ta.classList.remove("flash"); void ta.offsetWidth; ta.classList.add("flash"); }
   setNote(r.sid, { ok:true, text:`Transcribed in ${res.seconds}s. Check it, then press Send.` });
 }
-(() => {
-  const mic = $("#r-mic");
+// the message box's mic, and the Terminal view's floating one (its words are typed into the pane)
+function bindMic(mic, term) {
   let downAt = 0, holdTimer = null, startX = 0;
   mic.addEventListener("pointerdown", e => {
     e.preventDefault(); micDown = true;
-    if (rec) return;                       // a tap-started recording is stopped with Done / ✕
+    if (rec) { if (term && !rec.held && rec.mr.state === "recording") stopRec(false); return; }  // tap-started: Done / ✕, or the floater again
     downAt = Date.now(); startX = e.clientX;
     try { mic.setPointerCapture(e.pointerId); } catch {}
-    holdTimer = setTimeout(() => startRec(true), 280);   // held: walkie-talkie mode
+    holdTimer = setTimeout(() => startRec(true, term), 280);   // held: walkie-talkie mode
   });
   mic.addEventListener("pointermove", e => { if (rec?.held && Math.abs(e.clientX - startX) > 90) stopRec(true); });
   const up = () => {
     micDown = false;
     clearTimeout(holdTimer);
     if (rec?.held) stopRec(false);         // released after holding: finish
-    else if (!rec && Date.now() - downAt < 280) startRec(false);  // quick tap: start, stop with Done
+    else if (!rec && Date.now() - downAt < 280) startRec(false, term);  // quick tap: start, stop with Done
   };
   mic.addEventListener("pointerup", up);
   mic.addEventListener("pointercancel", () => { micDown = false; clearTimeout(holdTimer); if (rec?.held) stopRec(true); });
   mic.addEventListener("contextmenu", e => e.preventDefault());
-  $("#r-rec-stop").onclick = () => stopRec(false);
-  $("#r-rec-x").onclick = () => stopRec(true);
-})();
+}
+bindMic($("#r-mic"), false);
+bindMic($("#tv-mic"), true);
+$("#r-rec-stop").onclick = () => stopRec(false);
+$("#r-rec-x").onclick = () => stopRec(true);
+$("#tv-rec-x").onclick = () => stopRec(true);
+// the floater keeps the terminal focused (and the phone keyboard and key bar up), like the key bar
+$("#tv-fab").addEventListener("mousedown", e => e.preventDefault());
+$("#tv-fab").addEventListener("pointerdown", e => { if (e.target.closest("#tv-attach, #tv-rec-x")) e.preventDefault(); });
+$("#tv-attach").onclick = () => $("#r-file").click();
 
 /* ---------- stop the current step (Esc for Claude, Ctrl-C for anything else) ---------- */
 $("#r-stop").onclick = async () => {
@@ -2774,7 +2873,7 @@ $("#reader").addEventListener("drop", e => {
   e.preventDefault(); uploadFiles(files);
 });
 async function uploadFiles(files) {
-  const sid = readingSid;
+  const sid = readingSid, term = tvOn();  // in the Terminal view the paths are typed into the pane
   const paths = [];
   for (const [i, f] of files.entries()) {
     if (f.size > 25 * 1024 * 1024) { setNote(sid, { ok:false, text:`${f.name} is over 25 MB` }); continue; }
@@ -2786,12 +2885,28 @@ async function uploadFiles(files) {
       if (j.ok) paths.push(j.path); else setNote(sid, { ok:false, text:`Upload failed: ${j.error}` });
     } catch { setNote(sid, { ok:false, text:`Upload failed: can't reach the ${HK()}` }); }
   }
+  if (paths.length && term) {
+    const q = p => /^[\w@%+=:,./-]+$/.test(p) ? p : `'${p.replace(/'/g, "'\\''")}'`;  // quoted if it has spaces or the like
+    const n = paths.length > 1 ? `${paths.length} file paths` : "The file path";
+    return typeInTerm(sid, paths.map(q).join(" ") + " ", `${n} typed. Add a note and press Enter.`);
+  }
   if (paths.length) {
     const add = paths.map(p => `[Attached file: ${p}]`).join(" ");
     drafts[sid] = ((drafts[sid] || "").trim() + " " + add).trim();
     if (sid === readingSid) { $("#r-text").value = drafts[sid]; grow($("#r-text"), 42); syncSendMic(); $("#r-text").focus(); }
     setNote(sid, { ok:true, text:`${paths.length} file${paths.length > 1 ? "s" : ""} attached. Add a note and press Send.` });
   }
+}
+// type text into the Terminal view's pane at the cursor (no Enter); if the view isn't connected, it goes to the
+// message box instead, so nothing is lost
+function typeInTerm(sid, text, okText) {
+  if (termView.type(sid, text)) {
+    setNote(sid, { ok:true, text:okText }); setTimeout(() => notes[sid]?.text === okText && setNote(sid, null), 6000);
+    return;
+  }
+  drafts[sid] = ((drafts[sid] || "").trim() + " " + text.trim()).trim();
+  if (sid === readingSid) { $("#r-text").value = drafts[sid]; grow($("#r-text"), 42); syncSendMic(); }
+  setNote(sid, { ok:false, text:"Not typed: the Terminal view isn't connected. It's in the message box in Chat." });
 }
 $("#r-park-go").onclick = () => { const who = $("#r-park").value.trim(); if (who) { $("#r-park").value = ""; mark(readingSid, { park:who }); } };
 $("#r-park").onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); $("#r-park-go").click(); } };
@@ -2913,7 +3028,7 @@ addEventListener("resize", () => { const p = liveNode.querySelector("pre"); if (
 function placeLive() {  // after every repaint of the thread, put the live block back at its end
   const s = findS(readingSid), th = $("#thread");
   // agents without a transcript (Gemini, Cursor…) already show their screen as a Live block in the thread
-  const show = !!s && liveOn() && s.state === "working" && s.agent !== "shell" && hasTranscript(s);
+  const show = !!s && liveOn() && s.state === "working" && s.agent !== "shell" && hasTranscript(s) && !tvOn();  // hidden in the Terminal view
   if (!show) { liveNode.remove(); return false; }
   liveNode.querySelector(".lv-t").textContent = `Live · ${s.agent_label || (s.agent === "claude-code" ? "Claude Code" : s.agent) || "terminal"}`;
   if (liveNode.parentNode !== th || th.lastElementChild !== liveNode) th.append(liveNode);
@@ -2958,6 +3073,224 @@ async function statusTick() {
 }
 function syncStatus() { clearInterval(statusTimer); $("#r-status").textContent = ""; statusTimer = readingSid ? setInterval(statusTick, 4000) : null; if (readingSid) statusTick(); }
 function syncLive() { clearInterval(liveTimer); liveTimer = readingSid && liveOn() ? setInterval(liveTick, 1000) : null; liveTick(); }
+
+/* ---------- Terminal view: the real tmux screen in xterm.js, typing straight into the pane ----------
+   Chats Hailback started in tmux (s.term) get a Chat | Terminal switch; the choice is stored per device
+   (store "chatmode"). Only Terminal mode opens a stream (GET /api/term/stream), and only while the page is
+   visible. The message box is hidden: a floating mic / file button types into the pane instead (no Enter). */
+const TV_MONO = 'ui-monospace, "SF Mono", Menlo, monospace';
+const TV_KEYS = { esc:"\x1b", tab:"\t", stab:"\x1b[Z", up:"\x1b[A", down:"\x1b[B", left:"\x1b[D", right:"\x1b[C", ctrlc:"\x03", enter:"\r" };
+const tvMode = () => store.get("chatmode", "chat") === "terminal";
+const tvSkip = new Set();  // chats shown as Chat for now (the view failed or closed); a tap on Terminal clears it
+function tvOn() { return document.body.classList.contains("tview"); }
+const termView = (() => {
+  let term = null, es = null, sid = null, vid = "", ended = false, gen = 0, ro = null, rTimer = null, retryTimer = null, retries = 0;
+  let inBuf = [], inLen = 0, inRaf = 0, sending = false, lib = null, cell = null;
+  // a POST carries at most 32 KB of keys (the server reads 64 KB of JSON; Base64 adds a third); a paste larger
+  // than that goes as several, in order. At most 1 MB waits while the stream connects.
+  const IN_CHUNK = 32768, IN_WAIT_MAX = 1 << 20;
+  const host = () => $("#termbox .tv-host");
+  function loadLib() {
+    if (window.Terminal) return Promise.resolve();
+    return lib ||= new Promise((ok, fail) => {
+      const css = Object.assign(document.createElement("link"), { rel:"stylesheet", href:"/vendor/xterm/xterm.css" });
+      const js = Object.assign(document.createElement("script"), { src:"/vendor/xterm/xterm.js" });
+      js.onload = () => window.Terminal ? ok() : fail(new Error("no Terminal"));
+      js.onerror = () => { css.remove(); js.remove(); fail(new Error("load failed")); };
+      document.head.append(css, js);
+    }).catch(e => { lib = null; throw e; });
+  }
+  // the font size and a cell's size in it: 13 px, on narrow screens smaller to fit 80 columns, never under 11 px
+  function measure(fs) {
+    const m = Object.assign(document.createElement("span"), { textContent:"W".repeat(32) });
+    m.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font-family:${TV_MONO};font-size:${fs}px;line-height:normal`;
+    host().append(m);
+    const r = m.getBoundingClientRect(); m.remove();
+    return { fs, w:r.width / 32, h:Math.ceil(r.height) };
+  }
+  function fit() {
+    const h = host(), W = h.clientWidth, H = h.clientHeight;
+    if (!W || !H) return null;
+    let fs = 13;
+    if (!isDesktop()) { const c = measure(13); fs = Math.max(11, Math.min(13, Math.floor(13 * W / (80 * c.w)))); }
+    if (!cell || cell.fs !== fs) cell = measure(fs);
+    return { fs, cols:Math.max(20, Math.floor(W / cell.w)), rows:Math.max(5, Math.floor(H / cell.h)) };
+  }
+  function bytes64(u8) {
+    let s = "";
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  const unb64 = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
+  function postResize() {
+    if (sid && vid && term) postJSON("/api/term/resize", { sid, vid, cols:term.cols, rows:term.rows });
+  }
+  // typing: gather everything typed in one animation frame into one POST; one POST in flight at a time, in order.
+  // Keys typed before the stream's hello (no vid yet, or while reconnecting) wait here and go once it arrives.
+  function queue(u8) {
+    if (!sid || ended || !u8.length) return;
+    if (!vid && inLen + u8.length > IN_WAIT_MAX) return noteNotTyped(sid, "Too much to keep while the Terminal view connects.");
+    inBuf.push(u8); inLen += u8.length;
+    if (vid && !inRaf) inRaf = requestAnimationFrame(flush);
+  }
+  function noteNotTyped(id, why) {
+    const text = `Not typed: ${why}`;
+    setNote(id, { ok:false, text }); setTimeout(() => notes[id]?.text === text && setNote(id, null), 8000);
+  }
+  // the view can't take the waiting keys any more: forget them, and say so (true if there were any)
+  function dropInput(id, why) {
+    const had = inBuf.length > 0;
+    inBuf = []; inLen = 0; cancelAnimationFrame(inRaf); inRaf = 0;
+    if (had && id) noteNotTyped(id, why);
+    return had;
+  }
+  async function flush() {
+    inRaf = 0;
+    if (sending || !inBuf.length || !sid || !vid) return;
+    const n = Math.min(inLen, IN_CHUNK), all = new Uint8Array(n);
+    for (let o = 0; o < n; ) {  // the first n bytes waiting, splitting a piece if it's larger than what's left
+      const b = inBuf[0], k = Math.min(b.length, n - o);
+      all.set(b.subarray(0, k), o); o += k;
+      if (k === b.length) inBuf.shift(); else inBuf[0] = b.subarray(k);
+    }
+    inLen -= n; sending = true;
+    const id = sid, r = await postJSON("/api/term/input", { sid:id, vid, data:bytes64(all) });
+    sending = false;
+    // the rest of a paste would arrive with a gap in it: drop it too
+    if (!r.ok && id === sid) { inBuf = []; inLen = 0; noteNotTyped(id, r.error); }
+    if (inBuf.length && vid && !inRaf) inRaf = requestAnimationFrame(flush);
+  }
+  const enc = new TextEncoder();
+  function fallback(id, text) {  // back to Chat for this chat, with the reason in the note area
+    const lost = dropInput(null, ""); close(); tvSkip.add(id);
+    if (lost) noteNotTyped(id, text);
+    else { setNote(id, { ok:false, text }); setTimeout(() => notes[id]?.text === text && setNote(id, null), 8000); }
+    termSync();
+  }
+  function connect() {
+    const id = sid, g = gen;
+    let hello = false;
+    vid = "";
+    es = new EventSource(`/api/term/stream?sid=${encodeURIComponent(id)}&cols=${term.cols}&rows=${term.rows}`);
+    es.addEventListener("hello", e => {
+      const j = JSON.parse(e.data); vid = j.vid; hello = true; retries = 0; term.reset();
+      if (inBuf.length && !inRaf) inRaf = requestAnimationFrame(flush);  // keys typed while it connected
+    });
+    // scrollback, then a screenful of new lines so all of it is above the screen: tmux's redraw after attaching
+    // paints over the screen (and clearing it drops those lines without keeping them as scrollback)
+    es.addEventListener("history", e => {
+      const b = unb64(e.data);
+      if (b.length) { term.write(b); term.write("\r\n".repeat(term.rows)); }
+    });
+    es.addEventListener("data", e => term.write(unb64(e.data)));
+    es.addEventListener("end", e => {
+      es.close(); es = null; vid = "";
+      const reason = (() => { try { return JSON.parse(e.data).reason || ""; } catch { return ""; } })();
+      if (/chat ended|isn't in a tmux pane|no longer running/i.test(reason)) {
+        ended = true; dropInput(id, reason); term.write("\r\n\x1b[2m· chat ended\x1b[0m\r\n"); }
+      else fallback(id, reason || "The Terminal view closed.");
+    });
+    es.onerror = () => {
+      if (g !== gen || !es) return;
+      es.close(); es = null; vid = "";
+      // never connected: not available (or too many views); dropped later: try again a few times
+      if (!hello || retries >= 3) return fallback(id, "Couldn't open the Terminal view. Showing the chat.");
+      retries++;
+      retryTimer = setTimeout(() => g === gen && connect(), 1500 * retries);
+    };
+  }
+  function resized() {
+    const f = term && fit();
+    if (!f) return;
+    if (f.fs !== term.options.fontSize) term.options.fontSize = f.fs;
+    if (f.cols !== term.cols || f.rows !== term.rows) { term.resize(f.cols, f.rows); postResize(); }
+  }
+  async function open(id) {
+    close(); sid = id;
+    const g = gen;
+    try { await loadLib(); } catch { if (g === gen) fallback(id, "Terminal view couldn't load"); return; }
+    if (g !== gen) return;
+    const f = fit() || { fs:13, cols:80, rows:24 };
+    const cs = getComputedStyle(document.body), v = n => cs.getPropertyValue(n).trim();
+    const pal = ["black","red","green","yellow","blue","magenta","cyan","white"];
+    const theme = { background:v("--bg"), foreground:v("--fg"), cursor:v("--fg"), selectionBackground:v("--line") };
+    ANSI16.forEach((c, i) => theme[i < 8 ? pal[i] : "bright" + pal[i - 8][0].toUpperCase() + pal[i - 8].slice(1)] = c);
+    term = new Terminal({ convertEol:false, scrollback:5000, fontFamily:TV_MONO, fontSize:f.fs, cursorBlink:true, cols:f.cols, rows:f.rows, theme });
+    term.open(host());
+    // tmux asks the outer terminal about itself (device attributes, modes, colours, cursor position); the
+    // answers would go to the pane as typed text, since input goes there, so the emulator stays quiet instead
+    const P = term.parser, quiet = () => true;
+    for (const id of [{ final:"c" }, { prefix:">", final:"c" }, { prefix:"=", final:"c" }, { intermediates:"$", final:"p" },
+                      { prefix:"?", intermediates:"$", final:"p" }, { final:"n" }, { prefix:"?", final:"n" }, { prefix:">", final:"q" }])
+      P.registerCsiHandler(id, quiet);
+    P.registerDcsHandler({ intermediates:"$", final:"q" }, quiet);
+    for (const n of [4, 10, 11, 12]) P.registerOscHandler(n, d => d.includes("?"));
+    // no mouse or focus reports either (tmux turns them on for itself): a click selects, the wheel scrolls
+    const mouse = ps => ps.length > 0 && ps.every(x => [9, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1015, 1016].includes(x));
+    for (const final of ["h", "l"]) P.registerCsiHandler({ prefix:"?", final }, mouse);
+    term.onData(d => queue(enc.encode(d)));
+    term.onBinary(d => queue(Uint8Array.from(d, c => c.charCodeAt(0) & 255)));
+    // focus or a tap marks this device as the active one: the pane takes its size
+    term.textarea?.addEventListener("focus", () => { document.body.classList.toggle("tv-focus", touch); postResize(); });
+    term.textarea?.addEventListener("blur", () => setTimeout(() => {
+      if (!term || document.activeElement !== term.textarea) document.body.classList.remove("tv-focus"); }, 150));
+    ro = new ResizeObserver(() => { clearTimeout(rTimer); rTimer = setTimeout(resized, 150); });
+    ro.observe($("#termbox"));
+    connect();
+  }
+  function close() {
+    dropInput(sid, "the Terminal view closed.");
+    gen++;
+    if (es) { es.close(); es = null; }
+    ro?.disconnect(); ro = null;
+    clearTimeout(rTimer); clearTimeout(retryTimer); cancelAnimationFrame(inRaf);
+    rTimer = retryTimer = null; inRaf = 0; inBuf = []; inLen = 0; retries = 0;
+    term?.dispose(); term = null;
+    host().textContent = "";
+    sid = null; vid = ""; ended = false;
+    document.body.classList.remove("tv-focus");
+  }
+  $("#termbox").addEventListener("pointerdown", postResize);
+  // key bar: keep the terminal focused (and the keyboard up) while a key is pressed
+  $("#tv-keys").addEventListener("pointerdown", e => {
+    const b = e.target.closest("[data-k]");
+    e.preventDefault();
+    if (b && term) { queue(enc.encode(TV_KEYS[b.dataset.k])); term.focus(); }
+  });
+  $("#tv-keys").addEventListener("mousedown", e => e.preventDefault());
+  // the chat got a new id for the same tab (see followHandoff): keep the stream, type under the new id
+  const rename = (from, to) => { if (sid === from) sid = to; };
+  // text from the floater (voice, file paths): through the same queue as typing, then focus back on the terminal.
+  // False if this chat's view isn't open and streaming (or about to: keys wait while it connects).
+  function type(id, text) {
+    if (!term || id !== sid || ended || (!es && !retryTimer)) return false;
+    queue(enc.encode(text)); term.focus();
+    return true;
+  }
+  return { open, close, rename, type, isOpen:() => !!sid, sid:() => sid, ended:() => ended };
+})();
+// Show the switch for tmux chats and open or close the view to match the mode, the chat and the page.
+function termSync() {
+  const s = findS(readingSid), avail = !!s?.term;
+  // a chat that ended keeps its last screen (and the "chat ended" line) until you leave it
+  const kept = !!readingSid && termView.sid() === readingSid && termView.ended() && !document.hidden;
+  const want = kept || (avail && tvMode() && !tvSkip.has(readingSid) && !document.hidden);
+  $("#r-mode").hidden = !avail;
+  $("#r-mode").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String((b.dataset.mode === "terminal") === want)));
+  if (want && termView.sid() !== readingSid) termView.open(readingSid);
+  else if (!want && termView.isOpen()) termView.close();
+  if (tvOn() !== want) {
+    document.body.classList.toggle("tview", want);
+    if (!want) { placeLive(); const th = $("#thread"); th.scrollTop = th.scrollHeight; }
+  }
+}
+$("#r-mode").addEventListener("click", e => {
+  const b = e.target.closest("[data-mode]");
+  if (!b) return;
+  store.set("chatmode", b.dataset.mode); tvSkip.delete(readingSid);
+  termSync();
+});
+document.addEventListener("visibilitychange", termSync);
 
 async function loadThread(force) {
   const sid = readingSid;
@@ -3478,6 +3811,7 @@ async function tick() {
     }
     prevState[s.session_id] = s.state;
   });
+  followHandoff(lastData, data);
   lastData = data;
   if (firstLoad) {
     firstLoad = false;

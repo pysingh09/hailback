@@ -8,6 +8,8 @@ pane; other tabs keep their usual backend.
 import os
 import re
 import shutil
+import shlex
+import signal
 import subprocess
 import time
 
@@ -136,11 +138,189 @@ def kill(tty):
 def new_session(name, folder, command, cols=200, rows=50):
     """Start a detached tmux session in `folder` running `command` (a login shell if empty). Returns its tty."""
     args = ["new-session", "-d", "-s", name, "-x", str(cols), "-y", str(rows), "-c", folder, "-P", "-F", "#{pane_tty}"]
+    # a tmux server started from a since-deleted directory ignores -c, so cd explicitly as well
+    shell = os.environ.get("SHELL", "/bin/sh")
+    cd = f"cd {shlex.quote(folder)}"
     if command:
         # keep the pane open as a shell after the agent exits, like a terminal tab
-        shell = os.environ.get("SHELL", "/bin/sh")
-        args.append(f"{command}; exec {shell} -l")
+        args.append(f"{cd} && {command}; exec {shlex.quote(shell)} -l")
+    else:
+        args.append(f"{cd}; exec {shlex.quote(shell)} -l")  # a shell even if the folder can't be entered
     r = _run(*args, timeout=10)
     _panes["t"] = 0
     out = (r.stdout.strip() if r and r.returncode == 0 else "")
+    if out.startswith("/dev/") and name.startswith("hb-"):
+        _run("set-option", "-t", name, "status", "off")  # the Terminal view mirrors the pane, not tmux's status bar
     return out if out.startswith("/dev/") else ""
+
+
+# ---- Terminal view: a watch-only tmux client on a pty whose raw bytes are mirrored in the browser ----
+
+def viewer_supported():
+    """tmux >= 3.2 is installed and a pty is available (not Windows)."""
+    if not tmux_bin():
+        return False
+    try:
+        import pty  # noqa: F401
+    except ImportError:
+        return False
+    r = _run("-V")
+    m = re.search(r"(\d+)\.(\d+)", r.stdout) if r and r.returncode == 0 else None
+    return bool(m) and (int(m.group(1)), int(m.group(2))) >= (3, 2)
+
+
+def ensure_terminfo(folder):
+    """Compile a private terminal type `hailback` (xterm-256color without the alternate screen) into `folder`, once.
+    Returns the folder (for TERMINFO), or "" if infocmp or tic isn't available."""
+    if os.path.isdir(folder) and any(os.path.exists(os.path.join(folder, d, "hailback")) for d in os.listdir(folder)):
+        return folder
+    try:
+        src = subprocess.run(["infocmp", "-x", "xterm-256color"], capture_output=True, text=True, timeout=10)
+        if src.returncode != 0:
+            return ""
+        body = "\n".join(x for x in src.stdout.splitlines() if not x.startswith("#"))
+        body = re.sub(r"^xterm-256color\|[^,]*,", "hailback|hailback viewer,", body, flags=re.M)
+        body = re.sub(r"\s*(smcup|rmcup)=[^,]*,", "", body)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, "hailback.src")
+        with open(path, "w") as f:
+            f.write(body + "\n")
+        r = subprocess.run(["tic", "-x", "-o", folder, path], capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.SubprocessError):
+        return ""
+    return folder if r.returncode == 0 else ""
+
+
+def history(tty, lines=2000):
+    """Scrollback above the pane's screen, with colours ("" if none)."""
+    p = pane(tty)
+    if not p:
+        return ""
+    r = _run("capture-pane", "-e", "-p", "-J", "-S", f"-{int(lines)}", "-E", "-1", "-t", p["id"], timeout=8)
+    return r.stdout.rstrip("\n") if r and r.returncode == 0 else ""
+
+
+def send_bytes(tty, data, pane_id=None):
+    """Send raw bytes to the pane as if typed (hex via send-keys -H), in chunks of at most 512 bytes.
+    With `pane_id`, only if that is still the pane on `tty` (a closed pane's tty can be reused)."""
+    p = pane(tty)
+    if not p or (pane_id is not None and p["id"] != pane_id):
+        return False
+    for i in range(0, len(data), 512):
+        r = _run("send-keys", "-t", p["id"], "-H", *[f"{b:02x}" for b in data[i:i + 512]], timeout=10)
+        if not r or r.returncode != 0:
+            return False
+    return True
+
+
+def resize(tty, cols, rows):
+    """Set the pane's window to cols x rows (this also pins the window size, tmux's `manual`)."""
+    p = pane(tty)
+    if not p:
+        return False
+    cols, rows = max(20, min(500, int(cols))), max(5, min(200, int(rows)))
+    r = _run("resize-window", "-t", p["id"], "-x", str(cols), "-y", str(rows))
+    _panes["t"] = 0
+    return bool(r and r.returncode == 0)
+
+
+def unpin(tty):
+    """Let tmux size the window by itself again."""
+    p = pane(tty)
+    r = _run("set-option", "-wu", "-t", p["id"], "window-size") if p else None
+    _panes["t"] = 0
+    return bool(r and r.returncode == 0)
+
+
+def window_shape(tty):
+    """(windows in the pane's session, panes in its window); (0, 0) if the pane is gone."""
+    p = pane(tty)
+    r = _run("display-message", "-p", "-t", p["id"], "#{session_windows}\t#{window_panes}") if p else None
+    try:
+        a, b = r.stdout.strip().split("\t")
+        return int(a), int(b)
+    except (AttributeError, ValueError):
+        return 0, 0
+
+
+class Viewer:
+    """A tmux client attached to the pane's session on its own pty; read() gives the raw terminal bytes.
+
+    Nothing is ever written to the pty, so it only watches. It is not attached with `-f read-only`: tmux then
+    refuses every `send-keys` for that session ("client is read-only"), and typing goes through send_bytes()."""
+
+    def __init__(self, pid, fd, tty):
+        self.pid, self.fd, self.tty = pid, fd, tty
+
+    @classmethod
+    def open(cls, tty, cols, rows, terminfo=""):
+        import pty
+        p = pane(tty)
+        b = tmux_bin()
+        if not p or not b:
+            return None
+        env = dict(os.environ, TERM="hailback" if terminfo else "xterm-256color")
+        env.pop("TMUX", None)  # tmux refuses to attach "nested" when these are inherited from a pane
+        env.pop("TMUX_PANE", None)
+        if terminfo:
+            env["TERMINFO"] = terminfo
+        try:
+            pid, fd = pty.fork()
+        except OSError:
+            return None
+        if pid == 0:
+            try:
+                os.execve(b, [b, "attach-session", "-t", p["session"], "-f", "ignore-size"], env)
+            finally:
+                os._exit(127)
+        v = cls(pid, fd, tty)
+        v._winsz(cols, rows)
+        return v
+
+    def _winsz(self, cols, rows):
+        import fcntl, struct, termios
+        fcntl.ioctl(self.fd, termios.TIOCSWINSZ, struct.pack("HHHH", int(rows), int(cols), 0, 0))
+
+    def read(self, timeout):
+        """Bytes the client wrote (b"" if none within `timeout`), or None once it has exited."""
+        import select
+        if self.fd is None:
+            return None
+        try:
+            if not select.select([self.fd], [], [], timeout)[0]:
+                return b""
+            return os.read(self.fd, 65536) or None
+        except (OSError, ValueError):
+            return None
+
+    def set_size(self, cols, rows):
+        if self.fd is None:
+            return
+        try:
+            self._winsz(cols, rows)
+            os.kill(self.pid, signal.SIGWINCH)
+        except OSError:
+            pass
+
+    def close(self):
+        if self.fd is None:
+            return
+        fd, self.fd = self.fd, None
+        try:
+            os.kill(self.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+        try:
+            end = time.time() + 1.0
+            while os.waitpid(self.pid, os.WNOHANG)[0] == 0:
+                if time.time() > end:
+                    os.kill(self.pid, signal.SIGKILL)
+                    os.waitpid(self.pid, 0)
+                    break
+                time.sleep(0.02)
+        except OSError:
+            pass

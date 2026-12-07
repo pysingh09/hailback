@@ -1,0 +1,8 @@
+# Secret scan settings for CI (gitleaks). Default rules, plus: vendored third-party code is not scanned.
+# vendor/xterm/xterm.js is the unmodified minified @xterm/xterm build; its identifiers trip the generic-api-key rule.
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Vendored third-party files"
+paths = ['''^vendor/''']
