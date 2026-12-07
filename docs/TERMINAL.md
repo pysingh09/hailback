@@ -118,9 +118,10 @@ The POSTs need the usual `X-Dash` header and the same access rules as `/api/send
 - At most 8 views open at once.
 - Mouse reporting is ignored, so use keys. On a phone, use the key bar.
 
-### Related fixes on this branch
+### Related behaviour
 
-- New chat's tmux pane now runs `cd` into the folder itself. A tmux server started from a deleted directory
-  ignores `-c`, so the agent used to crash on start.
+- New chat's tmux pane runs `cd` into the folder itself. A tmux server started from a deleted directory
+  ignores `-c`, which used to make the agent crash on start.
 - An open chat follows the session id change when Claude Code finishes starting, instead of showing
-  "This session is no longer running".
+  "This session is no longer running". A name, pin or queued message set during startup moves with it. A
+  shell or Codex chat in which you start `claude` by hand keeps its own state and doesn't turn into the Claude chat.

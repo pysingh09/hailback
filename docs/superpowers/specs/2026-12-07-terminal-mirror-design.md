@@ -1,6 +1,11 @@
 # Terminal view: an exact mirror of a chat's tmux pane
 
-Date: 2026-12-07 · Status: draft for approval
+Date: 2026-12-07 · Status: approved; implemented
+
+> **Note (implementation):** the viewer attaches with `-f ignore-size` only, not `read-only`. tmux rejects
+> `send-keys` for a session while a read-only client is attached to it ("client is read-only"), and typing goes
+> through `send-keys`. The viewer still never writes to its pty, so it only watches. Mentions of `read-only`
+> below describe the original design.
 
 ## Why
 
