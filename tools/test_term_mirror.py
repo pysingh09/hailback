@@ -220,8 +220,14 @@ try:
     assert pane_size(tty) == (50, 20)
     assert window_size_option(tty) == "manual"
     assert tmuxctl.pane(tty)["id"] in json.load(open(server.STATE_FILE)).get("term_pinned", [])
+    post("/api/term/resize", {"sid": SID, "vid": vid, "cols": 72, "rows": 23})   # a resize takes ownership
+    assert pane_size(tty) == (72, 23)
+    assert server.TERM_VIEWERS and len(server.TERM_VIEWERS) == 2
+    vidb = next(v for v in server.TERM_VIEWERS if v != vid)
+    assert post("/api/term/input", {"sid": SID, "vid": vidb, "data": ""})["ok"]   # so does input
+    assert pane_size(tty) == (50, 20)
     rb.close()
-    wait_until(lambda: pane_size(tty) == (80, 24), 25)
+    wait_until(lambda: pane_size(tty) == (72, 23), 25)
     post("/api/term/resize", {"sid": SID, "vid": vid, "cols": 70, "rows": 22})
     assert pane_size(tty) == (70, 22)
     sock_of(r).shutdown(socket.SHUT_RDWR)                         # vanish without closing
@@ -231,6 +237,14 @@ try:
     r2 = get(f"/api/term/stream?sid={SID}&cols=80&rows=24")
     ev2 = events(r2)
     next(ev2)
+    # the server stopping unpins the windows it viewed and forgets recorded ids (also stale ones)
+    assert window_size_option(tty) == "manual"
+    st = json.load(open(server.STATE_FILE))
+    st["term_pinned"] = st.get("term_pinned", []) + ["%9999"]
+    json.dump(st, open(server.STATE_FILE, "w"))
+    server.term_unpin_all()
+    assert window_size_option(tty) != "manual"
+    assert "term_pinned" not in json.load(open(server.STATE_FILE))
     tmuxctl.kill(tty)                                              # the chat ends while viewed
     got = take(ev2, 50, timeout=10)
     assert any(n == "end" for n, _ in got), got[-3:]

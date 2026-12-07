@@ -2549,12 +2549,11 @@ def term_post(path, body):
         size = _term_size_clamp(body.get("cols"), body.get("rows"))
         if not size:
             return {"ok": False, "error": "bad size"}
-        with _term_lock:
+        with _term_lock:  # a resize counts as activity: this view sets the window's size from now on
             e["cols"], e["rows"] = size
             e["want"] = size  # the stream thread resizes its viewer
-            owner = _term_owner(e["tty"]) is e
-        if owner:
-            _term_size(e["tty"])
+            e["active"] = time.time()
+        _term_size(e["tty"])
         return {"ok": True}
     try:
         data = base64.b64decode(str(body.get("data", "")), validate=True)
@@ -2566,18 +2565,32 @@ def term_post(path, body):
     return {"ok": True}
 
 
-def term_startup_cleanup():
-    """Unpin windows a previous run left with a manual size (it stopped while a view was open)."""
+def term_unpin_all():
+    """Let tmux size every window Hailback pinned again: the open views' windows and those recorded in state.
+    On startup (a previous run stopped uncleanly) and when the server stops. Recorded ids are forgotten once
+    unpinned or gone. Does nothing without tmux."""
+    if not tmuxctl.tmux_bin():
+        return
+    with _term_lock:
+        ttys = {e["tty"] for e in TERM_VIEWERS.values()}
     with _state_lock:
-        st = load_state()
-        ids = st.pop("term_pinned", None)
-        if ids is not None:
+        ids = list(load_state().get("term_pinned", []))
+    for tty in ttys:
+        tmuxctl.unpin(tty)
+    live = {p["id"]: tty for tty, p in tmuxctl.panes(max_age=0).items()} if ids else {}
+    done = {i for i in ids if i not in live or tmuxctl.unpin(live[i])}
+    if done:
+        with _state_lock:
+            st = load_state()
+            keep = [i for i in st.get("term_pinned", []) if i not in done]
+            if keep:
+                st["term_pinned"] = keep
+            else:
+                st.pop("term_pinned", None)
             save_state(st)
-    if ids:
-        live = {p["id"]: tty for tty, p in tmuxctl.panes(max_age=0).items()}
-        for i in ids:
-            if i in live:
-                tmuxctl.unpin(live[i])
+
+
+term_startup_cleanup = term_unpin_all
 
 
 def _win_track_new_tab(since):
@@ -3606,4 +3619,12 @@ if __name__ == "__main__":
             print(f"  and on https://<this computer>:{hs.get('port', 7789)} (key required)")
         except Exception as e:
             print(f"HTTPS listener not started: {e!r:.160}", flush=True)
-    ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    if "--test" not in sys.argv:  # stopping (Ctrl-C, SIGTERM from launchd/systemd) unpins viewed windows
+        import atexit
+        atexit.register(term_unpin_all)
+        signal.signal(signal.SIGTERM, lambda *a: sys.exit(0))
+    try:
+        ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()
+    finally:
+        if "--test" not in sys.argv:
+            term_unpin_all()
