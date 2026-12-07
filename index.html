@@ -3323,8 +3323,13 @@ function resolveSid(sid) {
   if (r === undefined) {
     resolved[sid] = null;
     api(`/api/resolve?sid=${encodeURIComponent(sid)}`, { cache:"no-store" })
-      .then(res => res.ok ? res.json() : {}).catch(() => ({}))
+      .then(res => res.ok ? res.json() : res.status === 404 ? {} : null).catch(() => null)
       .then(j => {
+        if (!j) {  // offline, timed out or a server error: not an answer, so ask again shortly
+          delete resolved[sid];
+          setTimeout(() => { if (readingSid === sid) loadThread(true); }, 3000);
+          return;
+        }
         resolved[sid] = { to:j.sid || "", at:Date.now() };
         if (readingSid !== sid) return;
         if (j.sid && j.sid !== sid) {
