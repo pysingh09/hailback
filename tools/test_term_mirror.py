@@ -77,7 +77,7 @@ finally:
 print("terminal mirror primitives: ok")
 
 # ---- HTTP part: the stream, input and resize endpoints of server.py, against a private tmux server ----
-import base64, http.client, json, socket, threading  # noqa: E402
+import base64, http.client, json, queue, socket, threading  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
 os.environ.pop("TMUX", None)
@@ -315,8 +315,12 @@ def got_bytes(path, want, secs=5):
     return b"".join(bytes.fromhex(x) for x in open(path).read().split()) if os.path.exists(path) else b""
 
 
+LAST = {}  # the latest wheel_view's hello and its event reader
+
+
 def wheel_view(name, cmd):
-    """A hb- session running `cmd` and an open Terminal view on it: (tty, response, vid)."""
+    """A hb- session running `cmd` and an open Terminal view on it: (tty, response, vid). Its hello (with the
+    pane's scroll mode) and event reader are in LAST."""
     t = tmuxctl.new_session(name, work, cmd, cols=100, rows=30)
     assert t
     server.sessions = lambda max_age=1.0: [{"session_id": WSID, "tty": t, "agent": "shell", "state": "idle"}]
@@ -329,7 +333,28 @@ def wheel_view(name, cmd):
     r = get(f"/api/term/stream?sid={WSID}&cols=100&rows=30")
     assert r.status == 200, r.status
     ev = events(r)
-    return t, r, json.loads(next(ev)[1])["vid"]
+    LAST["hello"], LAST["q"] = json.loads(next(ev)[1]), queue.Queue()
+
+    def pump(ev=ev, q=LAST["q"]):  # the rest of the stream, read on its own thread so a wait can time out
+        try:
+            for item in ev:
+                q.put(item)
+        except Exception:  # the test closed the stream
+            pass
+    threading.Thread(target=pump, daemon=True).start()
+    return t, r, LAST["hello"]["vid"]
+
+
+def next_mode(secs=10):
+    """The next "mode" event on the latest wheel_view's stream (None if none comes in `secs`)."""
+    end = time.time() + secs
+    while True:
+        try:
+            name, data = LAST["q"].get(timeout=max(0.01, end - time.time()))
+        except queue.Empty:
+            return None
+        if name == "mode":
+            return json.loads(data)["mode"]
 
 
 httpd = None
@@ -343,6 +368,7 @@ try:
     t, r, wv = wheel_view("hb-wheel-mouse", f"{py} {reader} mouse {out}")
     m = tmuxctl.pane_modes(t, tmuxctl.pane(t)["id"])
     assert m["alternate_on"] and m["mouse_any_flag"] and m["mouse_sgr_flag"], m
+    assert LAST["hello"]["mode"] == "mouse", LAST["hello"]                # known from the start: no own scrollback
     res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 3, "col": 12, "row": 7})
     assert res == {"ok": True, "mode": "mouse"}, res
     want = b"\x1b[<64;12;7M" * 3
@@ -375,6 +401,7 @@ try:
     # alternate screen without mouse: arrow keys (application cursor keys when that mode is on)
     out = os.path.join(work, "keys.hex")
     t, r, wv = wheel_view("hb-wheel-keys", f"{py} {reader} keys {out}")
+    assert LAST["hello"]["mode"] == "keys", LAST["hello"]
     res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 2, "col": 1, "row": 1})
     assert res == {"ok": True, "mode": "keys"}, res
     assert post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "down", "lines": 1, "col": 1, "row": 1})["mode"] == "keys"
@@ -393,6 +420,7 @@ try:
     # mouse flags left on at the normal screen (a program that crashed): not mouse mode, nothing sent
     out = os.path.join(work, "stale.hex")
     t, r, wv = wheel_view("hb-wheel-stale", f"{py} {reader} stale {out}")
+    assert LAST["hello"]["mode"] == "local", LAST["hello"]
     m = tmuxctl.pane_modes(t, tmuxctl.pane(t)["id"])
     assert m["mouse_any_flag"] and not m["alternate_on"], m
     res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 3, "col": 2, "row": 2})
@@ -404,6 +432,7 @@ try:
     wait_until(lambda: not server.TERM_VIEWERS, 10)
     # a plain shell (normal screen): nothing is sent, the page scrolls its own scrollback
     t, r, wv = wheel_view("hb-wheel-shell", "")
+    assert LAST["hello"]["mode"] == "local", LAST["hello"]
     rb = get(f"/api/term/stream?sid={WSID}&cols=60&rows=20")       # a second view, the newer one: it sets the size
     evb = events(rb)
     vb = json.loads(next(evb)[1])["vid"]
@@ -418,6 +447,10 @@ try:
     assert pane_size(t) == (60, 20)
     for bad in (float("inf"), "x"):                                # JSON Infinity and junk: an answer, not a 500
         assert not post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": bad, "col": 1, "row": 1})["ok"]
+    # a program taking the screen and leaving it: the stream says so ("mode"), with no wheel needed
+    tmuxctl.send_bytes(t, b"printf '\\033[?1049h'; sleep 2; printf '\\033[?1049l'\r")
+    assert next_mode() == "keys"
+    assert next_mode() == "local"
     rb.close()
     r.close()
     tmuxctl.kill(t)

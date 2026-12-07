@@ -778,6 +778,7 @@
   body.tview #termbox { display:block; flex:1; min-height:0; overflow:hidden; padding:8px 10px; background:var(--bg); }
   #termbox .tv-host { width:100%; height:100%; overflow:hidden; }
   #termbox .xterm-viewport { scrollbar-width:thin; }
+  #termbox .tv-host.tv-app, #termbox .tv-host.tv-app * { touch-action:none; }  /* a full-screen program: drags go to it */
   /* nine keys share the width (no sideways scroll: a key fires as soon as it's touched) */
   body.tview.tv-focus .tv-keys { display:flex; gap:4px; padding:6px 6px; background:var(--bg); flex:none; max-width:560px; width:100%; margin:0 auto; box-sizing:border-box; }
   .tv-keys button { flex:1 1 0; min-width:0; border:1px solid var(--line); background:var(--raise); color:var(--fg); border-radius:7px; padding:8px 0;
@@ -3165,11 +3166,29 @@ const termView = (() => {
   // tracks the mouse, as Claude Code does) or "keys" (alternate screen): the wheel, or a vertical drag on a phone,
   // goes to the program through POST /api/term/wheel. "local": xterm scrolls its own scrollback. "" not known yet.
   // Click, motion and focus reports stay off: only the wheel is passed on, and only this way.
-  const W_PX = 40, W_FRESH = 1500;  // pixels of wheel per line; how long a mode answer counts as current
-  let wMode = "", wAt = 0, wPx = 0, wAcc = 0, wCol = 1, wRow = 1, wRaf = 0, wBusy = false, wAsk = false, wTouch = null;
+  // While a full-screen program owns the screen ("mouse" / "keys"), xterm shows exactly the live screen: no
+  // scrollback of its own (tmux's redraws and every resize would pile stale frames into it, and a drag or the
+  // wheel would scroll them into view under the live screen), pinned to the bottom, no native touch scrolling.
+  const W_PX = 40, W_FRESH = 1500, W_STALE = 250, TV_SCROLLBACK = 5000;  // px of wheel per line; a mode answer's
+  // life; lines still waiting this long after the gesture's last move are dropped; xterm's own scrollback
+  let wMode = "", wAt = 0, wPx = 0, wAcc = 0, wAccT = 0, wCol = 1, wRow = 1, wRaf = 0, wBusy = false, wAsk = false,
+      wTouch = null, wApp = false;
   const wFresh = () => !!wMode && Date.now() - wAt < W_FRESH;
   function wReset() { wMode = ""; wAt = 0; wPx = 0; wAcc = 0; cancelAnimationFrame(wRaf); wRaf = 0; wTouch = null; }
-  function wNote(r) { if (r.ok && r.mode) { wMode = r.mode; wAt = Date.now(); } }
+  // `hello`: from a new stream's hello, whose history comes next anyway
+  function wSetMode(mode, hello) {
+    wMode = mode; wAt = Date.now();
+    const app = mode === "mouse" || mode === "keys";
+    if (!term || app === wApp) return;
+    wApp = app;
+    host().classList.toggle("tv-app", app);
+    term.options.scrollback = app ? 0 : TV_SCROLLBACK;  // 0 drops what's there; the program redraws its screen
+    term.scrollToBottom();
+    // back at a shell (a pager or an agent quit): its history went with the scrollback, so stream again, which
+    // brings it back from tmux. Keys typed meanwhile wait for the new stream.
+    if (!app && !hello && es) { es.close(); es = null; vid = ""; connect(); }
+  }
+  function wNote(r) { if (r.ok && r.mode) wSetMode(r.mode); }
   function wCell(x, y) {  // the 1-based cell under a point, for the wheel events' position
     const scr = term?.element?.querySelector(".xterm-screen");
     if (!scr) return;
@@ -3186,7 +3205,7 @@ const termView = (() => {
     if (g === gen) wNote(r);
   }
   function wQueue(lines) {  // + down, - up
-    wAcc = Math.max(-100, Math.min(100, wAcc + lines));
+    wAcc = Math.max(-100, Math.min(100, wAcc + lines)); wAccT = Date.now();
     if (wAcc && !wRaf) wRaf = requestAnimationFrame(wFlush);
   }
   // at most one POST per frame and one in flight, in order; what arrives meanwhile is added up
@@ -3200,8 +3219,10 @@ const termView = (() => {
     wBusy = false;
     if (g !== gen) return;
     wNote(r);
+    const stale = Date.now() - wAccT > W_STALE;  // the gesture ended a while ago: drop what's left, no scrolling on and on
     if (!r.ok) wAcc = 0;
-    else if (r.mode === "local") { term.scrollLines((up ? -n : n) + wAcc); wAcc = 0; }  // nothing was sent: scroll here
+    else if (r.mode === "local") { term.scrollLines((up ? -n : n) + (stale ? 0 : wAcc)); wAcc = 0; }  // nothing was sent: scroll here
+    else if (stale) wAcc = 0;
     if (wAcc && !wRaf) wRaf = requestAnimationFrame(wFlush);
   }
   let wLast = null, wLastR = true;
@@ -3211,7 +3232,7 @@ const termView = (() => {
     // never to xterm on its alternate screen (the xterm-256color fallback): with no scrollback there, it turns
     // the wheel into arrow keys, which would be typed into the pane. Nothing to scroll on the page then.
     if (term.buffer.active.type !== "normal") { if (!e.ctrlKey) e.preventDefault(); if (e.ctrlKey || !vid) return (wLastR = false); }
-    else if (e.ctrlKey || !e.deltaY || !vid || (wMode === "local" && wFresh())) return (wLastR = true);  // pinch zoom, sideways, not connected
+    else if (e.ctrlKey || !e.deltaY || !vid || wMode === "local") return (wLastR = true);  // pinch zoom, sideways, not connected, a shell (the stream says when that changes)
     if (!e.deltaY) return (wLastR = false);
     wLastR = false;
     e.preventDefault();
@@ -3222,7 +3243,8 @@ const termView = (() => {
     if (n) wQueue(n);
     return false;
   }
-  // a tmux redraw for a screen switch (seen with the xterm-256color fallback): ask again
+  // a tmux redraw for a screen switch (seen with the xterm-256color fallback): ask again. With the private
+  // terminal type there's none to see: the stream's "mode" event says when the mode changes.
   function wScreenSwitch(u8) {
     for (let i = u8.indexOf(0x1b); i >= 0 && i < u8.length - 4; i = u8.indexOf(0x1b, i + 1))
       if (u8[i + 1] === 0x5b && u8[i + 2] === 0x3f) {
@@ -3244,7 +3266,8 @@ const termView = (() => {
     es = new EventSource(`/api/term/stream?sid=${encodeURIComponent(id)}&cols=${term.cols}&rows=${term.rows}`);
     es.addEventListener("hello", e => {
       const j = JSON.parse(e.data); vid = j.vid; hello = true; retries = 0; term.reset();
-      wReset(); wAskMode();  // a new stream: ask how this pane scrolls
+      wReset();  // a new stream: how this pane scrolls comes with it (else ask), before the history is written
+      if (j.mode) wSetMode(j.mode, true); else wAskMode();
       if (inBuf.length && !inRaf) inRaf = requestAnimationFrame(flush);  // keys typed while it connected
     });
     // scrollback, then a screenful of new lines so all of it is above the screen: tmux's redraw after attaching
@@ -3258,6 +3281,7 @@ const termView = (() => {
       term.write(b);
       if (wScreenSwitch(b)) { wReset(); wAskMode(); }
     });
+    es.addEventListener("mode", e => { try { wSetMode(JSON.parse(e.data).mode); } catch {} });  // the pane changed
     es.addEventListener("end", e => {
       es.close(); es = null; vid = "";
       const reason = (() => { try { return JSON.parse(e.data).reason || ""; } catch { return ""; } })();
@@ -3342,7 +3366,7 @@ const termView = (() => {
     ro?.disconnect(); ro = null;
     clearTimeout(rTimer); clearTimeout(retryTimer); cancelAnimationFrame(inRaf);
     rTimer = retryTimer = null; inRaf = 0; inBuf = []; inLen = 0; retries = 0;
-    wReset();
+    wReset(); wApp = false; host().classList.remove("tv-app");
     term?.dispose(); term = null;
     cancelAnimationFrame(fabRaf); fabRaf = 0; $("#tv-fab").style.bottom = "";
     host().textContent = "";
@@ -3351,17 +3375,20 @@ const termView = (() => {
   }
   $("#termbox").addEventListener("pointerdown", postResize);
   // a vertical drag on a touch screen: in "mouse" / "keys" mode, wheel events (one line per cell height; drag
-  // down = earlier, as on a phone); otherwise xterm's own touch scrolling. Capture phase, before xterm's handler.
+  // down = earlier, as on a phone; no momentum); otherwise xterm's own touch scrolling. Capture phase, before
+  // xterm's handler: while a full-screen program shows, every move stops here (xterm would scroll its viewport by
+  // the moves under the drag threshold, and iOS would start a native scroll).
   host().addEventListener("touchstart", e => {
     wTouch = term && vid && e.touches.length === 1 ? { y:e.touches[0].clientY, x:e.touches[0].clientX, drag:false } : null;
     if (wTouch && !wFresh()) wAskMode();
   }, { capture:true, passive:true });
   host().addEventListener("touchmove", e => {
-    if (!wTouch || !term || e.touches.length !== 1 || (wMode !== "mouse" && wMode !== "keys")) return;
+    if (!wTouch || !term || e.touches.length !== 1 || wMode === "local" || (!wMode && !wApp)) return;
+    e.preventDefault(); e.stopPropagation();
+    if (wMode !== "mouse" && wMode !== "keys") return;  // still asking
     const t = e.touches[0], ch = (term.element?.querySelector(".xterm-screen")?.getBoundingClientRect().height || 0) / term.rows || 16;
     if (!wTouch.drag && Math.abs(t.clientY - wTouch.y) < Math.min(8, ch / 2)) return;
     if (!wTouch.drag) { wTouch.drag = true; wCell(wTouch.x, wTouch.y); }
-    e.preventDefault(); e.stopPropagation();
     const n = Math.trunc((t.clientY - wTouch.y) / ch);
     if (n) { wTouch.y += n * ch; wQueue(-n); }
   }, { capture:true, passive:false });
