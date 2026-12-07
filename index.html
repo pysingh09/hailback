@@ -1838,6 +1838,26 @@ $("#fab").onclick = newChat;
 $("#rail-new").onclick = newChat;
 $("#empty-new").onclick = newChat;
 addEventListener("resize", () => { lastSig = ""; render(); });
+// A New chat is listed under a stand-in id while Claude Code starts, then under its real session id. When the
+// open chat's id leaves the list and a new id shows up for the same tab (same tty, same agent), the open chat
+// follows it: same mode (Chat or Terminal), same draft and note, no new history entry.
+function followHandoff(prev, data) {
+  if (!readingSid || !prev || data.sessions.some(x => x.session_id === readingSid)) return;
+  const old = prev.sessions.find(x => x.session_id === readingSid);
+  if (!old?.tty) return;
+  const had = new Set(prev.sessions.map(x => x.session_id));
+  const s = data.sessions.find(x => x.tty === old.tty && x.agent === old.agent && !had.has(x.session_id));
+  if (!s) return;
+  const from = readingSid, to = s.session_id;
+  if (from in drafts) { drafts[to] ??= drafts[from]; delete drafts[from]; }
+  if (from in notes) { notes[to] ??= notes[from]; delete notes[from]; }
+  if (tvSkip.delete(from)) tvSkip.add(to);
+  if (pendingNew?.sid === from) pendingNew.sid = to;
+  termView.rename(from, to);
+  readingSid = to;
+  history.replaceState(history.state, "", location.pathname + location.search + "#s=" + to);
+  threadSig = ""; threadActivity = 0;  // the thread reloads for the new id on this tick
+}
 function trackNewChat(data) {
   if (!pendingNew) return;
   const s = data.sessions.find(x => x.tty === pendingNew.tty);
@@ -3140,7 +3160,9 @@ const termView = (() => {
     if (b && term) { queue(enc.encode(TV_KEYS[b.dataset.k])); term.focus(); }
   });
   $("#tv-keys").addEventListener("mousedown", e => e.preventDefault());
-  return { open, close, isOpen:() => !!sid, sid:() => sid, ended:() => ended };
+  // the chat got a new id for the same tab (see followHandoff): keep the stream, type under the new id
+  const rename = (from, to) => { if (sid === from) sid = to; };
+  return { open, close, rename, isOpen:() => !!sid, sid:() => sid, ended:() => ended };
 })();
 // Show the switch for tmux chats and open or close the view to match the mode, the chat and the page.
 function termSync() {
@@ -3684,6 +3706,7 @@ async function tick() {
     }
     prevState[s.session_id] = s.state;
   });
+  followHandoff(lastData, data);
   lastData = data;
   if (firstLoad) {
     firstLoad = false;

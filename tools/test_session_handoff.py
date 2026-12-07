@@ -1,0 +1,87 @@
+"""A New chat is listed under a stand-in id while Claude Code starts, then under its real session id.
+Anything still holding the stand-in id (the open chat, an API call) reaches the real session, and a
+rename, pin or queued message made during startup moves over to it.
+Run: python tools/test_session_handoff.py   (CI: Linux, macOS, Windows)"""
+import os, sys, tempfile
+
+sys.argv = ["x", "7789"]
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+import server, providers  # noqa: E402
+
+orig_sessions = server.sessions
+server.STATE_FILE = os.path.join(tempfile.mkdtemp(), "state.json")  # never the real state file
+logged = []
+server._log = logged.append  # nor the real log
+
+TTY, ROOT, PID = "/dev/ttys990", 4100, 4242
+providers._TAB_ROOT[TTY] = ROOT  # the tab's login process, as _foreground() records it
+OLD = providers.tab_id(TTY, ROOT)  # the id the tab had while Claude Code was starting
+NEW = "bc4ce82a-ddd4-4f50-9536-23dec722611f"
+OTHER = "11111111-2222-3333-4444-555555555555"
+
+starting = {"session_id": OLD, "tty": TTY, "pid": PID, "agent": "claude-code", "starting": True, "kind": "tab"}
+real = {"session_id": NEW, "tty": TTY, "pid": PID, "agent": "claude-code", "kind": "interactive"}
+other = {"session_id": OTHER, "tty": "/dev/ttys991", "pid": 5000, "agent": "codex", "kind": "tab"}
+
+# while starting, the stand-in id is the session
+lists = [[starting, other]]
+server.sessions = lambda max_age=1.0: lists[0]
+assert server._session_of(OLD) is starting
+# Claude Code finished starting: the old id resolves to the real session in the same tab
+lists[0] = [real, other]
+assert server._session_of(OLD) is real, server._session_of(OLD)
+assert server._session_of(NEW) is real
+assert server._session_of(OTHER) is other
+assert server._session_of("99999999-9999-9999-9999-999999999999") is None  # an unknown id stays unknown
+assert server._session_of("") is None
+# another program's id in that tab (a different process) never resolves to it
+assert server._session_of(providers.tab_id(TTY, 777)) is None
+# only a Claude Code session takes over a stand-in id, not another agent sharing the tab's id scheme
+lists[0] = [dict(real, agent="codex"), other]
+assert server._session_of(OLD) is None
+lists[0] = [real, other]
+print("stand-in id resolves to the real session: ok")
+
+# every action that takes a sid looks it up through the resolver, so none answers "no longer running"
+src = open(server.__file__, encoding="utf-8").read()
+raw = src.count('x["session_id"] == sid') + src.count('x["session_id"] == first')
+assert raw == 1, f"{raw} lookups bypass _session_of"  # the one inside _session_of itself
+print("actions use the resolver: ok")
+
+# state made during startup (rename, pin, queued message) moves to the real id
+server.save_state({"sessions": {OLD: {"title": "My chat", "pinned": True}, NEW: {"seen": 5},
+                                OTHER: {"muted": True}},
+                   "queue": {OLD: [{"id": "a1", "text": "first", "at": 1}],
+                             NEW: [{"id": "b2", "text": "second", "at": 2}]}})
+assert server.carry_over_state([real, other]) is True
+st = server.load_state()
+assert OLD not in st["sessions"] and OLD not in st["queue"], st
+assert st["sessions"][NEW] == {"seen": 5, "title": "My chat", "pinned": True}, st["sessions"]
+assert [x["id"] for x in st["queue"][NEW]] == ["a1", "b2"], st["queue"]  # startup messages go first
+assert st["sessions"][OTHER] == {"muted": True}
+assert server.carry_over_state([real, other]) is False  # nothing left to move: no write
+assert logged == [f"handoff: state of {OLD[:8]} moved to {NEW[:8]}"], logged
+# while the stand-in session is still listed, its state stays where it is
+server.save_state({"sessions": {OLD: {"title": "x"}}, "queue": {}})
+assert server.carry_over_state([starting, other]) is False
+assert server.load_state()["sessions"] == {OLD: {"title": "x"}}
+print("startup state moves to the real id: ok")
+
+# sessions() does the move itself once the real session shows up, and lists it with the moved state
+server.save_state({"sessions": {OLD: {"title": "Renamed while starting"}}, "queue": {}})
+calls = []
+
+
+def fake_uncached():
+    calls.append(1)
+    st = server.load_state()
+    return [dict(real, tab_title=(st["sessions"].get(NEW) or {}).get("title", "")), other]
+
+
+server._sessions_uncached = fake_uncached
+server.sessions = orig_sessions
+server.invalidate_sessions()
+got = server.sessions(max_age=0)
+assert got[0]["tab_title"] == "Renamed while starting", got
+assert server.load_state()["sessions"] == {NEW: {"title": "Renamed while starting"}}
+print("sessions() hands the state over: ok")

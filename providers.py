@@ -74,6 +74,17 @@ def tab_id(tty, pid):
     return str(uuid.uuid5(uuid.NAMESPACE_URL, f"agentpager:{tty}:{pid}"))
 
 
+def starting_ids(tty, pid):
+    """The ids a tab may have been listed under while its agent was starting (see other_tabs: tab_id of the
+    tab's login process, or of the agent itself where no login process is known, as on Windows). Both stay
+    the same while the tab is open, so they can be recomputed at any time without remembering anything."""
+    ids = {tab_id(tty, pid)}
+    root = _TAB_ROOT.get(tty)
+    if root is not None:
+        ids.add(tab_id(tty, root))
+    return ids
+
+
 _TAB_ROOT = {}
 
 

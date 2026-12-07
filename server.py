@@ -174,7 +174,7 @@ def _tmux_target(args):
     if first.startswith("/dev/"):
         return tmuxctl.pane(first)
     if SID_RE.match(first) and tmuxctl.panes():
-        s = next((x for x in sessions() if x["session_id"] == first), None)
+        s = _session_of(first)
         return tmuxctl.pane(s.get("tty", "")) if s else None
     return None
 
@@ -738,8 +738,61 @@ def sessions(max_age=1.0):
         if _sess_cache["v"] is not None and time.time() - _sess_cache["t"] < max_age:
             return _sess_cache["v"]
         v = _sessions_uncached()
+        if carry_over_state(v):  # a pin, name or queued message from startup moved: list it under the real id
+            v = _sessions_uncached()
         _sess_cache.update(t=time.time(), v=v)
         return v
+
+
+# A New chat is listed under a stand-in id while Claude Code starts (providers.tab_id, flagged "starting"),
+# then under its real session id once Claude Code writes its session file. The two helpers below let
+# anything still holding the stand-in id (an open chat, an API call, state saved meanwhile) carry on.
+def _handoff_target(sid, ss):
+    """The real Claude Code session that replaced the stand-in id `sid`, or None."""
+    return next((x for x in ss if x.get("agent") == "claude-code" and not x.get("starting") and x.get("tty")
+                 and sid in providers.starting_ids(x["tty"], x.get("pid"))), None)
+
+
+def _session_of(sid, max_age=1.0):
+    """The listed session with this id. An id a tab had while Claude Code was starting finds that tab's
+    real session, so a chat opened (or an action started) during startup keeps working afterwards."""
+    ss = sessions(max_age)
+    s = next((x for x in ss if x["session_id"] == sid), None)
+    if s or not SID_RE.match(sid or ""):
+        return s
+    return _handoff_target(sid, ss)
+
+
+def carry_over_state(ss):
+    """Move per-chat state (name, pin, mute, seen, priority, park, queued messages) saved under a stand-in
+    id to the real session that replaced it. Returns True if anything moved. Never waits for the state
+    lock: a caller already holding it (it may be listing sessions) just has it done on the next look."""
+    live = {x["session_id"] for x in ss}
+    if not any(x.get("agent") == "claude-code" and not x.get("starting") and x.get("tty") for x in ss):
+        return False
+    if not _state_lock.acquire(blocking=False):
+        return False
+    try:
+        st = load_state()
+        per, qs = st.get("sessions") or {}, st.get("queue") or {}
+        moved = False
+        for old in [k for k in set(per) | set(qs) if k not in live]:
+            x = _handoff_target(old, ss)
+            if not x:
+                continue
+            new = x["session_id"]
+            if old in per:
+                per[new] = {**per.pop(old), **(per.get(new) or {})}  # anything set on the real id wins
+            if old in qs:
+                qs[new] = qs.pop(old) + qs.get(new, [])  # messages queued during startup go first
+            _log(f"handoff: state of {old[:8]} moved to {new[:8]}")
+            moved = True
+        if moved:
+            st["sessions"], st["queue"] = per, qs
+            save_state(st)
+        return moved
+    finally:
+        _state_lock.release()
 
 
 def invalidate_sessions():
@@ -1110,7 +1163,7 @@ def queue_action(sid, action, text="", qid=""):
         save_state(st)
     invalidate_sessions()
     if send_item:
-        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        cur = _session_of(sid)
         res = send_text(cur["tty"], send_item["text"]) if cur else "that session is no longer running"
         if res != "ok":
             with _state_lock:  # put it back at the front
@@ -1235,7 +1288,7 @@ def press_keys(sid, key):
     """A real key press in the session's tab (System Events): arrows, Enter, Esc, Tab, Shift+Tab, Space,
     Backspace, or one digit/letter. Focuses the tab, presses, then gives focus back to the app you were in.
     Needs Accessibility permission and an unlocked Mac (macOS drops synthetic keys on the lock screen)."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
     if key == "shift-tab":
@@ -1286,9 +1339,10 @@ def press_keys(sid, key):
 def screen_choose(sid, index):
     """Pick option `index` of the menu on the tab's screen: arrow to it, then Enter (System Events).
     When the option is already the selected one, a plain Enter (do script) does it, which works locked too."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
@@ -1357,9 +1411,10 @@ def answer_questions(sid, answers):
     Mac is locked. So: close the question (Esc when the Mac is unlocked; else its "Chat about this" option,
     which plain typing can pick), then send the answers as a normal message through the queue, so they
     arrive as soon as Claude is ready. answers: [{"question", "picks": [labels], "other": text}]"""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     if s["state"] != "approval":
         return {"ok": False, "error": "that question isn't open any more"}
     parts = []
@@ -1388,7 +1443,7 @@ def answer_questions(sid, answers):
     for _ in range(20):  # the question must really be gone before anything else is typed
         time.sleep(0.25)
         invalidate_sessions()
-        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        cur = _session_of(sid)
         if not cur or cur["state"] != "approval":
             break
     else:
@@ -1403,7 +1458,7 @@ def press_key(sid, key):
     """Answer an open menu (permission prompt / question) by its option number."""
     if not re.match(r"^[1-9]$", key or ""):
         return "bad option"
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return "that session is no longer running"
     if s.get("agent") == "claude-code" and s["state"] != "approval":
@@ -1768,9 +1823,10 @@ def mac_reminder(st, chans, x, proj, mf):
 # ---------- session info (the "contact info" page) ----------
 _info_cache = {}
 def session_info(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return None
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if s.get("agent") == "claude-code" else []
     info = {"agent": s.get("agent_label", "Claude Code"), "agent_id": s.get("agent", "claude-code"), "level": s.get("level", 2),
             "title": s.get("tab_title") or s.get("name"), "cwd": s["cwd"], "state": s["state"], "pid": s["pid"],
@@ -2162,7 +2218,7 @@ def _win_type_in_tab(tty, text):
 def _win_press_key(sid, key):
     if not re.match(r"^[1-9]$", key or ""):
         return "bad option"
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return "that session is no longer running"
     if s.get("agent") == "claude-code" and s["state"] != "approval":
@@ -2173,7 +2229,7 @@ def _win_press_key(sid, key):
 
 @windows_action("press_keys")
 def _win_press_keys(sid, key):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
     if key in ("up", "down", "left", "right", "enter", "esc", "tab", "shift-tab", "space", "backspace") or re.match(r"^[0-9]$", key or ""):
@@ -2187,7 +2243,7 @@ def _win_press_keys(sid, key):
 
 @windows_action("screen_choose")
 def _win_screen_choose(sid, index):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
     menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
@@ -2209,9 +2265,10 @@ def _win_locked():
 
 @windows_action("stop")
 def _win_stop(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that tab is no longer listed"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     if s.get("agent") == "claude-code":
         ok, err = _win_keys(s["tty"], "esc")  # like pressing Esc: stops the current step
         return {"ok": ok, "error": None if ok else err}
@@ -2220,7 +2277,7 @@ def _win_stop(sid):
 
 @windows_action("interrupt")
 def _win_interrupt(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that tab is no longer listed"}
     ok, _, err = _win("ctrlc", s["tty"])
@@ -2229,7 +2286,7 @@ def _win_interrupt(sid):
 
 @windows_action("end_session")
 def _win_end_session(sid):
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "That session is no longer running."}
     pid = int(s["tty"][4:]) if TTY_RE.match(s.get("tty") or "") else s.get("pid")
@@ -2244,9 +2301,6 @@ def _win_end_session(sid):
 def _tab_of(tty):
     return next((x for x in sessions() if x["tty"] == tty), None)
 
-
-def _session_of(sid):
-    return next((x for x in sessions() if x["session_id"] == sid), None)
 
 
 @tmux_action("terminal_tabs")
@@ -2512,7 +2566,10 @@ def _term_size(tty, pane_id=""):
 def _term_entry(sid, vid):
     with _term_lock:
         e = TERM_VIEWERS.get(str(vid or ""))
-    return e if e and e["sid"] == sid and e["viewer"] else None
+    if not e or not e["viewer"]:
+        return None
+    # opened while Claude Code was starting, typed into after it got its real id (or the other way round): same tab
+    return e if e["sid"] == sid or (_session_of(sid) or {}).get("tty") == e["tty"] else None
 
 
 def term_touch(vid):
@@ -2698,9 +2755,10 @@ def _after_open(tty, prompt, agent_id, command):
 def stop(sid):
     """Stop the current step. Claude Code: a real Esc key press (focus the tab, press Esc via
     System Events; needs Accessibility permission and an unlocked Mac). Anything else: Ctrl-C."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that tab is no longer listed"}
+    sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
     if s.get("agent") != "claude-code":
         return interrupt(sid)
     script = '''on run argv
@@ -2734,7 +2792,7 @@ def stop(sid):
     for _ in range(12):  # confirm Claude stopped
         time.sleep(0.25)
         invalidate_sessions()
-        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        cur = _session_of(sid)
         if not cur or cur["raw_status"] != "busy":
             return {"ok": True}
     return {"ok": False, "error": "Esc was pressed but Claude is still working. Is the Mac locked?"}
@@ -2743,7 +2801,7 @@ def stop(sid):
 @terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
 def interrupt(sid):
     """Stop what's running in a tab, like pressing Ctrl-C (SIGINT to its foreground process group)."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that tab is no longer listed"}
     out = subprocess.run(["ps", "-o", "pgid=,stat=", "-t", s["tty"].replace("/dev/", "")], capture_output=True, text=True).stdout
@@ -2778,7 +2836,7 @@ def _foreground_non_shell(tty):
 def end_session(sid):
     """Stop one Claude session (SIGTERM, like closing it normally) and close its tab
     when only the shell is left. Never force-kills anything."""
-    s = next((x for x in sessions() if x["session_id"] == sid), None)
+    s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "That session is no longer running."}
     pid, tty = s["pid"], s["tty"]
@@ -3108,10 +3166,11 @@ class H(BaseHTTPRequestHandler):
         import base64
         t0 = time.time()
         sid = q.get("sid", [""])[0]
-        cur = next((x for x in sessions() if x["session_id"] == sid), None)
+        cur = _session_of(sid)
         why = term_eligible(cur)
         if why:
             return self._send(404, json.dumps({"error": why}))
+        sid = cur["session_id"]  # a stand-in id from startup: use the real one from here on
         cols, rows = _term_size_clamp(q.get("cols", ["80"])[0], q.get("rows", ["24"])[0]) or (80, 24)
         tty, vid = cur["tty"], secrets.token_hex(8)
         with _term_lock:
@@ -3219,9 +3278,10 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/conversation":
             q = parse_qs(url.query)
             sid = q.get("sid", [""])[0]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur:
                 return self._send(404, json.dumps({"error": "That session is no longer running."}))
+            sid = cur["session_id"]  # a stand-in id from startup: use the real one from here on
             # the agent's own status line (model · mode · folder), read from the tab for the open chat only
             status = providers.status_line(providers.screen_text(cur["tty"], 60, max_age=1.5)) \
                 if cur.get("agent") != "shell" and TTY_RE.match(cur.get("tty") or "") else ""
@@ -3251,7 +3311,7 @@ class H(BaseHTTPRequestHandler):
         if self.path in ("/api/complete", "/api/suggest"):
             q = parse_qs(url.query)
             sid, line = q.get("sid", [""])[0], q.get("line", [""])[0][:2000]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur or cur.get("agent") != "shell":
                 return self._send(404, json.dumps({"error": "completion is for shell chats"}))
             if cur.get("repl"):  # python, psql...: shell file/command completion and history don't apply
@@ -3262,13 +3322,13 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(complete.complete(line, cur.get("cwd", ""))), cache="no-store")
         if self.path == "/api/status-line":  # the open chat's agent status line, refreshed every few seconds
             sid = parse_qs(url.query).get("sid", [""])[0]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             ok = cur and cur.get("agent") != "shell" and TTY_RE.match(cur.get("tty") or "")
             line = providers.status_line(providers.screen_text(cur["tty"], 60, max_age=1.5)) if ok else ""
             return self._send(200, json.dumps({"status_line": line}), cache="no-store")
         if self.path in ("/api/commands", "/api/permissions", "/api/screen"):
             sid = parse_qs(url.query).get("sid", [""])[0]
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur:
                 return self._send(404, json.dumps({"error": "That session is no longer running."}))
             if self.path == "/api/commands":
@@ -3433,6 +3493,7 @@ class H(BaseHTTPRequestHandler):
             sid = str(body.get("sid", ""))
             if not SID_RE.match(sid):
                 return self._send(400, json.dumps({"ok": False, "error": "bad session id"}))
+            sid = (_session_of(sid) or {}).get("session_id", sid)  # renamed during startup: save it for the real id
             with _state_lock:
                 st = load_state()
                 mine = st["sessions"].setdefault(sid, {})
@@ -3543,9 +3604,10 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(end_session(sid)))
         if self.path == "/api/needs-mac":
             sid, action = str(body.get("sid", "")), body.get("action")
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur or not SID_RE.match(sid):
                 return self._send(404, json.dumps({"ok": False, "error": "That session is no longer running."}))
+            sid = cur["session_id"]  # a stand-in id from startup: use the real one from here on
             if action == "remind":
                 ok = set_mac_flag(sid, remind=True, reason=(cur.get("needs_mac") or {}).get("reason", ""))
                 return self._send(200, json.dumps({"ok": ok, "error": None if ok else "nothing to remind about"}))
@@ -3574,7 +3636,7 @@ class H(BaseHTTPRequestHandler):
             return self._send(200, json.dumps(press_keys(str(body.get("sid", "")), str(body.get("key", "")))))
         if self.path == "/api/permissions":
             sid = str(body.get("sid", ""))
-            cur = next((x for x in sessions() if x["session_id"] == sid), None)
+            cur = _session_of(sid)
             if not cur:
                 return self._send(404, json.dumps({"ok": False, "error": "That session is no longer running."}))
             res = commands.edit_permission(cur.get("cwd", ""), str(body.get("scope", "")), str(body.get("list", "")),
@@ -3583,7 +3645,9 @@ class H(BaseHTTPRequestHandler):
                 _log(f"permissions: {body.get('action')} {body.get('list')} {str(body.get('rule'))[:80]} ({body.get('scope')})")
             return self._send(200, json.dumps(res))
         if self.path == "/api/queue":
-            return self._send(200, json.dumps(queue_action(str(body.get("sid", "")), str(body.get("action", "")),
+            sid = str(body.get("sid", ""))
+            sid = (_session_of(sid) or {}).get("session_id", sid) if SID_RE.match(sid) else sid
+            return self._send(200, json.dumps(queue_action(sid, str(body.get("action", "")),
                                                            str(body.get("text", "")), str(body.get("id", "")))))
         if self.path in ("/api/term/input", "/api/term/resize"):
             return self._send(200, json.dumps(term_post(self.path, body)))
