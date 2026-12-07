@@ -15,12 +15,18 @@ struct HailbackApp: App {
                 .onReceive(NotificationCenter.default.publisher(for: .openChat)) { n in
                     if let sid = n.object as? String { store.selected = sid }
                 }
+                .onReceive(NotificationCenter.default.publisher(for: .jumpToNeedsYou)) { _ in store.jumpToNeedsYou() }
         }
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Chat…") { store.newChat() }.keyboardShortcut("n")
+                Button("End Chat…") { if let sid = store.selected { store.confirmEnd(sid) } }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+                    .disabled(store.selected == nil)
             }
         }
+
+        Settings { SettingsView() }
 
         MenuBarExtra {
             MenuBarList().environmentObject(store)
@@ -30,14 +36,28 @@ struct HailbackApp: App {
     }
 }
 
-extension Notification.Name { static let openChat = Notification.Name("hailback.openChat") }
+extension Notification.Name {
+    static let openChat = Notification.Name("hailback.openChat")
+    static let jumpToNeedsYou = Notification.Name("hailback.jumpToNeedsYou")
+}
 
 final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCenterDelegate {
     func applicationDidFinishLaunching(_ n: Notification) {
         NSApp.setActivationPolicy(.regular)
         UNUserNotificationCenter.current().delegate = self
+        Prefs.registerDefaults()
+        NSApp.appearance = Theme.nsAppearance  // your theme choice; nil follows the system
+        HotKey.shared.onPress = {
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: .jumpToNeedsYou, object: nil)
+        }
+        if UserDefaults.standard.bool(forKey: Prefs.hotkeyOn) { HotKey.shared.register() }
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }  // stays in the menu bar
+    func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
+                                withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
+        done([.banner, .sound, .list])
+    }
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
         if let sid = r.notification.request.content.userInfo["sid"] as? String {
             NSApp.activate(ignoringOtherApps: true)
@@ -77,6 +97,7 @@ struct MenuBarList: View {
         Divider()
         Button("Open Hailback") { open(nil) }.keyboardShortcut("o")
         Button("New Chat…") { NSApp.activate(ignoringOtherApps: true); store.newChat() }
+        SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Divider()
         Button("Quit Hailback") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }

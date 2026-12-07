@@ -10,6 +10,7 @@ final class ScreenController: NSObject, TerminalViewDelegate {
     private var tty = ""
     private var timer: Timer?
     private var last = ""
+    private var lastCols = 0
     var onStatus: ((String) -> Void)?
 
     override init() {
@@ -17,9 +18,14 @@ final class ScreenController: NSObject, TerminalViewDelegate {
         super.init()
         view.terminalDelegate = self
         view.allowMouseReporting = false
-        view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.nativeBackgroundColor = NSColor(calibratedRed: 0.11, green: 0.11, blue: 0.13, alpha: 1)
-        view.nativeForegroundColor = NSColor(calibratedWhite: 0.92, alpha: 1)
+        Theme.apply(to: view)
+        // follow light/dark switches (system or Settings) and font changes
+        NotificationCenter.default.addObserver(forName: .themeChanged, object: nil, queue: .main) { [weak self] _ in
+            if let v = self?.view { Theme.apply(to: v) }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if let v = self?.view { Theme.apply(to: v) } }
+        }
     }
 
     func open(sid: String, tty: String) {
@@ -46,20 +52,30 @@ final class ScreenController: NSObject, TerminalViewDelegate {
             await MainActor.run {
                 guard let self, self.sid == sid, text != self.last else { return }
                 self.last = text
-                self.fit(cols: cols, text: text)
-                let body = text.trimmingCharacters(in: .newlines).replacingOccurrences(of: "\n", with: "\r\n")
-                // no wrapping: the tab's own line breaks and width, like the web view
-                self.view.feed(text: "\u{1B}[0m\u{1B}[?7l\u{1B}[H\u{1B}[2J\u{1B}[3J" + body)
+                self.lastCols = cols
+                self.render(text, cols: cols)
             }
         }
+    }
+
+    /// Draws the tab's text: blank lines at the ends trimmed, only the last screenful, no wrapping (the tab's own
+    /// line breaks), from the top-left of a cleared screen. Redrawn whenever the view's size changes.
+    private func render(_ text: String, cols: Int) {
+        fit(cols: cols, text: text)
+        var lines = text.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
+        while let l = lines.last, l.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeLast() }
+        while let l = lines.first, l.trimmingCharacters(in: .whitespaces).isEmpty { lines.removeFirst() }
+        let rows = max(1, view.terminalDimensions.rows)
+        if lines.count > rows { lines = Array(lines.suffix(rows)) }
+        view.feed(text: "\u{1B}[0m\u{1B}[?7l\u{1B}[3J\u{1B}[2J\u{1B}[H" + lines.joined(separator: "\r\n"))
     }
 
     /// Shows the tab at its own width: the font shrinks so its columns fit the pane (between 8 and 13 pt).
     private func fit(cols: Int, text: String) {
         let n = cols > 0 ? cols : max(40, text.split(separator: "\n").map(\.count).max() ?? 80)
         let probe = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let cw = ("M" as NSString).size(withAttributes: [.font: probe]).width / 13  // width per point of font size
-        let size = max(8, min(13, floor((view.bounds.width - 16) / (CGFloat(n) * cw) * 2) / 2))
+        let cw = ("M" as NSString).size(withAttributes: [.font: probe]).width / 13  // per point  // width per point of font size
+        let size = max(8, min(Theme.fontSize, floor((view.bounds.width - 16) / (CGFloat(n) * cw) * 2) / 2))
         if abs(view.font.pointSize - size) > 0.01 { view.font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular) }
     }
 
@@ -78,7 +94,11 @@ final class ScreenController: NSObject, TerminalViewDelegate {
 
     // read-only view: keys typed into it aren't sent (use the reply line)
     func send(source: TerminalView, data: ArraySlice<UInt8>) {}
-    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) { last = "" }
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        let t = last
+        guard !t.isEmpty else { return }
+        DispatchQueue.main.async { [weak self] in self?.render(t, cols: self?.lastCols ?? 0) }
+    }
     func setTerminalTitle(source: TerminalView, title: String) {}
     func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {}
     func scrolled(source: TerminalView, position: Double) {}

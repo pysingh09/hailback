@@ -24,9 +24,14 @@ final class TermController: NSObject, TerminalViewDelegate {
         view.terminalDelegate = self
         view.controller = self
         view.allowMouseReporting = false  // clicks select text; only the wheel is passed on (see wheel())
-        view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.nativeBackgroundColor = NSColor(calibratedRed: 0.11, green: 0.11, blue: 0.13, alpha: 1)
-        view.nativeForegroundColor = NSColor(calibratedWhite: 0.92, alpha: 1)
+        Theme.apply(to: view)
+        // follow light/dark switches (system or Settings) and font changes
+        NotificationCenter.default.addObserver(forName: .themeChanged, object: nil, queue: .main) { [weak self] _ in
+            if let v = self?.view { Theme.apply(to: v) }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if let v = self?.view { Theme.apply(to: v) } }
+        }
     }
 
     // MARK: stream
