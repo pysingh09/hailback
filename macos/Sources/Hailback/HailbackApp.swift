@@ -19,6 +19,7 @@ struct HailbackApp: App {
                     if let sid = n.object as? String { store.selected = sid }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .jumpToNeedsYou)) { _ in store.jumpToNeedsYou() }
+                .modifier(FullScreenToolbar())
         }
         .commands {
             CommandGroup(replacing: .newItem) {
@@ -55,9 +56,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NotificationCenter.default.post(name: .jumpToNeedsYou, object: nil)
         }
         if UserDefaults.standard.bool(forKey: Prefs.hotkeyOn) { HotKey.shared.register() }
-        NotificationCenter.default.addObserver(forName: NSWindow.didEnterFullScreenNotification, object: nil, queue: .main) { _ in
-            Prefs.applyFullScreenToolbar()
-        }
+        Prefs.watchFullScreen()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }  // stays in the menu bar
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
@@ -112,5 +111,17 @@ struct MenuBarList: View {
         openWindow(id: "main")
         NSApp.activate(ignoringOtherApps: true)
         if let sid { store.selected = sid }
+    }
+}
+
+/// Full screen: the toolbar shows only while the pointer is at the top edge (Settings → Appearance).
+struct FullScreenToolbar: ViewModifier {
+    @AppStorage(Prefs.fullScreenHideToolbar) private var hide = true
+    func body(content: Content) -> some View {
+        if #available(macOS 15, *) {
+            content.windowToolbarFullScreenVisibility(hide ? .onHover : .automatic)
+        } else {
+            content
+        }
     }
 }
