@@ -467,6 +467,7 @@ def _conversation_uncached(session_id, limit=80):
             if isinstance(b, dict) and b.get("type") == "tool_result" and b.get("tool_use_id"):
                 results[b["tool_use_id"]] = {"text": _result_text(b.get("content")), "error": b.get("is_error"), "tur": e.get("toolUseResult")}
     out = []
+    queued = []  # texts shown from queued_command attachments, so the same message logged again later shows once
     for line in lines:
         try:
             e = json.loads(line)
@@ -474,11 +475,23 @@ def _conversation_uncached(session_id, limit=80):
             continue
         msg = e.get("message") or {}
         ts = e.get("timestamp", "")
-        if e.get("type") == "user" and not e.get("isMeta"):
+        if e.get("type") == "attachment":
+            # typed while Claude Code was busy: it takes the message mid-turn and logs it only as an attachment
+            a = e.get("attachment") or {}
+            if (a.get("type") == "queued_command" and (a.get("origin") or {}).get("kind", "human") == "human"
+                    and a.get("commandMode", "prompt") == "prompt"):
+                t = _clean_prompt(_text_of(a.get("prompt")))
+                if t and not t.startswith(SKIP_PREFIXES):
+                    out.append({"role": "you", "text": t[:20000], "ts": ts})
+                    queued.append(t)
+        elif e.get("type") == "user" and not e.get("isMeta"):
             c = msg.get("content")
             if isinstance(c, list) and any(isinstance(b, dict) and b.get("type") == "tool_result" for b in c):
                 continue
             t = _clean_prompt(_text_of(c))
+            if t in queued:
+                queued.remove(t)
+                continue
             if t.startswith("This session is being continued from a previous conversation"):
                 out.append({"role": "event", "text": "Conversation was compacted here", "ts": ts})
             elif t and not t.startswith(SKIP_PREFIXES):
