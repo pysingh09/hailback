@@ -8,6 +8,7 @@ pane; other tabs keep their usual backend.
 import os
 import re
 import shutil
+import shlex
 import signal
 import subprocess
 import time
@@ -137,10 +138,14 @@ def kill(tty):
 def new_session(name, folder, command, cols=200, rows=50):
     """Start a detached tmux session in `folder` running `command` (a login shell if empty). Returns its tty."""
     args = ["new-session", "-d", "-s", name, "-x", str(cols), "-y", str(rows), "-c", folder, "-P", "-F", "#{pane_tty}"]
+    # a tmux server started from a since-deleted directory ignores -c, so cd explicitly as well
+    shell = os.environ.get("SHELL", "/bin/sh")
+    cd = f"cd {shlex.quote(folder)}"
     if command:
         # keep the pane open as a shell after the agent exits, like a terminal tab
-        shell = os.environ.get("SHELL", "/bin/sh")
-        args.append(f"{command}; exec {shell} -l")
+        args.append(f"{cd} && {command}; exec {shlex.quote(shell)} -l")
+    else:
+        args.append(f"{cd} && exec {shlex.quote(shell)} -l")
     r = _run(*args, timeout=10)
     _panes["t"] = 0
     out = (r.stdout.strip() if r and r.returncode == 0 else "")

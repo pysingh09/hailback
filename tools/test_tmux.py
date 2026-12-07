@@ -1,6 +1,6 @@
 """tmux backend (issue #35): Hailback lists a tmux pane, types into it, reads its real colours, closes it.
 Runs where tmux is installed (CI: Linux and macOS); skipped otherwise. Uses its own tmux server."""
-import os, sys, tempfile, time
+import os, subprocess, sys, tempfile, time
 
 sock = tempfile.mkdtemp()
 os.environ["TMUX_TMPDIR"] = sock  # a private tmux server, not the user's
@@ -49,5 +49,29 @@ assert server.end_session(tab["session_id"])["ok"]
 time.sleep(0.5)
 assert tmuxctl.pane(tty) is None
 print("end closes the pane: ok")
+# a tmux server started from a directory that was later deleted ignores `-c`: new panes must still open in the folder
+tmuxctl._run("kill-server")
+time.sleep(0.5)
+gone = tempfile.mkdtemp()
+subprocess.run([tmuxctl.tmux_bin(), "new-session", "-d", "-s", "hbanchor"], cwd=gone, check=True, timeout=10)
+os.rmdir(gone)
+good = tempfile.mkdtemp()
+outf = os.path.join(tempfile.mkdtemp(), "cwd-out.txt")
+for label, cmd in (("command", "pwd > " + outf), ("shell", "")):
+    t = tmuxctl.new_session("hb-cwd-" + label, good, cmd)
+    assert t, label
+    if cmd:
+        for _ in range(40):
+            if os.path.exists(outf):
+                break
+            time.sleep(0.25)
+        time.sleep(0.2)
+        assert os.path.realpath(open(outf).read().strip()) == os.path.realpath(good), (label, open(outf).read())
+    for _ in range(40):
+        if tmuxctl.pane(t) and tmuxctl.pane(t)["cwd"] == os.path.realpath(good):
+            break
+        time.sleep(0.25)
+    assert tmuxctl.pane(t)["cwd"] == os.path.realpath(good), (label, tmuxctl.pane(t))
+print("new session opens in its folder even if the server's cwd was deleted: ok")
 tmuxctl._run("kill-server")
 print("ALL OK")
