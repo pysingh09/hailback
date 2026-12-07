@@ -35,6 +35,8 @@ leaves your Mac unless you turn on remote access or push.
 > **Status:** early. Full control on macOS (Terminal.app) and Windows (early); read-only with notifications on Linux. See [Platform support](#platform-support).
 > Feedback is very welcome: please open an issue.
 
+**Mac app:** a native app (no webview) with the chat list and each chat as a real terminal is in [`macos/`](macos/README.md). Build it with `macos/build-app.sh --install`.
+
 ## What it looks like
 
 *All screenshots use made-up demo data ([`tools/screenshots.py`](tools/screenshots.py) regenerates them).*

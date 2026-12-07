@@ -1,0 +1,32 @@
+# Hailback for Mac
+
+A native Mac app for Hailback: no webview. The chat list is SwiftUI, and each chat is a real terminal
+([SwiftTerm](https://github.com/migueldeicaza/SwiftTerm), MIT) mirroring its tmux pane, the same way as the web
+Terminal view. It talks to the Hailback server running on this computer.
+
+## Build and run
+
+```
+./build-app.sh            # build/Hailback.app
+./build-app.sh --install  # also copies it to /Applications and opens it
+```
+
+Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server must be running
+(`http://127.0.0.1:7788` by default). Another address: `defaults write com.hailback.mac serverURL http://127.0.0.1:7790`.
+
+## What it does
+
+- Chat list grouped by *Needs you*, *Working* and *Idle*, refreshed every 2 s; a Dock badge and a menu bar item
+  with what needs you; a notification when a chat starts needing you (click it to open the chat).
+- Each chat started with **New Chat** (⌘N, in tmux) opens as a terminal: you type, paste, approve menus and scroll
+  right there. Chats in plain Terminal tabs are listed but have no live view.
+- **End Chat** ends the chat and closes the Terminal tab New chat opened.
+
+## How it works
+
+The terminal uses the server's Terminal view endpoints (see `docs/TERMINAL.md`): `GET /api/term/stream`
+(hello, history, data, mode, end) in; `/api/term/input`, `/api/term/resize` and `/api/term/wheel` out. Like the
+web view, the app removes tmux's terminal queries and mouse-mode switches from the incoming bytes
+(`QueryFilter.swift`), so the terminal never types answers into the pane; the wheel goes to full-screen apps
+(Claude Code) through `/api/term/wheel` and scrolls a shell's own scrollback otherwise. Every POST carries
+`X-Dash: 1` and an `X-Hb-Req` key.
