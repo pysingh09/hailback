@@ -26,6 +26,7 @@ other = {"session_id": OTHER, "tty": "/dev/ttys991", "pid": 5000, "agent": "code
 # while starting, the stand-in id is the session
 lists = [[starting, other]]
 server.sessions = lambda max_age=1.0: lists[0]
+server.note_starting(lists[0])  # what sessions() does with every list it computes
 assert server._session_of(OLD) is starting
 # Claude Code finished starting: the old id resolves to the real session in the same tab
 lists[0] = [real, other]
@@ -85,11 +86,40 @@ st = server.load_state()
 assert st["sessions"] == {SHELL: {"muted": True, "archived": True}} and list(st["queue"]) == [SHELL], st
 # a stand-in id last listed long ago no longer resolves
 tty_, t_ = server._starting_seen[OLD]
-server._starting_seen[OLD] = (tty_, t_ - server.STARTING_KEEP - 1)
+server._starting_seen[OLD] = (tty_, t_ - server.STARTING_KEEP - 1)  # single-threaded here: no lock needed
 lists[0] = [real, other]
 assert server._handoff_target(OLD, lists[0]) is None
 server._starting_seen[OLD] = (tty_, t_)
 print("only ids listed as starting hand over: ok")
+
+# request threads look ids up while sessions() records new lists: never an error (a 500) from that
+import threading  # noqa: E402
+errors, stop_at = [], server.time.time() + 0.5
+burst = [dict(starting, session_id=providers.tab_id(TTY, n), tty=f"/dev/ttys{n}") for n in range(200)]
+
+
+def hammer(i):
+    try:
+        while server.time.time() < stop_at:
+            if i % 2:
+                server.note_starting(burst[i * 7 % 150:] + [starting])
+                with server._starting_lock:  # an expired entry: the next pass drops it, maybe two threads at once
+                    server._starting_seen[burst[i]["session_id"]] = (TTY, 0.0)
+            else:
+                server._session_of(OLD)
+                server._handoff_target(burst[i]["session_id"], lists[0])
+    except Exception as e:  # noqa: BLE001
+        errors.append(repr(e))
+
+
+threads = [threading.Thread(target=hammer, args=(i,)) for i in range(8)]
+for t in threads:
+    t.start()
+for t in threads:
+    t.join()
+assert not errors, errors[:3]
+assert server._session_of(OLD) is real
+print("concurrent lookups and updates: ok")
 
 # sessions() does the move itself once the real session shows up, and lists it with the moved state
 server.save_state({"sessions": {OLD: {"title": "Renamed while starting"}}, "queue": {}})
