@@ -282,3 +282,126 @@ finally:
         httpd.server_close()
     tmuxctl._run("kill-server")
 print("terminal view endpoints: ok")
+
+# ---- wheel / touch scrolling: POST /api/term/wheel, decided by the pane's modes ----
+READER = r"""
+import binascii, os, sys, tty
+sys.stdout.write({"mouse": "\033[?1049h\033[?1003h\033[?1006h", "x10": "\033[?1049h\033[?1000h",
+                  "keys": "\033[?1049h", "appkeys": "\033[?1049h\033[?1h"}[sys.argv[1]])
+sys.stdout.write("READY\r\n")
+sys.stdout.flush()
+tty.setraw(0)
+with open(sys.argv[2], "ab", 0) as f:
+    while True:
+        b = os.read(0, 1024)
+        if not b:
+            break
+        f.write(binascii.hexlify(b) + b"\n")
+"""
+reader = os.path.join(work, "reader.py")
+with open(reader, "w") as f:
+    f.write(READER)
+WSID = "term-wheel-session"
+
+
+def got_bytes(path, want, secs=5):
+    end = time.time() + secs
+    while time.time() < end:
+        data = b"".join(bytes.fromhex(x) for x in open(path).read().split()) if os.path.exists(path) else b""
+        if len(data) >= len(want):
+            return data
+        time.sleep(0.1)
+    return b"".join(bytes.fromhex(x) for x in open(path).read().split()) if os.path.exists(path) else b""
+
+
+def wheel_view(name, cmd):
+    """A hb- session running `cmd` and an open Terminal view on it: (tty, response, vid)."""
+    t = tmuxctl.new_session(name, work, cmd, cols=100, rows=30)
+    assert t
+    server.sessions = lambda max_age=1.0: [{"session_id": WSID, "tty": t, "agent": "shell", "state": "idle"}]
+    for _ in range(80):
+        if "READY" in tmuxctl.plain(tmuxctl.capture(t, ansi=False)) or not cmd:
+            break
+        time.sleep(0.1)
+    if not cmd:
+        wait_prompt(t)
+    r = get(f"/api/term/stream?sid={WSID}&cols=100&rows=30")
+    assert r.status == 200, r.status
+    ev = events(r)
+    return t, r, json.loads(next(ev)[1])["vid"]
+
+
+httpd = None
+try:
+    httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H)
+    PORT = httpd.server_port
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    py = sys.executable
+    # alternate screen + mouse (any motion) + SGR: wheel events, SGR-encoded, at the cell under the pointer
+    out = os.path.join(work, "mouse.hex")
+    t, r, wv = wheel_view("hb-wheel-mouse", f"{py} {reader} mouse {out}")
+    m = tmuxctl.pane_modes(t, tmuxctl.pane(t)["id"])
+    assert m["alternate_on"] and m["mouse_any_flag"] and m["mouse_sgr_flag"], m
+    res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 3, "col": 12, "row": 7})
+    assert res == {"ok": True, "mode": "mouse"}, res
+    want = b"\x1b[<64;12;7M" * 3
+    assert got_bytes(out, want) == want, got_bytes(out, want)
+    res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "down", "lines": 1, "col": 999, "row": 0})
+    assert res["mode"] == "mouse"
+    want += b"\x1b[<65;100;1M"                                     # clamped to the pane (100 x 30)
+    assert got_bytes(out, want) == want, got_bytes(out, want)
+    # auth and the view's checks, as for input
+    assert post_raw("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 1, "col": 1, "row": 1},
+                    xdash=False).status == 403
+    assert not post("/api/term/wheel", {"sid": WSID, "vid": "nope", "dir": "up", "lines": 1, "col": 1, "row": 1})["ok"]
+    assert not post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "sideways", "lines": 1, "col": 1, "row": 1})["ok"]
+    res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 0, "col": 1, "row": 1})
+    assert res == {"ok": True, "mode": "mouse"}, res                # lines 0: only asks the mode
+    time.sleep(0.3)
+    assert got_bytes(out, want + b"x", 0.5) == want                # sent nothing
+    r.close()
+    tmuxctl.kill(t)
+    wait_until(lambda: not server.TERM_VIEWERS, 10)
+    # mouse without SGR: the legacy X10 encoding
+    out = os.path.join(work, "x10.hex")
+    t, r, wv = wheel_view("hb-wheel-x10", f"{py} {reader} x10 {out}")
+    assert post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 1, "col": 5, "row": 4})["mode"] == "mouse"
+    want = b"\x1b[M" + bytes([32 + 64, 32 + 5, 32 + 4])
+    assert got_bytes(out, want) == want, got_bytes(out, want)
+    r.close()
+    tmuxctl.kill(t)
+    wait_until(lambda: not server.TERM_VIEWERS, 10)
+    # alternate screen without mouse: arrow keys (application cursor keys when that mode is on)
+    out = os.path.join(work, "keys.hex")
+    t, r, wv = wheel_view("hb-wheel-keys", f"{py} {reader} keys {out}")
+    res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 2, "col": 1, "row": 1})
+    assert res == {"ok": True, "mode": "keys"}, res
+    assert post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "down", "lines": 1, "col": 1, "row": 1})["mode"] == "keys"
+    want = b"\x1b[A\x1b[A\x1b[B"
+    assert got_bytes(out, want) == want, got_bytes(out, want)
+    r.close()
+    tmuxctl.kill(t)
+    wait_until(lambda: not server.TERM_VIEWERS, 10)
+    out = os.path.join(work, "appkeys.hex")
+    t, r, wv = wheel_view("hb-wheel-appkeys", f"{py} {reader} appkeys {out}")
+    assert post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 1, "col": 1, "row": 1})["mode"] == "keys"
+    assert got_bytes(out, b"\x1bOA") == b"\x1bOA", got_bytes(out, b"\x1bOA")
+    r.close()
+    tmuxctl.kill(t)
+    wait_until(lambda: not server.TERM_VIEWERS, 10)
+    # a plain shell (normal screen): nothing is sent, the page scrolls its own scrollback
+    t, r, wv = wheel_view("hb-wheel-shell", "")
+    before = tmuxctl.capture(t, ansi=False)
+    res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 5, "col": 3, "row": 3})
+    assert res == {"ok": True, "mode": "local"}, res
+    time.sleep(0.5)
+    assert tmuxctl.capture(t, ansi=False) == before                # nothing typed
+    r.close()
+    tmuxctl.kill(t)
+    wait_until(lambda: not server.TERM_VIEWERS, 10)
+finally:
+    if httpd:
+        httpd.shutdown()
+        httpd.server_close()
+    tmuxctl._run("kill-server")
+print("terminal view wheel: ok")

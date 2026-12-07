@@ -3161,6 +3161,72 @@ const termView = (() => {
     if (inBuf.length && vid && !inRaf) inRaf = requestAnimationFrame(flush);
   }
   const enc = new TextEncoder();
+  // Scrolling (docs/TERMINAL.md "Scrolling"): the server decides per pane from tmux's modes. "mouse" (the program
+  // tracks the mouse, as Claude Code does) or "keys" (alternate screen): the wheel, or a vertical drag on a phone,
+  // goes to the program through POST /api/term/wheel. "local": xterm scrolls its own scrollback. "" not known yet.
+  // Click, motion and focus reports stay off: only the wheel is passed on, and only this way.
+  const W_PX = 40, W_FRESH = 1500;  // pixels of wheel per line; how long a mode answer counts as current
+  let wMode = "", wAt = 0, wPx = 0, wAcc = 0, wCol = 1, wRow = 1, wRaf = 0, wBusy = false, wAsk = false, wTouch = null;
+  const wFresh = () => !!wMode && Date.now() - wAt < W_FRESH;
+  function wReset() { wMode = ""; wAt = 0; wPx = 0; wAcc = 0; cancelAnimationFrame(wRaf); wRaf = 0; wTouch = null; }
+  function wNote(r) { if (r.ok && r.mode) { wMode = r.mode; wAt = Date.now(); } }
+  function wCell(x, y) {  // the 1-based cell under a point, for the wheel events' position
+    const scr = term?.element?.querySelector(".xterm-screen");
+    if (!scr) return;
+    const r = scr.getBoundingClientRect();
+    if (!r.width || !r.height) return;
+    wCol = Math.max(1, Math.min(term.cols, Math.floor((x - r.left) / (r.width / term.cols)) + 1));
+    wRow = Math.max(1, Math.min(term.rows, Math.floor((y - r.top) / (r.height / term.rows)) + 1));
+  }
+  async function wAskMode() {  // lines 0: only the mode
+    if (wAsk || !sid || !vid) return;
+    wAsk = true;
+    const g = gen, r = await postJSON("/api/term/wheel", { sid, vid, dir:"up", lines:0, col:1, row:1 });
+    wAsk = false;
+    if (g === gen) wNote(r);
+  }
+  function wQueue(lines) {  // + down, - up
+    wAcc = Math.max(-100, Math.min(100, wAcc + lines));
+    if (wAcc && !wRaf) wRaf = requestAnimationFrame(wFlush);
+  }
+  // at most one POST per frame and one in flight, in order; what arrives meanwhile is added up
+  async function wFlush() {
+    wRaf = 0;
+    if (!sid || !vid || !term) { wAcc = 0; return; }
+    if (wBusy || !wAcc) return;
+    const up = wAcc < 0, n = Math.min(20, Math.abs(wAcc));
+    wAcc += up ? n : -n; wBusy = true;
+    const g = gen, r = await postJSON("/api/term/wheel", { sid, vid, dir:up ? "up" : "down", lines:n, col:wCol, row:wRow });
+    wBusy = false;
+    if (g !== gen) return;
+    wNote(r);
+    if (!r.ok) wAcc = 0;
+    else if (r.mode === "local") { term.scrollLines((up ? -n : n) + wAcc); wAcc = 0; }  // nothing was sent: scroll here
+    if (wAcc && !wRaf) wRaf = requestAnimationFrame(wFlush);
+  }
+  let wLast = null, wLastR = true;
+  function wWheel(e) {  // xterm's custom wheel handler: false = xterm doesn't scroll
+    if (e === wLast) return wLastR;  // xterm 5.5 has two call sites for this handler: count an event once
+    wLast = e;
+    if (e.ctrlKey || !e.deltaY || !vid || (wMode === "local" && wFresh())) return (wLastR = true);  // pinch zoom, sideways, not connected
+    wLastR = false;
+    e.preventDefault();
+    wPx += e.deltaY * (e.deltaMode === 1 ? W_PX : e.deltaMode === 2 ? W_PX * term.rows : 1);
+    const n = Math.trunc(wPx / W_PX);
+    wPx -= n * W_PX;
+    wCell(e.clientX, e.clientY);
+    if (n) wQueue(n);
+    return false;
+  }
+  // a tmux redraw for a screen switch (seen with the xterm-256color fallback): ask again
+  function wScreenSwitch(u8) {
+    for (let i = u8.indexOf(0x1b); i >= 0 && i < u8.length - 4; i = u8.indexOf(0x1b, i + 1))
+      if (u8[i + 1] === 0x5b && u8[i + 2] === 0x3f) {
+        const t = String.fromCharCode.apply(null, u8.subarray(i + 3, i + 8));
+        if (/^(1049|1047|47)[hl]/.test(t)) return true;
+      }
+    return false;
+  }
   function fallback(id, text) {  // back to Chat for this chat, with the reason in the note area
     const lost = dropInput(null, ""); close(); tvSkip.add(id);
     if (lost) noteNotTyped(id, text);
@@ -3174,6 +3240,7 @@ const termView = (() => {
     es = new EventSource(`/api/term/stream?sid=${encodeURIComponent(id)}&cols=${term.cols}&rows=${term.rows}`);
     es.addEventListener("hello", e => {
       const j = JSON.parse(e.data); vid = j.vid; hello = true; retries = 0; term.reset();
+      wReset(); wAskMode();  // a new stream: ask how this pane scrolls
       if (inBuf.length && !inRaf) inRaf = requestAnimationFrame(flush);  // keys typed while it connected
     });
     // scrollback, then a screenful of new lines so all of it is above the screen: tmux's redraw after attaching
@@ -3182,7 +3249,11 @@ const termView = (() => {
       const b = unb64(e.data);
       if (b.length) { term.write(b); term.write("\r\n".repeat(term.rows)); }
     });
-    es.addEventListener("data", e => term.write(unb64(e.data)));
+    es.addEventListener("data", e => {
+      const b = unb64(e.data);
+      term.write(b);
+      if (wScreenSwitch(b)) { wReset(); wAskMode(); }
+    });
     es.addEventListener("end", e => {
       es.close(); es = null; vid = "";
       const reason = (() => { try { return JSON.parse(e.data).reason || ""; } catch { return ""; } })();
@@ -3225,9 +3296,10 @@ const termView = (() => {
       P.registerCsiHandler(id, quiet);
     P.registerDcsHandler({ intermediates:"$", final:"q" }, quiet);
     for (const n of [4, 10, 11, 12]) P.registerOscHandler(n, d => d.includes("?"));
-    // no mouse or focus reports either (tmux turns them on for itself): a click selects, the wheel scrolls
+    // no mouse or focus reports either (tmux turns them on for itself): a click selects, nothing is typed
     const mouse = ps => ps.length > 0 && ps.every(x => [9, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1015, 1016].includes(x));
     for (const final of ["h", "l"]) P.registerCsiHandler({ prefix:"?", final }, mouse);
+    term.attachCustomWheelEventHandler(wWheel);  // except the wheel: the server passes it on (see wWheel)
     term.onData(d => queue(enc.encode(d)));
     term.onBinary(d => queue(Uint8Array.from(d, c => c.charCodeAt(0) & 255)));
     // focus or a tap marks this device as the active one: the pane takes its size
@@ -3266,6 +3338,7 @@ const termView = (() => {
     ro?.disconnect(); ro = null;
     clearTimeout(rTimer); clearTimeout(retryTimer); cancelAnimationFrame(inRaf);
     rTimer = retryTimer = null; inRaf = 0; inBuf = []; inLen = 0; retries = 0;
+    wReset();
     term?.dispose(); term = null;
     cancelAnimationFrame(fabRaf); fabRaf = 0; $("#tv-fab").style.bottom = "";
     host().textContent = "";
@@ -3273,6 +3346,22 @@ const termView = (() => {
     document.body.classList.remove("tv-focus");
   }
   $("#termbox").addEventListener("pointerdown", postResize);
+  // a vertical drag on a touch screen: in "mouse" / "keys" mode, wheel events (one line per cell height; drag
+  // down = earlier, as on a phone); otherwise xterm's own touch scrolling. Capture phase, before xterm's handler.
+  host().addEventListener("touchstart", e => {
+    wTouch = term && vid && e.touches.length === 1 ? { y:e.touches[0].clientY, x:e.touches[0].clientX, drag:false } : null;
+    if (wTouch && !wFresh()) wAskMode();
+  }, { capture:true, passive:true });
+  host().addEventListener("touchmove", e => {
+    if (!wTouch || !term || e.touches.length !== 1 || (wMode !== "mouse" && wMode !== "keys")) return;
+    const t = e.touches[0], ch = (term.element?.querySelector(".xterm-screen")?.getBoundingClientRect().height || 0) / term.rows || 16;
+    if (!wTouch.drag && Math.abs(t.clientY - wTouch.y) < Math.min(8, ch / 2)) return;
+    if (!wTouch.drag) { wTouch.drag = true; wCell(wTouch.x, wTouch.y); }
+    e.preventDefault(); e.stopPropagation();
+    const n = Math.trunc((t.clientY - wTouch.y) / ch);
+    if (n) { wTouch.y += n * ch; wQueue(-n); }
+  }, { capture:true, passive:false });
+  host().addEventListener("touchend", () => { wTouch = null; }, { capture:true, passive:true });
   // key bar: keep the terminal focused (and the keyboard up) while a key is pressed
   $("#tv-keys").addEventListener("pointerdown", e => {
     const b = e.target.closest("[data-k]");

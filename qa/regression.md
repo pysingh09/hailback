@@ -17,6 +17,7 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 8. Desktop (1400×900) and phone (390×844) layouts render with no console errors.
 9. The Terminal view matches `tmux attach` side by side, on desktop and at phone width (390×844): text, colours, diff, spinner, input box and mode line. Typing in it answers a menu (↓, Enter).
 10. After leaving the Terminal view (switch to Chat, close the page, or stop the server) the window goes back to the Mac tab's size: `tmux display -p '#{window_width}x#{window_height} #{window-size}'` shows the tab's size and `latest`.
+11. In the Terminal view, scroll a Claude Code chat with the wheel (desktop) and a vertical drag (390×844): its conversation scrolls back to earlier lines and nothing is typed into its input box. A plain Terminal chat still scrolls its own scrollback.
 
 ## Bugs found by QA (re-test each one)
 
@@ -25,6 +26,7 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - 2026-12-07: the open chat showed "This session is no longer running" when Claude Code finished starting and its session id changed. Fixed 2026-12-07 (automated: `tools/test_session_handoff.py`). Re-test: New chat in an untrusted folder, answer the trust menu from the app; the open chat stays open.
 - 2026-12-07: keys typed in the Terminal view before its stream connected were dropped. Fixed 2026-12-07. Re-test: open the Terminal view and type at once; the keys arrive.
 - 2026-12-07: opening a New chat by its startup (stand-in) id (a reload or bookmark with the old `#s=`, or a push sent during the trust menu) showed "This session is no longer running". Fixed 2026-12-07: the page asks `GET /api/resolve` (automated: `tools/test_session_handoff.py`). Re-test: New chat in an untrusted folder, note its id in `/api/sessions`, answer the trust menu, then load `/#s=<that id>`; the real chat opens and the URL shows its new id.
+- 2026-12-07: the wheel and a drag didn't scroll a Claude Code chat in the Terminal view: Claude Code runs on the alternate screen with mouse tracking on (no tmux scrollback) and scrolls on wheel events, which the view never passed on. Fixed 2026-12-07: `POST /api/term/wheel` sends wheel events, arrow keys or nothing, decided by the pane's modes (automated: `tools/test_term_mirror.py`). Re-test: have Claude Code print 120 numbered lines, then wheel up (desktop) and drag down (phone) in the Terminal view; earlier numbers show and its input box stays empty.
 - 2026-12-07: in Terminal mode the mic / file floater covered the right end of a tall Claude Code input box. Fixed 2026-12-07: it sits just above the box's top edge. Re-test: type a long message that wraps to 4+ lines (no Enter) at 1400×900 and 390×844; the buttons stay above the box.
 
 ## Known gaps (not bugs fixed)

@@ -2661,6 +2661,48 @@ def term_post(path, body):
     return {"ok": True}
 
 
+def term_wheel(body):
+    """POST /api/term/wheel {sid, vid, dir: up|down, lines, col, row}: the wheel (or a drag on a phone) over the
+    Terminal view, passed on the way a real terminal would, decided by the pane's modes:
+    - the program tracks the mouse (Claude Code does): `lines` wheel events at the cell under the pointer;
+    - else on the alternate screen (a pager, an editor): `lines` arrow key presses;
+    - else nothing: the page scrolls its own scrollback ("local").
+    `lines` 0 only reports the mode. Answers {ok, mode: mouse|keys|local}."""
+    vid = str(body.get("vid", ""))
+    e = _term_entry(str(body.get("sid", "")), vid)
+    if not e:
+        return {"ok": False, "error": "This Terminal view is closed."}
+    up = {"up": True, "down": False}.get(body.get("dir"))
+    try:
+        lines, col, row = (int(body.get(k) or 0) for k in ("lines", "col", "row"))
+    except (TypeError, ValueError):
+        return {"ok": False, "error": "bad wheel"}
+    if up is None:
+        return {"ok": False, "error": "bad wheel"}
+    lines = max(0, min(20, lines))
+    if lines:
+        term_touch(vid)  # like typing: this view is in use, and sets the window's size (so col/row match it)
+    m = tmuxctl.pane_modes(e["tty"], e["pane"])
+    if not m:
+        return {"ok": False, "error": "tmux couldn't read the pane"}
+    if m["mouse_any_flag"] or m["mouse_button_flag"] or m["mouse_standard_flag"]:
+        mode = "mouse"
+        col = max(1, min(col, m["pane_width"] or col or 1))
+        row = max(1, min(row, m["pane_height"] or row or 1))
+        if m["mouse_sgr_flag"]:
+            ev = f"\x1b[<{64 if up else 65};{col};{row}M".encode()
+        else:  # the legacy encoding: one byte per value, so at most 223
+            ev = b"\x1b[M" + bytes([32 + (64 if up else 65), 32 + min(col, 223), 32 + min(row, 223)])
+    elif m["alternate_on"]:
+        mode = "keys"
+        ev = (b"\x1bO" if m["keypad_cursor_flag"] else b"\x1b[") + (b"A" if up else b"B")
+    else:
+        return {"ok": True, "mode": "local"}
+    if lines and not tmuxctl.send_bytes(e["tty"], ev * lines, pane_id=e["pane"]):
+        return {"ok": False, "error": "tmux couldn't send that"}
+    return {"ok": True, "mode": mode}
+
+
 def term_unpin_all():
     """Let tmux size every window Hailback pinned again: the open views' windows and those recorded in state.
     On startup (a previous run stopped uncleanly) and when the server stops. Recorded ids are forgotten once
@@ -3700,6 +3742,8 @@ class H(BaseHTTPRequestHandler):
                                                            str(body.get("text", "")), str(body.get("id", "")))))
         if self.path in ("/api/term/input", "/api/term/resize"):
             return self._send(200, json.dumps(term_post(self.path, body)))
+        if self.path == "/api/term/wheel":
+            return self._send(200, json.dumps(term_wheel(body)))
         if self.path == "/api/send":
             at = time.time()
             res = send_text(body.get("tty", ""), str(body.get("text", "")))
