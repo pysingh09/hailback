@@ -37,6 +37,9 @@ struct ChatStrip: View {
         }
         .buttonStyle(.plain)
         .help(s.folder)
-        .contextMenu { Button("Rename…") { store.rename(s.id) } }
+        .contextMenu {
+            Button("Rename…") { store.rename(s.id) }
+            Button("End Chat…", role: .destructive) { store.confirmEnd(s.id) }
+        }
     }
 }

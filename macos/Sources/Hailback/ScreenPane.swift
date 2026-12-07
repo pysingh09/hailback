@@ -18,9 +18,14 @@ final class ScreenController: NSObject, TerminalViewDelegate {
         super.init()
         view.terminalDelegate = self
         view.allowMouseReporting = false
-        view.font = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        view.nativeBackgroundColor = NSColor(calibratedRed: 0.11, green: 0.11, blue: 0.13, alpha: 1)
-        view.nativeForegroundColor = NSColor(calibratedWhite: 0.92, alpha: 1)
+        Theme.apply(to: view)
+        // follow light/dark switches (system or Settings) and font changes
+        NotificationCenter.default.addObserver(forName: .themeChanged, object: nil, queue: .main) { [weak self] _ in
+            if let v = self?.view { Theme.apply(to: v) }
+        }
+        DistributedNotificationCenter.default().addObserver(forName: Notification.Name("AppleInterfaceThemeChangedNotification"), object: nil, queue: .main) { [weak self] _ in
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { if let v = self?.view { Theme.apply(to: v) } }
+        }
     }
 
     func open(sid: String, tty: String) {
@@ -69,8 +74,8 @@ final class ScreenController: NSObject, TerminalViewDelegate {
     private func fit(cols: Int, text: String) {
         let n = cols > 0 ? cols : max(40, text.split(separator: "\n").map(\.count).max() ?? 80)
         let probe = NSFont.monospacedSystemFont(ofSize: 13, weight: .regular)
-        let cw = ("M" as NSString).size(withAttributes: [.font: probe]).width / 13  // width per point of font size
-        let size = max(8, min(13, floor((view.bounds.width - 16) / (CGFloat(n) * cw) * 2) / 2))
+        let cw = ("M" as NSString).size(withAttributes: [.font: probe]).width / 13  // per point  // width per point of font size
+        let size = max(8, min(Theme.fontSize, floor((view.bounds.width - 16) / (CGFloat(n) * cw) * 2) / 2))
         if abs(view.font.pointSize - size) > 0.01 { view.font = NSFont.monospacedSystemFont(ofSize: size, weight: .regular) }
     }
 

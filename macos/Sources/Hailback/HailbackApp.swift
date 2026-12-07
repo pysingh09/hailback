@@ -20,6 +20,9 @@ struct HailbackApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Chat…") { store.newChat() }.keyboardShortcut("n")
+                Button("End Chat…") { if let sid = store.selected { store.confirmEnd(sid) } }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+                    .disabled(store.selected == nil)
             }
         }
 
@@ -43,6 +46,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         NSApp.setActivationPolicy(.regular)
         UNUserNotificationCenter.current().delegate = self
         Prefs.registerDefaults()
+        NSApp.appearance = Theme.nsAppearance  // your theme choice; nil follows the system
         HotKey.shared.onPress = {
             NSApp.activate(ignoringOtherApps: true)
             NotificationCenter.default.post(name: .jumpToNeedsYou, object: nil)

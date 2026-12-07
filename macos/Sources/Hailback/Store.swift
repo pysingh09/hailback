@@ -154,11 +154,23 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Asks before ending a chat: it stops the agent and closes its tab.
+    func confirmEnd(_ sid: String) {
+        let name = sessions.first { $0.id == sid }?.title ?? "this chat"
+        let a = NSAlert()
+        a.messageText = "End \(name)?"
+        a.informativeText = "This stops the agent and closes its Terminal tab. Anything it hasn't saved is lost."
+        a.addButton(withTitle: "End Chat")
+        a.addButton(withTitle: "Cancel")
+        a.buttons.first?.hasDestructiveAction = true
+        if a.runModal() == .alertFirstButtonReturn { end(sid) }
+    }
+
     func end(_ sid: String) {
         Task {
             let r = try? await HailbackAPI.shared.post("api/end", ["sid": sid])
             status = (r?["detail"] as? String) ?? (r?["error"] as? String) ?? ""
-            if selected == sid { selected = nil; terminal.close() }
+            if selected == sid { selected = nil; terminal.close(); screen.close() }
             refresh()
         }
     }

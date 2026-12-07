@@ -2,15 +2,18 @@ import SwiftUI
 
 struct ContentView: View {
     @EnvironmentObject var store: Store
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        NavigationSplitView {
+        let calm: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.18)
+        return NavigationSplitView {
             List(selection: $store.selected) {
                 section("Needs you", store.needsYou)
                 section("Working", store.working)
                 section("Idle", store.idle)
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
+            .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") })
             .toolbar {
                 ToolbarItem {
                     Button { store.newChat() } label: { Label("New Chat", systemImage: "plus") }.help("New chat (⌘N)")
@@ -22,6 +25,7 @@ struct ContentView: View {
         } detail: {
           VStack(spacing: 0) {
             ChatStrip()
+                .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") + (store.selected ?? "") })
             if let sid = store.selected, let s = store.sessions.first(where: { $0.id == sid }) {
                 if s.hasTerminal {
                     VStack(spacing: 0) {
@@ -47,8 +51,8 @@ struct ContentView: View {
                                 .keyboardShortcut("o")
                         }
                         ToolbarItem {
-                            Button(role: .destructive) { store.end(sid) } label: { Label("End Chat", systemImage: "xmark.circle") }
-                                .help("End this chat and close its tab")
+                            Button(role: .destructive) { store.confirmEnd(sid) } label: { Label("End Chat", systemImage: "xmark.circle") }
+                                .help("End this chat and close its tab (⇧⌘W)")
                         }
                     }
                 } else {
@@ -62,6 +66,10 @@ struct ContentView: View {
                                 .help("Rename this chat (⌘R)")
                                 .keyboardShortcut("r")
                         }
+                        ToolbarItem {
+                            Button(role: .destructive) { store.confirmEnd(sid) } label: { Label("End Chat", systemImage: "xmark.circle") }
+                                .help("End this chat and close its tab (⇧⌘W)")
+                        }
                     }
                         .navigationTitle(s.title)
                         .navigationSubtitle(s.folder)
@@ -70,8 +78,10 @@ struct ContentView: View {
             } else {
                 ContentUnavailableView("Pick a chat", systemImage: "terminal",
                                        description: Text("Or start one with New Chat (⌘N)."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
           }
+          .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)  // the strip stays at the top
         }
     }
 
@@ -90,7 +100,7 @@ struct ContentView: View {
                     .tag(s.id)
                     .contextMenu {
                         Button("Rename…") { store.rename(s.id) }
-                        if s.hasTerminal { Button("End Chat", role: .destructive) { store.end(s.id) } }
+                        Button("End Chat…", role: .destructive) { store.confirmEnd(s.id) }
                     }
                 }
             }

@@ -35,11 +35,25 @@ struct SettingsView: View {
     @AppStorage(Prefs.quietFrom) private var quietFrom = 23
     @AppStorage(Prefs.quietTo) private var quietTo = 8
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
+    @AppStorage(Theme.appearanceKey) private var appearance = "system"
+    @AppStorage(Theme.fontSizeKey) private var fontSize = 13.0
+    @AppStorage(Theme.blinkKey) private var blink = false
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @State private var loginNote = ""
 
     var body: some View {
         Form {
+            Section("Appearance") {
+                Picker("Theme", selection: $appearance) {
+                    Text("Follow system").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
+                }
+                .pickerStyle(.segmented)
+                .onChange(of: appearance) { _, _ in themeChanged() }
+                Stepper("Terminal text size: \(Int(fontSize)) pt", value: $fontSize, in: 10...20, step: 1)
+                    .onChange(of: fontSize) { _, _ in themeChanged() }
+                Toggle("Blinking cursor", isOn: $blink).onChange(of: blink) { _, _ in themeChanged() }
+                Text("Soft, low-glare colours in both themes: no pure black or white.").font(.caption).foregroundStyle(.secondary)
+            }
             Section("Notifications") {
                 Toggle("When a chat needs you", isOn: $notifyNeeds)
                 HStack { Text("Sound: Glass").foregroundStyle(.secondary); Button("Play") { play(Prefs.needsSound) } }
@@ -67,6 +81,11 @@ struct SettingsView: View {
         .formStyle(.grouped)
         .frame(width: 460)
         .padding(.vertical, 8)
+    }
+
+    private func themeChanged() {
+        NSApp.appearance = Theme.nsAppearance
+        NotificationCenter.default.post(name: .themeChanged, object: nil)
     }
 
     private func play(_ name: String) {
