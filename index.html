@@ -3020,7 +3020,10 @@ const tvSkip = new Set();  // chats shown as Chat for now (the view failed or cl
 function tvOn() { return document.body.classList.contains("tview"); }
 const termView = (() => {
   let term = null, es = null, sid = null, vid = "", ended = false, gen = 0, ro = null, rTimer = null, retryTimer = null, retries = 0;
-  let inBuf = [], inRaf = 0, sending = false, lib = null, cell = null;
+  let inBuf = [], inLen = 0, inRaf = 0, sending = false, lib = null, cell = null;
+  // a POST carries at most 32 KB of keys (the server reads 64 KB of JSON; Base64 adds a third); a paste larger
+  // than that goes as several, in order. At most 1 MB waits while the stream connects.
+  const IN_CHUNK = 32768, IN_WAIT_MAX = 1 << 20;
   const host = () => $("#termbox .tv-host");
   function loadLib() {
     if (window.Terminal) return Promise.resolve();
@@ -3061,7 +3064,8 @@ const termView = (() => {
   // Keys typed before the stream's hello (no vid yet, or while reconnecting) wait here and go once it arrives.
   function queue(u8) {
     if (!sid || ended || !u8.length) return;
-    inBuf.push(u8);
+    if (!vid && inLen + u8.length > IN_WAIT_MAX) return noteNotTyped(sid, "Too much to keep while the Terminal view connects.");
+    inBuf.push(u8); inLen += u8.length;
     if (vid && !inRaf) inRaf = requestAnimationFrame(flush);
   }
   function noteNotTyped(id, why) {
@@ -3071,19 +3075,24 @@ const termView = (() => {
   // the view can't take the waiting keys any more: forget them, and say so (true if there were any)
   function dropInput(id, why) {
     const had = inBuf.length > 0;
-    inBuf = []; cancelAnimationFrame(inRaf); inRaf = 0;
+    inBuf = []; inLen = 0; cancelAnimationFrame(inRaf); inRaf = 0;
     if (had && id) noteNotTyped(id, why);
     return had;
   }
   async function flush() {
     inRaf = 0;
     if (sending || !inBuf.length || !sid || !vid) return;
-    const n = inBuf.reduce((a, b) => a + b.length, 0), all = new Uint8Array(n);
-    let o = 0; for (const b of inBuf) { all.set(b, o); o += b.length; }
-    inBuf = []; sending = true;
+    const n = Math.min(inLen, IN_CHUNK), all = new Uint8Array(n);
+    for (let o = 0; o < n; ) {  // the first n bytes waiting, splitting a piece if it's larger than what's left
+      const b = inBuf[0], k = Math.min(b.length, n - o);
+      all.set(b.subarray(0, k), o); o += k;
+      if (k === b.length) inBuf.shift(); else inBuf[0] = b.subarray(k);
+    }
+    inLen -= n; sending = true;
     const id = sid, r = await postJSON("/api/term/input", { sid:id, vid, data:bytes64(all) });
     sending = false;
-    if (!r.ok && id === sid) noteNotTyped(id, r.error);
+    // the rest of a paste would arrive with a gap in it: drop it too
+    if (!r.ok && id === sid) { inBuf = []; inLen = 0; noteNotTyped(id, r.error); }
     if (inBuf.length && vid && !inRaf) inRaf = requestAnimationFrame(flush);
   }
   const enc = new TextEncoder();
@@ -3102,7 +3111,12 @@ const termView = (() => {
       const j = JSON.parse(e.data); vid = j.vid; hello = true; retries = 0; term.reset();
       if (inBuf.length && !inRaf) inRaf = requestAnimationFrame(flush);  // keys typed while it connected
     });
-    es.addEventListener("history", e => { term.write(unb64(e.data)); term.write("\r\n"); });
+    // scrollback, then a screenful of new lines so all of it is above the screen: tmux's redraw after attaching
+    // paints over the screen (and clearing it drops those lines without keeping them as scrollback)
+    es.addEventListener("history", e => {
+      const b = unb64(e.data);
+      if (b.length) { term.write(b); term.write("\r\n".repeat(term.rows)); }
+    });
     es.addEventListener("data", e => term.write(unb64(e.data)));
     es.addEventListener("end", e => {
       es.close(); es = null; vid = "";
@@ -3165,7 +3179,7 @@ const termView = (() => {
     if (es) { es.close(); es = null; }
     ro?.disconnect(); ro = null;
     clearTimeout(rTimer); clearTimeout(retryTimer); cancelAnimationFrame(inRaf);
-    rTimer = retryTimer = null; inRaf = 0; inBuf = []; retries = 0;
+    rTimer = retryTimer = null; inRaf = 0; inBuf = []; inLen = 0; retries = 0;
     term?.dispose(); term = null;
     host().textContent = "";
     sid = null; vid = ""; ended = false;

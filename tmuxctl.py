@@ -145,7 +145,7 @@ def new_session(name, folder, command, cols=200, rows=50):
         # keep the pane open as a shell after the agent exits, like a terminal tab
         args.append(f"{cd} && {command}; exec {shlex.quote(shell)} -l")
     else:
-        args.append(f"{cd} && exec {shlex.quote(shell)} -l")
+        args.append(f"{cd}; exec {shlex.quote(shell)} -l")  # a shell even if the folder can't be entered
     r = _run(*args, timeout=10)
     _panes["t"] = 0
     out = (r.stdout.strip() if r and r.returncode == 0 else "")
@@ -200,10 +200,11 @@ def history(tty, lines=2000):
     return r.stdout.rstrip("\n") if r and r.returncode == 0 else ""
 
 
-def send_bytes(tty, data):
-    """Send raw bytes to the pane as if typed (hex via send-keys -H), in chunks of at most 512 bytes."""
+def send_bytes(tty, data, pane_id=None):
+    """Send raw bytes to the pane as if typed (hex via send-keys -H), in chunks of at most 512 bytes.
+    With `pane_id`, only if that is still the pane on `tty` (a closed pane's tty can be reused)."""
     p = pane(tty)
-    if not p:
+    if not p or (pane_id is not None and p["id"] != pane_id):
         return False
     for i in range(0, len(data), 512):
         r = _run("send-keys", "-t", p["id"], "-H", *[f"{b:02x}" for b in data[i:i + 512]], timeout=10)

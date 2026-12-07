@@ -60,6 +60,12 @@ try:
     time.sleep(1)
     assert "é✓🙂" in tmuxctl.plain(tmuxctl.capture(tty, ansi=False))
     assert tmuxctl.window_shape(tty) == (1, 1)
+    gone = os.path.join(tempfile.mkdtemp(), "removed")               # a folder that can't be entered:
+    bad = tmuxctl.new_session("hb-term-nodir", gone, "")             # the shell still opens
+    assert bad
+    time.sleep(1.5)
+    assert bad in tmuxctl.panes(max_age=0), "the pane closed when cd failed"
+    tmuxctl.kill(bad)
     v.close()
     v.close()  # idempotent
     time.sleep(0.3)
@@ -204,6 +210,10 @@ try:
     name, hist = next(ev)
     assert name == "history"
     assert b"row 1" in base64.b64decode(hist)
+    # lines end in \r\n: the page's terminal doesn't turn a bare \n into a new line (each would start where
+    # the previous one ended)
+    h = base64.b64decode(hist)
+    assert h.count(b"\n") == h.count(b"\r\n") > 10, h[:200]
     assert wait_data(ev, b"\x1b[")
     vid = json.loads(hello)["vid"]
     assert post("/api/term/input", {"sid": SID, "vid": vid, "data": b64(b"echo hi-from-test\r")})["ok"]
@@ -236,14 +246,31 @@ try:
     assert json.load(open(server.STATE_FILE)).get("term_pinned", []) == []
     r2 = get(f"/api/term/stream?sid={SID}&cols=80&rows=24")
     ev2 = events(r2)
-    next(ev2)
+    vid2 = json.loads(next(ev2)[1])["vid"]
+    # keys go to the pane the view was opened on, not whatever pane has that tty now
+    good = server.TERM_VIEWERS[vid2]["pane"]
+    server.TERM_VIEWERS[vid2]["pane"] = "%9999"
+    assert not post("/api/term/input", {"sid": SID, "vid": vid2, "data": b64(b"echo wrong-pane\r")})["ok"]
+    server.TERM_VIEWERS[vid2]["pane"] = good
+    assert post("/api/term/input", {"sid": SID, "vid": vid2, "data": b64(b"echo right-pane\r")})["ok"]
+    assert wait_data(ev2, b"right-pane")
     # the server stopping unpins the windows it viewed and forgets recorded ids (also stale ones)
     assert window_size_option(tty) == "manual"
     st = json.load(open(server.STATE_FILE))
     st["term_pinned"] = st.get("term_pinned", []) + ["%9999"]
     json.dump(st, open(server.STATE_FILE, "w"))
+    # a recorded id that is now a pane of a session you made (tmux reuses pane ids after it restarts): Hailback
+    # pinned only its own hb- sessions' windows that way, so this one keeps the size you set; the id is forgotten
+    own = tmuxctl._run("new-session", "-d", "-s", "mine", "-x", "77", "-y", "21", "-P", "-F", "#{pane_tty}").stdout.strip()
+    tmuxctl.panes(max_age=0)
+    tmuxctl.resize(own, 77, 21)
+    assert window_size_option(own) == "manual"
+    st = json.load(open(server.STATE_FILE))
+    st["term_pinned"] = st.get("term_pinned", []) + [tmuxctl.panes(max_age=0)[own]["id"]]
+    json.dump(st, open(server.STATE_FILE, "w"))
     server.term_unpin_all()
     assert window_size_option(tty) != "manual"
+    assert window_size_option(own) == "manual"
     assert "term_pinned" not in json.load(open(server.STATE_FILE))
     tmuxctl.kill(tty)                                              # the chat ends while viewed
     got = take(ev2, 50, timeout=10)

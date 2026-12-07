@@ -84,6 +84,47 @@ server.save_state({"sessions": {SHELL: {"muted": True, "archived": True}},
 assert server.carry_over_state([claude2, other]) is False
 st = server.load_state()
 assert st["sessions"] == {SHELL: {"muted": True, "archived": True}} and list(st["queue"]) == [SHELL], st
+# the real sequence: `claude` run by hand in that shell tab. While it starts (folder-trust question
+# included) the tab is listed as "starting" under the shell chat's own id. That chat already has state, so
+# its id never hands over: no state moves to Claude Code, and the id doesn't resolve to it
+claude2_starting = {"session_id": SHELL, "tty": TTY2, "pid": 6300, "agent": "claude-code", "starting": True,
+                    "kind": "tab"}
+lists[0] = [claude2_starting, other]
+server.note_starting(lists[0])
+lists[0] = [dict(claude2, kind="interactive"), other]
+providers._TAB_ROOT[TTY2] = ROOT2
+assert server._session_of(SHELL) is None, "a shell chat's id must not resolve to Claude Code started in it"
+assert server.carry_over_state(lists[0]) is False
+st = server.load_state()
+assert st["sessions"] == {SHELL: {"muted": True, "archived": True}} and list(st["queue"]) == [SHELL], st
+# Claude Code exits: the shell chat comes back with its state
+lists[0] = [shell, other]
+assert server._session_of(SHELL) is shell
+# the same with only a queued message (no per-chat entry)
+TTY3, ROOT3 = "/dev/ttys993", 7100
+providers._TAB_ROOT[TTY3] = ROOT3
+CODEX = providers.tab_id(TTY3, ROOT3)
+server.save_state({"sessions": {}, "queue": {CODEX: [{"id": "c1", "text": "hi", "at": 1}]}})
+server.note_starting([dict(claude2_starting, session_id=CODEX, tty=TTY3), other])
+claude3 = {"session_id": "33333333-4444-5555-6666-777777777777", "tty": TTY3, "pid": 7300, "agent": "claude-code"}
+lists[0] = [claude3, other]
+assert server._session_of(CODEX) is None
+assert server.carry_over_state(lists[0]) is False and list(server.load_state()["queue"]) == [CODEX]
+# a New chat tab has no state when first listed as starting: it still hands over, also state set later
+TTY4, ROOT4 = "/dev/ttys994", 8100
+providers._TAB_ROOT[TTY4] = ROOT4
+NEWCHAT = providers.tab_id(TTY4, ROOT4)
+server.save_state({"sessions": {}, "queue": {}})
+server.note_starting([dict(claude2_starting, session_id=NEWCHAT, tty=TTY4), other])
+server.save_state({"sessions": {NEWCHAT: {"pinned": True}}, "queue": {NEWCHAT: [{"id": "n1", "text": "go", "at": 1}]}})
+server.note_starting([dict(claude2_starting, session_id=NEWCHAT, tty=TTY4), other])  # listed again: still fine
+claude4 = {"session_id": "44444444-5555-6666-7777-888888888888", "tty": TTY4, "pid": 8300, "agent": "claude-code"}
+lists[0] = [claude4, other]
+assert server._session_of(NEWCHAT) is claude4
+assert server.carry_over_state(lists[0]) is True
+st = server.load_state()
+assert st["sessions"] == {claude4["session_id"]: {"pinned": True}} and list(st["queue"]) == [claude4["session_id"]], st
+print("a chat with saved state never hands over its id; a New chat still does: ok")
 # a stand-in id last listed long ago no longer resolves
 tty_, t_ = server._starting_seen[OLD]
 server._starting_seen[OLD] = (tty_, t_ - server.STARTING_KEEP - 1)  # single-threaded here: no lock needed

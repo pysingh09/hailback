@@ -748,20 +748,35 @@ def sessions(max_age=1.0):
 # A New chat is listed under a stand-in id while Claude Code starts (providers.tab_id, flagged "starting"),
 # then under its real session id once Claude Code writes its session file. The helpers below let anything
 # still holding the stand-in id (an open chat, an API call, state saved meanwhile) carry on. Only ids really
-# listed as "starting" count: a shell or Codex tab has the same kind of id, and running `claude` in it by
-# hand must not hand that tab's chat (its mute, archive, queue) to Claude Code.
+# listed as "starting" count, and only if they had no saved state (per-chat entry or queue) when first listed
+# so: a shell or Codex tab has the same id while `claude` run in it by hand starts (folder-trust question
+# included), and that must not hand the tab's chat (its mute, archive, title, queue) to Claude Code. A New chat
+# tab is new, so it has none. (Limiting this to tabs opened by New chat instead would miss Claude Code
+# started in a fresh tab outside Hailback, and New chat on Windows, where the tab isn't known when it opens.)
 STARTING_KEEP = 600.0  # a stand-in id still resolves this long after it was last listed
-_starting_seen = {}    # stand-in id -> (tty, last time it was listed as starting)
+_starting_seen = {}    # stand-in id -> (tty, last time listed as starting); tty "" = had state, never hands over
 _starting_lock = __import__("threading").Lock()  # request threads read it while sessions() updates it
 
 
 def note_starting(ss):
     """Record the stand-in ids in a freshly computed session list (sessions() calls this for each one)."""
     now = time.time()
+    listed = [x for x in ss if x.get("starting") and x.get("tty")]
+
+    def with_state():  # ids of chats with saved state: first listed as starting, such a chat is someone else's tab
+        st = load_state()
+        return set(st.get("sessions") or {}) | {k for k, v in (st.get("queue") or {}).items() if v}
     with _starting_lock:
-        for x in ss:
-            if x.get("starting") and x.get("tty"):
-                _starting_seen[x["session_id"]] = (x["tty"], now)
+        fresh = any(x["session_id"] not in _starting_seen for x in listed)
+    had = with_state() if fresh else None
+    with _starting_lock:
+        for x in listed:
+            sid = x["session_id"]
+            prev = _starting_seen.get(sid)
+            if prev is None and had is None:  # dropped by another thread meanwhile (rare)
+                had = with_state()
+            ok = sid not in had if prev is None else bool(prev[0])
+            _starting_seen[sid] = (x["tty"] if ok else "", now)
         for k, (_, t) in list(_starting_seen.items()):
             if now - t > STARTING_KEEP:
                 _starting_seen.pop(k, None)
@@ -2641,7 +2656,7 @@ def term_post(path, body):
     except (binascii.Error, ValueError):
         return {"ok": False, "error": "bad data"}
     term_touch(vid)
-    if data and not tmuxctl.send_bytes(e["tty"], data):
+    if data and not tmuxctl.send_bytes(e["tty"], data, pane_id=e["pane"]):  # the pane it opened on, not a reused tty
         return {"ok": False, "error": "tmux couldn't type that"}
     return {"ok": True}
 
@@ -2658,8 +2673,10 @@ def term_unpin_all():
         ids = list(load_state().get("term_pinned", []))
     for tty in ttys:
         tmuxctl.unpin(tty)
-    live = {p["id"]: tty for tty, p in tmuxctl.panes(max_age=0).items()} if ids else {}
-    done = {i for i in ids if i not in live or tmuxctl.unpin(live[i])}
+    # tmux reuses pane ids after its server restarts, so a recorded id may now be a pane of a session you made:
+    # unpin only Hailback's own hb- sessions that way (other ids are just forgotten)
+    live = {p["id"]: (tty, p["session"]) for tty, p in tmuxctl.panes(max_age=0).items()} if ids else {}
+    done = {i for i in ids if i not in live or not live[i][1].startswith("hb-") or tmuxctl.unpin(live[i][0])}
     if done:
         with _state_lock:
             st = load_state()
@@ -3226,7 +3243,10 @@ class H(BaseHTTPRequestHandler):
                 self.wfile.flush()
 
             event("hello", json.dumps({"vid": vid, "cols": cols, "rows": rows}))
-            event("history", base64.b64encode(tmuxctl.history(tty).encode()).decode())
+            # \r\n between lines: the page's terminal (convertEol off, as the live bytes need) would start each
+            # line of a bare \n where the previous one ended
+            hist = tmuxctl.history(tty).replace("\r\n", "\n").replace("\n", "\r\n")
+            event("history", base64.b64encode(hist.encode()).decode())
             last_write = last_check = time.time()
             while True:
                 if e["want"]:  # a resize from POST /api/term/resize, applied here: only this thread uses the viewer
