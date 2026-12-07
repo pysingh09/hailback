@@ -2664,7 +2664,8 @@ def term_post(path, body):
 def term_wheel(body):
     """POST /api/term/wheel {sid, vid, dir: up|down, lines, col, row}: the wheel (or a drag on a phone) over the
     Terminal view, passed on the way a real terminal would, decided by the pane's modes:
-    - the program tracks the mouse (Claude Code does): `lines` wheel events at the cell under the pointer;
+    - the program tracks the mouse on the alternate screen (Claude Code does): `lines` wheel events at the cell
+      under the pointer;
     - else on the alternate screen (a pager, an editor): `lines` arrow key presses;
     - else nothing: the page scrolls its own scrollback ("local").
     `lines` 0 only reports the mode. Answers {ok, mode: mouse|keys|local}."""
@@ -2675,17 +2676,17 @@ def term_wheel(body):
     up = {"up": True, "down": False}.get(body.get("dir"))
     try:
         lines, col, row = (int(body.get(k) or 0) for k in ("lines", "col", "row"))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):  # OverflowError: JSON Infinity
         return {"ok": False, "error": "bad wheel"}
     if up is None:
         return {"ok": False, "error": "bad wheel"}
     lines = max(0, min(20, lines))
-    if lines:
-        term_touch(vid)  # like typing: this view is in use, and sets the window's size (so col/row match it)
     m = tmuxctl.pane_modes(e["tty"], e["pane"])
     if not m:
         return {"ok": False, "error": "tmux couldn't read the pane"}
-    if m["mouse_any_flag"] or m["mouse_button_flag"] or m["mouse_standard_flag"]:
+    # mouse tracking only counts on the alternate screen: a program that crashed can leave the flags on at a
+    # shell prompt (Claude Code always runs on the alternate screen)
+    if m["alternate_on"] and (m["mouse_any_flag"] or m["mouse_button_flag"] or m["mouse_standard_flag"]):
         mode = "mouse"
         col = max(1, min(col, m["pane_width"] or col or 1))
         row = max(1, min(row, m["pane_height"] or row or 1))
@@ -2698,8 +2699,10 @@ def term_wheel(body):
         ev = (b"\x1bO" if m["keypad_cursor_flag"] else b"\x1b[") + (b"A" if up else b"B")
     else:
         return {"ok": True, "mode": "local"}
-    if lines and not tmuxctl.send_bytes(e["tty"], ev * lines, pane_id=e["pane"]):
-        return {"ok": False, "error": "tmux couldn't send that"}
+    if lines:
+        term_touch(vid)  # like typing: this view is in use and sets the window's size (local scrolling doesn't)
+        if not tmuxctl.send_bytes(e["tty"], ev * lines, pane_id=e["pane"]):
+            return {"ok": False, "error": "tmux couldn't send that"}
     return {"ok": True, "mode": mode}
 
 

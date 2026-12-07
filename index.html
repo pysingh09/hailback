@@ -3208,7 +3208,11 @@ const termView = (() => {
   function wWheel(e) {  // xterm's custom wheel handler: false = xterm doesn't scroll
     if (e === wLast) return wLastR;  // xterm 5.5 has two call sites for this handler: count an event once
     wLast = e;
-    if (e.ctrlKey || !e.deltaY || !vid || (wMode === "local" && wFresh())) return (wLastR = true);  // pinch zoom, sideways, not connected
+    // never to xterm on its alternate screen (the xterm-256color fallback): with no scrollback there, it turns
+    // the wheel into arrow keys, which would be typed into the pane. Nothing to scroll on the page then.
+    if (term.buffer.active.type !== "normal") { if (!e.ctrlKey) e.preventDefault(); if (e.ctrlKey || !vid) return (wLastR = false); }
+    else if (e.ctrlKey || !e.deltaY || !vid || (wMode === "local" && wFresh())) return (wLastR = true);  // pinch zoom, sideways, not connected
+    if (!e.deltaY) return (wLastR = false);
     wLastR = false;
     e.preventDefault();
     wPx += e.deltaY * (e.deltaMode === 1 ? W_PX : e.deltaMode === 2 ? W_PX * term.rows : 1);

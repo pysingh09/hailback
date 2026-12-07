@@ -287,7 +287,8 @@ print("terminal view endpoints: ok")
 READER = r"""
 import binascii, os, sys, tty
 sys.stdout.write({"mouse": "\033[?1049h\033[?1003h\033[?1006h", "x10": "\033[?1049h\033[?1000h",
-                  "keys": "\033[?1049h", "appkeys": "\033[?1049h\033[?1h"}[sys.argv[1]])
+                  "keys": "\033[?1049h", "appkeys": "\033[?1049h\033[?1h",
+                  "stale": "\033[?1003h\033[?1006h"}[sys.argv[1]])
 sys.stdout.write("READY\r\n")
 sys.stdout.flush()
 tty.setraw(0)
@@ -389,13 +390,35 @@ try:
     r.close()
     tmuxctl.kill(t)
     wait_until(lambda: not server.TERM_VIEWERS, 10)
+    # mouse flags left on at the normal screen (a program that crashed): not mouse mode, nothing sent
+    out = os.path.join(work, "stale.hex")
+    t, r, wv = wheel_view("hb-wheel-stale", f"{py} {reader} stale {out}")
+    m = tmuxctl.pane_modes(t, tmuxctl.pane(t)["id"])
+    assert m["mouse_any_flag"] and not m["alternate_on"], m
+    res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 3, "col": 2, "row": 2})
+    assert res == {"ok": True, "mode": "local"}, res
+    time.sleep(0.5)
+    assert got_bytes(out, b"x", 0.3) == b""                        # sent nothing
+    r.close()
+    tmuxctl.kill(t)
+    wait_until(lambda: not server.TERM_VIEWERS, 10)
     # a plain shell (normal screen): nothing is sent, the page scrolls its own scrollback
     t, r, wv = wheel_view("hb-wheel-shell", "")
+    rb = get(f"/api/term/stream?sid={WSID}&cols=60&rows=20")       # a second view, the newer one: it sets the size
+    evb = events(rb)
+    vb = json.loads(next(evb)[1])["vid"]
+    assert pane_size(t) == (60, 20)
+    time.sleep(0.5)
     before = tmuxctl.capture(t, ansi=False)
     res = post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": 5, "col": 3, "row": 3})
     assert res == {"ok": True, "mode": "local"}, res
     time.sleep(0.5)
     assert tmuxctl.capture(t, ansi=False) == before                # nothing typed
+    assert server._term_owner(t)["viewer"] is server.TERM_VIEWERS[vb]["viewer"]   # local scrolling: no size change
+    assert pane_size(t) == (60, 20)
+    for bad in (float("inf"), "x"):                                # JSON Infinity and junk: an answer, not a 500
+        assert not post("/api/term/wheel", {"sid": WSID, "vid": wv, "dir": "up", "lines": bad, "col": 1, "row": 1})["ok"]
+    rb.close()
     r.close()
     tmuxctl.kill(t)
     wait_until(lambda: not server.TERM_VIEWERS, 10)
