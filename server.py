@@ -738,6 +738,7 @@ def sessions(max_age=1.0):
         if _sess_cache["v"] is not None and time.time() - _sess_cache["t"] < max_age:
             return _sess_cache["v"]
         v = _sessions_uncached()
+        note_starting(v)
         if carry_over_state(v):  # a pin, name or queued message from startup moved: list it under the real id
             v = _sessions_uncached()
         _sess_cache.update(t=time.time(), v=v)
@@ -745,11 +746,29 @@ def sessions(max_age=1.0):
 
 
 # A New chat is listed under a stand-in id while Claude Code starts (providers.tab_id, flagged "starting"),
-# then under its real session id once Claude Code writes its session file. The two helpers below let
-# anything still holding the stand-in id (an open chat, an API call, state saved meanwhile) carry on.
+# then under its real session id once Claude Code writes its session file. The helpers below let anything
+# still holding the stand-in id (an open chat, an API call, state saved meanwhile) carry on. Only ids really
+# listed as "starting" count: a shell or Codex tab has the same kind of id, and running `claude` in it by
+# hand must not hand that tab's chat (its mute, archive, queue) to Claude Code.
+STARTING_KEEP = 600.0  # a stand-in id still resolves this long after it was last listed
+_starting_seen = {}    # stand-in id -> (tty, last time it was listed as starting)
+
+
+def note_starting(ss):
+    now = time.time()
+    for x in ss:
+        if x.get("starting") and x.get("tty"):
+            _starting_seen[x["session_id"]] = (x["tty"], now)
+    for k in [k for k, (_, t) in _starting_seen.items() if now - t > STARTING_KEEP]:
+        del _starting_seen[k]
+
+
 def _handoff_target(sid, ss):
-    """The real Claude Code session that replaced the stand-in id `sid`, or None."""
-    return next((x for x in ss if x.get("agent") == "claude-code" and not x.get("starting") and x.get("tty")
+    """The real Claude Code session that replaced the stand-in id `sid` (same tab), or None."""
+    tty, t = _starting_seen.get(sid, ("", 0.0))
+    if not tty or time.time() - t > STARTING_KEEP:
+        return None
+    return next((x for x in ss if x.get("agent") == "claude-code" and not x.get("starting") and x.get("tty") == tty
                  and sid in providers.starting_ids(x["tty"], x.get("pid"))), None)
 
 
@@ -757,6 +776,7 @@ def _session_of(sid, max_age=1.0):
     """The listed session with this id. An id a tab had while Claude Code was starting finds that tab's
     real session, so a chat opened (or an action started) during startup keeps working afterwards."""
     ss = sessions(max_age)
+    note_starting(ss)
     s = next((x for x in ss if x["session_id"] == sid), None)
     if s or not SID_RE.match(sid or ""):
         return s

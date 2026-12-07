@@ -1839,12 +1839,13 @@ $("#rail-new").onclick = newChat;
 $("#empty-new").onclick = newChat;
 addEventListener("resize", () => { lastSig = ""; render(); });
 // A New chat is listed under a stand-in id while Claude Code starts, then under its real session id. When the
-// open chat's id leaves the list and a new id shows up for the same tab (same tty, same agent), the open chat
-// follows it: same mode (Chat or Terminal), same draft and note, no new history entry.
+// open chat's id (listed as starting on the last poll) leaves the list and a new id shows up for the same tab
+// (same tty, same agent), the open chat follows it: same mode (Chat or Terminal), same draft and note, no new history entry.
 function followHandoff(prev, data) {
   if (!readingSid || !prev || data.sessions.some(x => x.session_id === readingSid)) return;
+  // only a chat that was still starting a moment ago (the list can be old after the app was in the background)
   const old = prev.sessions.find(x => x.session_id === readingSid);
-  if (!old?.tty) return;
+  if (!old?.tty || !old.starting || data.now - prev.now > 60) return;
   const had = new Set(prev.sessions.map(x => x.session_id));
   const s = data.sessions.find(x => x.tty === old.tty && x.agent === old.agent && !had.has(x.session_id));
   if (!s) return;

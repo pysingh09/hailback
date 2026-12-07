@@ -67,6 +67,30 @@ assert server.carry_over_state([starting, other]) is False
 assert server.load_state()["sessions"] == {OLD: {"title": "x"}}
 print("startup state moves to the real id: ok")
 
+# a listed shell tab has the same kind of id, but was never "starting": running `claude` in it by hand
+# neither hands its id to Claude Code nor moves its mute, archive or queue
+TTY2, ROOT2 = "/dev/ttys992", 6100
+providers._TAB_ROOT[TTY2] = ROOT2
+SHELL = providers.tab_id(TTY2, ROOT2)
+shell = {"session_id": SHELL, "tty": TTY2, "pid": 6200, "agent": "shell", "kind": "tab"}
+lists[0] = [shell, other]
+assert server._session_of(SHELL) is shell
+claude2 = {"session_id": "22222222-3333-4444-5555-666666666666", "tty": TTY2, "pid": 6300, "agent": "claude-code"}
+lists[0] = [claude2, other]
+assert server._session_of(SHELL) is None, "a shell tab's id must not resolve to Claude Code"
+server.save_state({"sessions": {SHELL: {"muted": True, "archived": True}},
+                   "queue": {SHELL: [{"id": "s1", "text": "ls", "at": 1}]}})
+assert server.carry_over_state([claude2, other]) is False
+st = server.load_state()
+assert st["sessions"] == {SHELL: {"muted": True, "archived": True}} and list(st["queue"]) == [SHELL], st
+# a stand-in id last listed long ago no longer resolves
+tty_, t_ = server._starting_seen[OLD]
+server._starting_seen[OLD] = (tty_, t_ - server.STARTING_KEEP - 1)
+lists[0] = [real, other]
+assert server._handoff_target(OLD, lists[0]) is None
+server._starting_seen[OLD] = (tty_, t_)
+print("only ids listed as starting hand over: ok")
+
 # sessions() does the move itself once the real session shows up, and lists it with the moved state
 server.save_state({"sessions": {OLD: {"title": "Renamed while starting"}}, "queue": {}})
 calls = []
