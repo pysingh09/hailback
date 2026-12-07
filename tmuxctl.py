@@ -146,19 +146,40 @@ def new_session(name, folder, command, cols=200, rows=50):
     """Start a detached tmux session in `folder` running `command` (a login shell if empty). Returns its tty."""
     args = ["new-session", "-d", "-s", name, "-x", str(cols), "-y", str(rows), "-c", folder, "-P", "-F", "#{pane_tty}"]
     # a tmux server started from a since-deleted directory ignores -c, so cd explicitly as well
-    shell = os.environ.get("SHELL", "/bin/sh")
-    cd = f"cd {shlex.quote(folder)}"
-    if command:
-        # keep the pane open as a shell after the agent exits, like a terminal tab
-        args.append(f"{cd} && {command}; exec {shlex.quote(shell)} -l")
-    else:
-        args.append(f"{cd}; exec {shlex.quote(shell)} -l")  # a shell even if the folder can't be entered
+    # The pane is your login shell, like a new Terminal tab, so it has your PATH and setup (pyenv, ~/.local/bin…)
+    # even when Hailback runs as a service with a minimal environment; the command is then typed into it, and
+    # the pane stays open as a shell after the agent exits.
+    shell = login_shell()
+    args.append(f"cd {shlex.quote(folder)}; exec {shlex.quote(shell)} -l")  # a shell even if the folder can't be entered
     r = _run(*args, timeout=10)
     _panes["t"] = 0
     out = (r.stdout.strip() if r and r.returncode == 0 else "")
     if out.startswith("/dev/") and name.startswith("hb-"):
         _run("set-option", "-t", name, "status", "off")  # the Terminal view mirrors the pane, not tmux's status bar
+    if out.startswith("/dev/") and command:
+        # typed like you would, once the shell shows its prompt (a login shell can take a moment to start)
+        deadline = time.time() + 5
+        while time.time() < deadline:
+            r2 = _run("capture-pane", "-p", "-t", name)
+            if r2 and r2.returncode == 0 and r2.stdout.strip():
+                break
+            time.sleep(0.1)
+        time.sleep(0.2)
+        _run("send-keys", "-t", name, "-l", command)
+        _run("send-keys", "-t", name, "Enter")
     return out if out.startswith("/dev/") else ""
+
+
+def login_shell():
+    """Your login shell from the user database (not $SHELL, which a service may not have)."""
+    try:
+        import pwd
+        sh = pwd.getpwuid(os.getuid()).pw_shell
+        if sh and os.path.exists(sh):
+            return sh
+    except (ImportError, KeyError):
+        pass
+    return os.environ.get("SHELL") or "/bin/sh"
 
 
 # ---- Terminal view: a watch-only tmux client on a pty whose raw bytes are mirrored in the browser ----

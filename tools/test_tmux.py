@@ -16,9 +16,12 @@ import server, providers  # noqa: E402
 work = tempfile.mkdtemp()
 tty = tmuxctl.new_session("hbtest", work, "printf '\\033[1;31mred\\033[0m ready\\n'")
 assert tty and server.TTY_RE.match(tty), tty
-time.sleep(1.5)
+for _ in range(100):  # the command is typed into a login shell: wait for its output (slow CI shells)
+    a = tmuxctl.capture(tty, ansi=True)
+    if "red ready" in tmuxctl.plain(a):
+        break
+    time.sleep(0.1)
 assert tmuxctl.pane(tty)["cwd"] == os.path.realpath(work)
-a = tmuxctl.capture(tty, ansi=True)
 assert "\x1b[1;31m" in a or "\x1b[31m" in a, repr(a[:200])          # the real colour codes
 assert "red ready" in tmuxctl.plain(a)
 assert providers.screen_cols(tty) == tmuxctl.pane(tty)["cols"]
