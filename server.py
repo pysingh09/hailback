@@ -3190,7 +3190,9 @@ class H(BaseHTTPRequestHandler):
         if url.path == "/pair" and self._https():
             return self._send(200, open(os.path.join(HERE, "pair.html"), "rb").read(), "text/html; charset=utf-8")
         static = {"/manifest.webmanifest": ("manifest.webmanifest", "application/manifest+json"),
-                  "/sw.js": ("sw.js", "application/javascript")}
+                  "/sw.js": ("sw.js", "application/javascript"),
+                  "/vendor/xterm/xterm.js": ("vendor/xterm/xterm.js", "application/javascript"),
+                  "/vendor/xterm/xterm.css": ("vendor/xterm/xterm.css", "text/css")}
         if url.path in static or re.match(r"^/icons/[a-z0-9-]+\.png$", url.path):
             name, ctype = static.get(url.path, (url.path.lstrip("/"), "image/png"))
             path = os.path.join(HERE, name)

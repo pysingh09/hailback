@@ -768,6 +768,26 @@
   #r-keys button { flex:none; border:1px solid var(--line); background:var(--raise); color:var(--fg); border-radius:7px; padding:5px 11px;
                    font:12.5px ui-monospace, "SF Mono", Menlo, monospace; cursor:pointer; }
   #reader.shell .r-compose.working #r-keys [data-shk="ctrlc"] { background:var(--t-red); border-color:var(--t-red); color:var(--bg); font-weight:700; }
+  /* ---------- Terminal view: the real tmux screen (Chat | Terminal switch) ---------- */
+  .tv-switch { display:inline-flex; flex:none; border:1px solid var(--line); border-radius:9px; padding:2px; gap:2px; background:var(--bg); }
+  .tv-switch[hidden] { display:none; }
+  .tv-switch button { border:0; background:none; color:var(--dim); font:inherit; font-size:12.5px; padding:4px 10px; border-radius:7px; cursor:pointer; }
+  .tv-switch button[aria-pressed="true"] { background:var(--raise); color:var(--fg); box-shadow:0 1px 3px rgba(0,0,0,.18); }
+  #termbox, .tv-keys { display:none; }
+  body.tview #thread, body.tview #newmsg { display:none !important; }
+  body.tview #termbox { display:block; flex:1; min-height:0; overflow:hidden; padding:8px 10px; background:var(--bg); }
+  #termbox .tv-host { width:100%; height:100%; overflow:hidden; }
+  #termbox .xterm-viewport { scrollbar-width:thin; }
+  /* nine keys share the width (no sideways scroll: a key fires as soon as it's touched) */
+  body.tview.tv-focus .tv-keys { display:flex; gap:4px; padding:6px 6px; background:var(--bg); flex:none; max-width:560px; width:100%; margin:0 auto; box-sizing:border-box; }
+  .tv-keys button { flex:1 1 0; min-width:0; border:1px solid var(--line); background:var(--raise); color:var(--fg); border-radius:7px; padding:8px 0;
+                    font:13px ui-monospace, "SF Mono", Menlo, monospace; cursor:pointer; touch-action:manipulation; }
+  @media (max-width: 1023px), (max-height: 500px) {
+    body.tview #termbox { padding:calc(var(--rh, 70px) + 4px) 4px 4px; }
+    #reader .r-head .tv-switch { background:color-mix(in srgb, var(--panel) 72%, transparent); -webkit-backdrop-filter:blur(18px) saturate(1.8);
+      backdrop-filter:blur(18px) saturate(1.8); border:1px solid color-mix(in srgb, var(--fg) 9%, transparent); border-radius:22px; padding:3px; }
+    #reader .r-head .tv-switch button { padding:7px 10px; border-radius:18px; font-size:13px; }
+  }
   /* ---------- desktop full-screen mode: the chat fills the screen and reads like a terminal ---------- */
   #termtabs, #r-full, .term-hint { display:none; }
   @media (min-width: 1024px) {
@@ -923,6 +943,8 @@
       <button class="linkbtn" id="r-open" hidden>Open the tab</button>
       <button class="endbtn" id="r-end" hidden>End session</button>
       <button class="linkbtn more" id="r-more" hidden>More</button>
+      <div class="tv-switch" id="r-mode" role="group" aria-label="View" hidden>
+        <button data-mode="chat" aria-pressed="true">Chat</button><button data-mode="terminal" aria-pressed="false">Terminal</button></div>
       <button id="r-full" aria-label="Full screen" title="Full screen (F) · Esc to leave">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button>
       <button class="kebab" id="r-menu" aria-label="Chat menu" aria-haspopup="dialog">
@@ -946,6 +968,12 @@
       <button class="linkbtn" id="r-mute">Mute</button>
     </div>
     <div id="thread"></div>
+    <div id="termbox" aria-label="Terminal"><div class="tv-host"></div></div>
+    <div class="tv-keys" id="tv-keys" role="toolbar" aria-label="Terminal keys">
+      <button data-k="esc">Esc</button><button data-k="tab">Tab</button><button data-k="stab">⇧Tab</button>
+      <button data-k="up" aria-label="Up">↑</button><button data-k="down" aria-label="Down">↓</button>
+      <button data-k="left" aria-label="Left">←</button><button data-k="right" aria-label="Right">→</button>
+      <button data-k="ctrlc">^C</button><button data-k="enter" aria-label="Enter">⏎</button></div>
     <button class="newmsg" id="newmsg" hidden>New messages ↓</button>
     <div id="r-appr" hidden></div>
     <div class="r-compose">
@@ -2499,7 +2527,7 @@ function closeReader() {
 function showReader(sid) {
   const changed = sid !== readingSid;
   readingSid = sid;
-  if (changed) { stepOpen.clear(); syncLive(); syncStatus(); }
+  if (changed) { stepOpen.clear(); syncLive(); syncStatus(); termSync(); }
   $("#reader").hidden = !sid;
   $("#app").classList.toggle("reading", !!sid);
   document.body.classList.toggle("reading", !!sid);
@@ -2521,6 +2549,7 @@ function showReader(sid) {
   if (!touch) setTimeout(() => $("#r-text").focus({ preventScroll:true }), 0);
 }
 function updateReaderHead() {
+  termSync();
   const s = findS(readingSid);
   if (!s) return;
   const k = lane(s);
@@ -2913,7 +2942,7 @@ addEventListener("resize", () => { const p = liveNode.querySelector("pre"); if (
 function placeLive() {  // after every repaint of the thread, put the live block back at its end
   const s = findS(readingSid), th = $("#thread");
   // agents without a transcript (Gemini, Cursor…) already show their screen as a Live block in the thread
-  const show = !!s && liveOn() && s.state === "working" && s.agent !== "shell" && hasTranscript(s);
+  const show = !!s && liveOn() && s.state === "working" && s.agent !== "shell" && hasTranscript(s) && !tvOn();  // hidden in the Terminal view
   if (!show) { liveNode.remove(); return false; }
   liveNode.querySelector(".lv-t").textContent = `Live · ${s.agent_label || (s.agent === "claude-code" ? "Claude Code" : s.agent) || "terminal"}`;
   if (liveNode.parentNode !== th || th.lastElementChild !== liveNode) th.append(liveNode);
@@ -2958,6 +2987,183 @@ async function statusTick() {
 }
 function syncStatus() { clearInterval(statusTimer); $("#r-status").textContent = ""; statusTimer = readingSid ? setInterval(statusTick, 4000) : null; if (readingSid) statusTick(); }
 function syncLive() { clearInterval(liveTimer); liveTimer = readingSid && liveOn() ? setInterval(liveTick, 1000) : null; liveTick(); }
+
+/* ---------- Terminal view: the real tmux screen in xterm.js, typing straight into the pane ----------
+   Chats Hailback started in tmux (s.term) get a Chat | Terminal switch; the choice is stored per device
+   (store "chatmode"). Only Terminal mode opens a stream (GET /api/term/stream), and only while the page is
+   visible. The message box stays below for voice, attachments and the queue. */
+const TV_MONO = 'ui-monospace, "SF Mono", Menlo, monospace';
+const TV_KEYS = { esc:"\x1b", tab:"\t", stab:"\x1b[Z", up:"\x1b[A", down:"\x1b[B", left:"\x1b[D", right:"\x1b[C", ctrlc:"\x03", enter:"\r" };
+const tvMode = () => store.get("chatmode", "chat") === "terminal";
+const tvSkip = new Set();  // chats shown as Chat for now (the view failed or closed); a tap on Terminal clears it
+function tvOn() { return document.body.classList.contains("tview"); }
+const termView = (() => {
+  let term = null, es = null, sid = null, vid = "", ended = false, gen = 0, ro = null, rTimer = null, retryTimer = null, retries = 0;
+  let inBuf = [], inRaf = 0, sending = false, lib = null, cell = null;
+  const host = () => $("#termbox .tv-host");
+  function loadLib() {
+    if (window.Terminal) return Promise.resolve();
+    return lib ||= new Promise((ok, fail) => {
+      const css = Object.assign(document.createElement("link"), { rel:"stylesheet", href:"/vendor/xterm/xterm.css" });
+      const js = Object.assign(document.createElement("script"), { src:"/vendor/xterm/xterm.js" });
+      js.onload = () => window.Terminal ? ok() : fail(new Error("no Terminal"));
+      js.onerror = () => { css.remove(); js.remove(); fail(new Error("load failed")); };
+      document.head.append(css, js);
+    }).catch(e => { lib = null; throw e; });
+  }
+  // the font size and a cell's size in it: 13 px, on narrow screens smaller to fit 80 columns, never under 11 px
+  function measure(fs) {
+    const m = Object.assign(document.createElement("span"), { textContent:"W".repeat(32) });
+    m.style.cssText = `position:absolute;visibility:hidden;white-space:pre;font-family:${TV_MONO};font-size:${fs}px;line-height:normal`;
+    host().append(m);
+    const r = m.getBoundingClientRect(); m.remove();
+    return { fs, w:r.width / 32, h:Math.ceil(r.height) };
+  }
+  function fit() {
+    const h = host(), W = h.clientWidth, H = h.clientHeight;
+    if (!W || !H) return null;
+    let fs = 13;
+    if (!isDesktop()) { const c = measure(13); fs = Math.max(11, Math.min(13, Math.floor(13 * W / (80 * c.w)))); }
+    if (!cell || cell.fs !== fs) cell = measure(fs);
+    return { fs, cols:Math.max(20, Math.floor(W / cell.w)), rows:Math.max(5, Math.floor(H / cell.h)) };
+  }
+  function bytes64(u8) {
+    let s = "";
+    for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+    return btoa(s);
+  }
+  const unb64 = b => Uint8Array.from(atob(b), c => c.charCodeAt(0));
+  function postResize() {
+    if (sid && vid && term) postJSON("/api/term/resize", { sid, vid, cols:term.cols, rows:term.rows });
+  }
+  // typing: gather everything typed in one animation frame into one POST; one POST in flight at a time, in order
+  function queue(u8) {
+    if (!sid || !vid || !u8.length) return;
+    inBuf.push(u8);
+    if (!inRaf) inRaf = requestAnimationFrame(flush);
+  }
+  async function flush() {
+    inRaf = 0;
+    if (sending || !inBuf.length || !sid || !vid) return;
+    const n = inBuf.reduce((a, b) => a + b.length, 0), all = new Uint8Array(n);
+    let o = 0; for (const b of inBuf) { all.set(b, o); o += b.length; }
+    inBuf = []; sending = true;
+    const id = sid, r = await postJSON("/api/term/input", { sid:id, vid, data:bytes64(all) });
+    sending = false;
+    if (!r.ok && id === sid) { setNote(id, { ok:false, text:`Not typed: ${r.error}` }); setTimeout(() => setNote(id, null), 6000); }
+    if (inBuf.length && !inRaf) inRaf = requestAnimationFrame(flush);
+  }
+  const enc = new TextEncoder();
+  function fallback(id, text) {  // back to Chat for this chat, with the reason in the note area
+    close(); tvSkip.add(id);
+    setNote(id, { ok:false, text }); setTimeout(() => notes[id]?.text === text && setNote(id, null), 8000);
+    termSync();
+  }
+  function connect() {
+    const id = sid, g = gen;
+    let hello = false;
+    vid = "";
+    es = new EventSource(`/api/term/stream?sid=${encodeURIComponent(id)}&cols=${term.cols}&rows=${term.rows}`);
+    es.addEventListener("hello", e => { const j = JSON.parse(e.data); vid = j.vid; hello = true; retries = 0; term.reset(); });
+    es.addEventListener("history", e => { term.write(unb64(e.data)); term.write("\r\n"); });
+    es.addEventListener("data", e => term.write(unb64(e.data)));
+    es.addEventListener("end", e => {
+      es.close(); es = null; vid = "";
+      const reason = (() => { try { return JSON.parse(e.data).reason || ""; } catch { return ""; } })();
+      if (/chat ended|isn't in a tmux pane|no longer running/i.test(reason)) { ended = true; term.write("\r\n\x1b[2m· chat ended\x1b[0m\r\n"); }
+      else fallback(id, reason || "The Terminal view closed.");
+    });
+    es.onerror = () => {
+      if (g !== gen || !es) return;
+      es.close(); es = null; vid = "";
+      // never connected: not available (or too many views); dropped later: try again a few times
+      if (!hello || retries >= 3) return fallback(id, "Couldn't open the Terminal view. Showing the chat.");
+      retries++;
+      retryTimer = setTimeout(() => g === gen && connect(), 1500 * retries);
+    };
+  }
+  function resized() {
+    const f = term && fit();
+    if (!f) return;
+    if (f.fs !== term.options.fontSize) term.options.fontSize = f.fs;
+    if (f.cols !== term.cols || f.rows !== term.rows) { term.resize(f.cols, f.rows); postResize(); }
+  }
+  async function open(id) {
+    close(); sid = id;
+    const g = gen;
+    try { await loadLib(); } catch { if (g === gen) fallback(id, "Terminal view couldn't load"); return; }
+    if (g !== gen) return;
+    const f = fit() || { fs:13, cols:80, rows:24 };
+    const cs = getComputedStyle(document.body), v = n => cs.getPropertyValue(n).trim();
+    const pal = ["black","red","green","yellow","blue","magenta","cyan","white"];
+    const theme = { background:v("--bg"), foreground:v("--fg"), cursor:v("--fg"), selectionBackground:v("--line") };
+    ANSI16.forEach((c, i) => theme[i < 8 ? pal[i] : "bright" + pal[i - 8][0].toUpperCase() + pal[i - 8].slice(1)] = c);
+    term = new Terminal({ convertEol:false, scrollback:5000, fontFamily:TV_MONO, fontSize:f.fs, cursorBlink:true, cols:f.cols, rows:f.rows, theme });
+    term.open(host());
+    // tmux asks the outer terminal about itself (device attributes, modes, colours, cursor position); the
+    // answers would go to the pane as typed text, since input goes there, so the emulator stays quiet instead
+    const P = term.parser, quiet = () => true;
+    for (const id of [{ final:"c" }, { prefix:">", final:"c" }, { prefix:"=", final:"c" }, { intermediates:"$", final:"p" },
+                      { prefix:"?", intermediates:"$", final:"p" }, { final:"n" }, { prefix:"?", final:"n" }, { prefix:">", final:"q" }])
+      P.registerCsiHandler(id, quiet);
+    P.registerDcsHandler({ intermediates:"$", final:"q" }, quiet);
+    for (const n of [4, 10, 11, 12]) P.registerOscHandler(n, d => d.includes("?"));
+    // no mouse or focus reports either (tmux turns them on for itself): a click selects, the wheel scrolls
+    const mouse = ps => ps.length > 0 && ps.every(x => [9, 1000, 1001, 1002, 1003, 1004, 1005, 1006, 1015, 1016].includes(x));
+    for (const final of ["h", "l"]) P.registerCsiHandler({ prefix:"?", final }, mouse);
+    term.onData(d => queue(enc.encode(d)));
+    term.onBinary(d => queue(Uint8Array.from(d, c => c.charCodeAt(0) & 255)));
+    // focus or a tap marks this device as the active one: the pane takes its size
+    term.textarea?.addEventListener("focus", () => { document.body.classList.toggle("tv-focus", touch); postResize(); });
+    term.textarea?.addEventListener("blur", () => setTimeout(() => {
+      if (!term || document.activeElement !== term.textarea) document.body.classList.remove("tv-focus"); }, 150));
+    ro = new ResizeObserver(() => { clearTimeout(rTimer); rTimer = setTimeout(resized, 150); });
+    ro.observe($("#termbox"));
+    connect();
+  }
+  function close() {
+    gen++;
+    if (es) { es.close(); es = null; }
+    ro?.disconnect(); ro = null;
+    clearTimeout(rTimer); clearTimeout(retryTimer); cancelAnimationFrame(inRaf);
+    rTimer = retryTimer = null; inRaf = 0; inBuf = []; retries = 0;
+    term?.dispose(); term = null;
+    host().textContent = "";
+    sid = null; vid = ""; ended = false;
+    document.body.classList.remove("tv-focus");
+  }
+  $("#termbox").addEventListener("pointerdown", postResize);
+  // key bar: keep the terminal focused (and the keyboard up) while a key is pressed
+  $("#tv-keys").addEventListener("pointerdown", e => {
+    const b = e.target.closest("[data-k]");
+    e.preventDefault();
+    if (b && term) { queue(enc.encode(TV_KEYS[b.dataset.k])); term.focus(); }
+  });
+  $("#tv-keys").addEventListener("mousedown", e => e.preventDefault());
+  return { open, close, isOpen:() => !!sid, sid:() => sid, ended:() => ended };
+})();
+// Show the switch for tmux chats and open or close the view to match the mode, the chat and the page.
+function termSync() {
+  const s = findS(readingSid), avail = !!s?.term;
+  // a chat that ended keeps its last screen (and the "chat ended" line) until you leave it
+  const kept = !!readingSid && termView.sid() === readingSid && termView.ended() && !document.hidden;
+  const want = kept || (avail && tvMode() && !tvSkip.has(readingSid) && !document.hidden);
+  $("#r-mode").hidden = !avail;
+  $("#r-mode").querySelectorAll("button").forEach(b => b.setAttribute("aria-pressed", String((b.dataset.mode === "terminal") === want)));
+  if (want && termView.sid() !== readingSid) termView.open(readingSid);
+  else if (!want && termView.isOpen()) termView.close();
+  if (tvOn() !== want) {
+    document.body.classList.toggle("tview", want);
+    if (!want) { placeLive(); const th = $("#thread"); th.scrollTop = th.scrollHeight; }
+  }
+}
+$("#r-mode").addEventListener("click", e => {
+  const b = e.target.closest("[data-mode]");
+  if (!b) return;
+  store.set("chatmode", b.dataset.mode); tvSkip.delete(readingSid);
+  termSync();
+});
+document.addEventListener("visibilitychange", termSync);
 
 async function loadThread(force) {
   const sid = readingSid;
