@@ -79,6 +79,46 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Uploads files you pick and types their paths into the open terminal (no Enter), like the web app's paperclip.
+    func attach() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = true
+        panel.canChooseDirectories = false
+        panel.prompt = "Attach"
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        Task {
+            var paths: [String] = []
+            for u in urls {
+                do { paths.append(try await HailbackAPI.shared.upload(u)) }
+                catch { status = "Upload failed: \(error.localizedDescription)"; return }
+            }
+            let text = paths.map { $0.contains(" ") ? "'\($0)'" : $0 }.joined(separator: " ") + " "
+            status = terminal.type(text) ? "Attached \(paths.count) file\(paths.count == 1 ? "" : "s"): the path is in the chat, press Enter to send" : "Open a chat first"
+        }
+    }
+
+    /// Renames a chat (POST /api/mark title); an empty name goes back to the tab's own title.
+    func rename(_ sid: String) {
+        let current = sessions.first { $0.id == sid }?.title ?? ""
+        let alert = NSAlert()
+        alert.messageText = "Rename chat"
+        alert.informativeText = "Leave it empty to use the tab's own title again."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 280, height: 24))
+        field.stringValue = current
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
+        Task {
+            let r = try? await HailbackAPI.shared.post("api/mark", ["sid": sid, "title": name])
+            if r == nil { status = "Couldn't rename: no answer from the server" }
+            refresh()
+        }
+    }
+
     func end(_ sid: String) {
         Task {
             let r = try? await HailbackAPI.shared.post("api/end", ["sid": sid])

@@ -6,7 +6,7 @@ import SwiftUI
 /// GET /api/term/stream (hello, history, data, mode, end) in; /api/term/input, /resize and /wheel out.
 final class TermController: NSObject, TerminalViewDelegate {
     let view: HailTerminalView
-    private(set) var sid = ""
+    private(set) var sid = ""  // the open chat
     private var vid = ""
     private var mode = "local"           // local: own scrollback; mouse / keys: the app in the pane scrolls itself
     private var streamTask: Task<Void, Never>?
@@ -120,6 +120,16 @@ final class TermController: NSObject, TerminalViewDelegate {
     }
 
     // MARK: input (typed keys, paste) -> the pane, in order, one request at a time
+
+    /// Types text into the pane as if typed, without pressing Enter (attached file paths). False when no chat is open.
+    @discardableResult
+    func type(_ text: String) -> Bool {
+        guard !sid.isEmpty else { return false }
+        inBuf.append(contentsOf: Array(text.utf8))
+        flushInput()
+        view.window?.makeFirstResponder(view)
+        return true
+    }
 
     private func flushInput() {
         guard !sending, !vid.isEmpty, !inBuf.isEmpty else { return }
