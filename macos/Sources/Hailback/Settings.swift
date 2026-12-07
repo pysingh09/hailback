@@ -45,12 +45,29 @@ enum Prefs {
             Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false])
     }
 
-    /// In full screen, slide the toolbar away with the menu bar; both come back when the pointer reaches the top.
-    /// macOS resets these options itself when the window leaves full screen.
-    static func applyFullScreenToolbar() {
-        guard NSApp.windows.contains(where: { $0.styleMask.contains(.fullScreen) }) else { return }
-        NSApp.presentationOptions = UserDefaults.standard.bool(forKey: fullScreenHideToolbar)
-            ? [.fullScreen, .autoHideMenuBar, .autoHideToolbar] : [.fullScreen, .autoHideMenuBar]
+    /// macOS only reads the full-screen toolbar setting when a window enters full screen. So a window brought back
+    /// already in full screen at launch, or the setting changed while in full screen, leaves and re-enters it once.
+    private static var reenter: NSWindow?
+
+    static func refreshFullScreen(_ w: NSWindow? = nil) {
+        guard let w = w ?? NSApp.windows.first(where: { $0.styleMask.contains(.fullScreen) }),
+              w.styleMask.contains(.fullScreen), reenter == nil else { return }
+        Store.log("full screen: re-entering so the toolbar setting applies")
+        reenter = w
+        w.toggleFullScreen(nil)
+    }
+
+    static func watchFullScreen() {
+        let nc = NotificationCenter.default
+        nc.addObserver(forName: NSWindow.didExitFullScreenNotification, object: nil, queue: .main) { n in
+            guard let w = n.object as? NSWindow, w === reenter else { return }
+            reenter = nil
+            w.toggleFullScreen(nil)
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+            let fs = NSApp.windows.first(where: { $0.styleMask.contains(.fullScreen) })
+            if UserDefaults.standard.bool(forKey: fullScreenHideToolbar) { refreshFullScreen(fs) }
+        }
     }
 
     static func inQuietHours(_ date: Date = Date()) -> Bool {
@@ -265,7 +282,7 @@ private struct AppearanceTab: View {
                 .pickerStyle(.segmented)
                 .onChange(of: appearance) { _, _ in NSApp.appearance = Theme.nsAppearance; Prefs.notifyTheme() }
                 Toggle("Hide the toolbar in full screen (point at the top edge to show it)", isOn: $hideToolbar)
-                    .onChange(of: hideToolbar) { _, _ in Prefs.applyFullScreenToolbar() }
+                    .onChange(of: hideToolbar) { _, _ in Prefs.refreshFullScreen() }
                 Toggle("Own terminal colours", isOn: $custom).onChange(of: custom) { _, _ in save() }
                 if custom {
                     ColorPicker("Background", selection: $bg, supportsOpacity: false).onChange(of: bg) { _, _ in save() }
