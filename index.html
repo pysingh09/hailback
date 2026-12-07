@@ -3219,8 +3219,10 @@ const termView = (() => {
     wBusy = false;
     if (g !== gen) return;
     wNote(r);
-    if (!r.ok || Date.now() - wAccT > W_STALE) wAcc = 0;  // the gesture ended a while ago: no scrolling on and on
-    else if (r.mode === "local") { term.scrollLines((up ? -n : n) + wAcc); wAcc = 0; }  // nothing was sent: scroll here
+    const stale = Date.now() - wAccT > W_STALE;  // the gesture ended a while ago: drop what's left, no scrolling on and on
+    if (!r.ok) wAcc = 0;
+    else if (r.mode === "local") { term.scrollLines((up ? -n : n) + (stale ? 0 : wAcc)); wAcc = 0; }  // nothing was sent: scroll here
+    else if (stale) wAcc = 0;
     if (wAcc && !wRaf) wRaf = requestAnimationFrame(wFlush);
   }
   let wLast = null, wLastR = true;
@@ -3230,7 +3232,7 @@ const termView = (() => {
     // never to xterm on its alternate screen (the xterm-256color fallback): with no scrollback there, it turns
     // the wheel into arrow keys, which would be typed into the pane. Nothing to scroll on the page then.
     if (term.buffer.active.type !== "normal") { if (!e.ctrlKey) e.preventDefault(); if (e.ctrlKey || !vid) return (wLastR = false); }
-    else if (e.ctrlKey || !e.deltaY || !vid || (wMode === "local" && wFresh())) return (wLastR = true);  // pinch zoom, sideways, not connected
+    else if (e.ctrlKey || !e.deltaY || !vid || wMode === "local") return (wLastR = true);  // pinch zoom, sideways, not connected, a shell (the stream says when that changes)
     if (!e.deltaY) return (wLastR = false);
     wLastR = false;
     e.preventDefault();

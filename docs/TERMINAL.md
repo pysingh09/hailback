@@ -112,10 +112,10 @@ per pane from tmux's flags (`#{alternate_on}`, `#{mouse_any_flag}`, `#{mouse_but
 - **local**: the normal screen (a shell): nothing is sent, and the page scrolls its own scrollback.
 
 The stream's `hello` carries the pane's mode, and a `mode` event follows when it changes (checked at most twice
-a second, after output: the private terminal type shows no screen switch). The page also keeps each wheel
-answer for 1.5 s. Pixel wheel deltas count one line per 40 px (about 3 per mouse notch); one POST per animation
+a second, after output: the private terminal type shows no screen switch), so in **local** mode the wheel stays
+in the page without asking the server. Pixel wheel deltas count one line per 40 px (about 3 per mouse notch); one POST per animation
 frame, one in flight, at most 20 lines each, and lines still waiting 250 ms after the gesture's last move are
-dropped. A drag on a phone sends one line per cell height (drag down = earlier), with no momentum.
+dropped (the lines of a request answered "local" are always scrolled in the page). A drag on a phone sends one line per cell height (drag down = earlier), with no momentum.
 Clicks, motion and focus reports are still never passed on.
 
 In **mouse** and **keys** mode the browser terminal shows exactly the live screen: xterm keeps no scrollback of

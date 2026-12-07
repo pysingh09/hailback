@@ -77,7 +77,7 @@ finally:
 print("terminal mirror primitives: ok")
 
 # ---- HTTP part: the stream, input and resize endpoints of server.py, against a private tmux server ----
-import base64, http.client, json, socket, threading  # noqa: E402
+import base64, http.client, json, queue, socket, threading  # noqa: E402
 from unittest.mock import patch  # noqa: E402
 
 os.environ.pop("TMUX", None)
@@ -333,19 +333,28 @@ def wheel_view(name, cmd):
     r = get(f"/api/term/stream?sid={WSID}&cols=100&rows=30")
     assert r.status == 200, r.status
     ev = events(r)
-    LAST["hello"], LAST["ev"] = json.loads(next(ev)[1]), ev
+    LAST["hello"], LAST["q"] = json.loads(next(ev)[1]), queue.Queue()
+
+    def pump(ev=ev, q=LAST["q"]):  # the rest of the stream, read on its own thread so a wait can time out
+        try:
+            for item in ev:
+                q.put(item)
+        except Exception:  # the test closed the stream
+            pass
+    threading.Thread(target=pump, daemon=True).start()
     return t, r, LAST["hello"]["vid"]
 
 
 def next_mode(secs=10):
     """The next "mode" event on the latest wheel_view's stream (None if none comes in `secs`)."""
     end = time.time() + secs
-    for name, data in LAST["ev"]:
+    while True:
+        try:
+            name, data = LAST["q"].get(timeout=max(0.01, end - time.time()))
+        except queue.Empty:
+            return None
         if name == "mode":
             return json.loads(data)["mode"]
-        if time.time() > end:
-            return None
-    return None
 
 
 httpd = None
