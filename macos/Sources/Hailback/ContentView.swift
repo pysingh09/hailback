@@ -83,6 +83,7 @@ struct ContentView: View {
             }
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)  // the strip stays at the top
+          .toolbarBackground(.visible, for: .windowToolbar)  // solid when it slides down over the tabs in full screen
         }
     }
 
