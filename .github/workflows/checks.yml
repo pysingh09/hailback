@@ -65,6 +65,7 @@ jobs:
         run: |
           command -v tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq tmux)
           python tools/test_tmux.py
+          python tools/test_term_mirror.py
       - name: Access and pairing regression checks
         run: python tools/test_access.py
 
@@ -132,7 +133,7 @@ jobs:
       - name: Agent CLIs recognised (macOS system Python)
         run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py && /usr/bin/python3 tools/test_submit_check.py && /usr/bin/python3 tools/test_queued_prompt.py
       - name: tmux backend on macOS
-        run: (command -v tmux || brew install tmux) && /usr/bin/python3 tools/test_tmux.py
+        run: (command -v tmux || brew install tmux) && /usr/bin/python3 tools/test_tmux.py && /usr/bin/python3 tools/test_term_mirror.py
 
   starts-elsewhere:
     name: Starts on ${{ matrix.os }} (no crash)
