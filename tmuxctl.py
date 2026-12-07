@@ -149,7 +149,7 @@ def new_session(name, folder, command, cols=200, rows=50):
     return out if out.startswith("/dev/") else ""
 
 
-# ---- Terminal view: a read-only tmux client on a pty whose raw bytes are mirrored in the browser ----
+# ---- Terminal view: a watch-only tmux client on a pty whose raw bytes are mirrored in the browser ----
 
 def viewer_supported():
     """tmux >= 3.2 is installed and a pty is available (not Windows)."""
@@ -254,6 +254,8 @@ class Viewer:
         if not p or not b:
             return None
         env = dict(os.environ, TERM="hailback" if terminfo else "xterm-256color")
+        env.pop("TMUX", None)  # tmux refuses to attach "nested" when these are inherited from a pane
+        env.pop("TMUX_PANE", None)
         if terminfo:
             env["TERMINFO"] = terminfo
         try:
@@ -307,6 +309,12 @@ class Viewer:
         except OSError:
             pass
         try:
-            os.waitpid(self.pid, 0)
+            end = time.time() + 1.0
+            while os.waitpid(self.pid, os.WNOHANG)[0] == 0:
+                if time.time() > end:
+                    os.kill(self.pid, signal.SIGKILL)
+                    os.waitpid(self.pid, 0)
+                    break
+                time.sleep(0.02)
         except OSError:
             pass
