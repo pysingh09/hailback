@@ -21,14 +21,17 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 - Each chat started with **New Chat** (⌘N, in tmux) opens as a terminal: you type, paste, approve menus and scroll
   right there. Chats in plain Terminal tabs are listed but have no live view.
 - **End Chat** ends the chat and closes the Terminal tab New chat opened.
-- A strip of chats across the top shows each chat's status and which need you, so you can switch with the sidebar
-  closed. When a chat asks something (a permission, a question, a menu), its choices show as buttons (⌘1–⌘9).
+- Safari-style tabs across the top, one per chat: status dot, name, an orange badge on the ones that need you. Tabs
+  share the width (120–240 pt; the row scrolls past that), ✕ on hover ends the chat (asks first), **+** starts one.
+  So you can switch with the sidebar closed. When a chat asks something (a permission, a question, a menu), its choices show as buttons (⌘1–⌘9).
 - **Rename** (⌘R, or right-click a chat) gives a chat your own name; empty goes back to the tab's title.
 - **Attach File** (⌘O) uploads files and types their paths into the chat (no Enter).
-- **End Chat** (⇧⌘W, toolbar ⓧ, or right-click a chat in the list or the top strip) asks first, then stops the agent
+- **End Chat** (⇧⌘W, toolbar ⓧ, or right-click a chat in the list or a tab, or a tab's ✕) asks first, then stops the agent
   and closes its tab; works for plain Terminal tab chats too.
 - Appearance (Settings): follow system, light or dark; soft low-glare colours (no pure black/white), terminal text
   size, steady or blinking cursor. Short fades when switching; none with Reduce Motion.
+- Full screen (⌃⌘F): the toolbar hides and slides down with the menu bar when the pointer reaches the top edge
+  (switch off in Settings → Appearance). The tabs stay visible.
 - Notifications when a chat needs you (sound: Glass) or finishes (sound: Hero), each switchable, with quiet hours
   (banner, no sound), in Settings (⌘,). ⌥Space brings Hailback forward on the chat that needs you. Open at login.
 - Notifications need the app signed with a real certificate: `build-app.sh` uses your Apple Development (or
@@ -39,11 +42,11 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 
 - **General:** server address (with a connection test), chat list refresh rate, open at login, ⌥Space, menu bar item,
   Dock badge.
-- **Chats:** chat strip on/off, show idle chats, sort by recent or name, ask before ending, New Chat's agent and folder
+- **Chats:** chat tabs on/off, show idle chats, sort by recent or name, ask before ending, New Chat's agent and folder
   (or ask each time).
 - **Notifications:** needs-you and finished on/off, a sound for each (any macOS system sound, with preview), also while
   Hailback is in front, quiet hours.
-- **Appearance:** follow system / light / dark, your own terminal background and text colours, any installed
+- **Appearance:** follow system / light / dark, hide the toolbar in full screen, your own terminal background and text colours, any installed
   monospaced font, text size, cursor bar / block / underline, blinking.
 - **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps, refresh rate for plain Terminal tabs.
 

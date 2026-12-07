@@ -179,7 +179,7 @@ private struct ChatsTab: View {
     var body: some View {
         Form {
             Section("List") {
-                Toggle("Show the chat strip across the top", isOn: $showStrip)
+                Toggle("Show chat tabs across the top", isOn: $showStrip)
                 Toggle("Show idle chats", isOn: $showIdle)
                 Picker("Sort", selection: $sort) { Text("Most recent first").tag("activity"); Text("By name").tag("name") }
                 Toggle("Ask before ending a chat", isOn: $confirmEnd)
