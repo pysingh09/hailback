@@ -57,38 +57,37 @@ final class TermController: NSObject, TerminalViewDelegate {
 
     private func connect(attempt: Int) {
         let sid = self.sid
+        Store.log("term \(sid.prefix(8)): connect attempt \(attempt)")
         let term = view.terminalDimensions
         let req = HailbackAPI.shared.termStreamRequest(sid: sid, cols: term.cols, rows: term.rows)
         streamTask = Task { [weak self] in
             var ended = false
             do {
+                let t0 = Date()
                 let (bytes, resp) = try await HailbackAPI.shared.streamSession.bytes(for: req)
+                Store.log("term \(sid.prefix(8)): answered \((resp as? HTTPURLResponse)?.statusCode ?? 0) in \(Int(Date().timeIntervalSince(t0) * 1000)) ms")
                 if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
                     await MainActor.run { self?.onStatus?(h.statusCode == 404 ? "This chat has no terminal view (start it with New chat)." : "The server answered \(h.statusCode).") }
                     return
                 }
-                var event = "", data = "", line: [UInt8] = []
-                for try await b in bytes {
+                // one "event:" line then one "data:" line per event (the server never splits data); comments (": k")
+                // are keep-alives. Read whole lines: per-byte reading stalled inside the app.
+                var event = ""
+                for try await l in bytes.lines {
                     if Task.isCancelled { return }
-                    if b != 0x0A { line.append(b); continue }
-                    if line.last == 0x0D { line.removeLast() }
-                    let l = String(decoding: line, as: UTF8.self)
-                    line.removeAll(keepingCapacity: true)
-                    if l.isEmpty {
-                        if !event.isEmpty || !data.isEmpty {
-                            let (e, d) = (event.isEmpty ? "message" : event, data)
-                            if e == "end" { ended = true }
-                            await MainActor.run { self?.handle(event: e, data: d, sid: sid) }
-                        }
-                        event = ""; data = ""
-                    } else if l.hasPrefix("event:") {
+                    if l.hasPrefix("event:") {
                         event = l.dropFirst(6).trimmingCharacters(in: .whitespaces)
                     } else if l.hasPrefix("data:") {
-                        data += (data.isEmpty ? "" : "\n") + l.dropFirst(5).trimmingCharacters(in: .init(charactersIn: " "))
+                        let (e, d) = (event.isEmpty ? "message" : event, String(l.dropFirst(5)).trimmingCharacters(in: .whitespaces))
+                        event = ""
+                        if e == "end" { ended = true }
+                        await MainActor.run { self?.handle(event: e, data: d, sid: sid) }
                     }
                 }
+                Store.log("term \(sid.prefix(8)): stream closed by the server")
             } catch {
                 if Task.isCancelled { return }
+                Store.log("term \(sid.prefix(8)): stream error \(error.localizedDescription)")
             }
             if !ended, !Task.isCancelled, attempt < 3 {  // dropped: try again shortly, like the web view
                 try? await Task.sleep(nanoseconds: UInt64(1_000_000_000 * (attempt + 1)))
@@ -97,8 +96,13 @@ final class TermController: NSObject, TerminalViewDelegate {
         }
     }
 
+    private var fed = 0
     @MainActor private func handle(event: String, data: String, sid: String) {
-        guard sid == self.sid else { return }
+        guard sid == self.sid else { Store.log("term: dropped \(event) for old chat"); return }
+        if event != "data" || fed < 3 {
+            Store.log("term \(sid.prefix(8)): \(event) \(data.count) chars, view \(Int(view.bounds.width))x\(Int(view.bounds.height)) dims \(view.terminalDimensions.cols)x\(view.terminalDimensions.rows)")
+        }
+        if event == "data" { fed += 1 }
         switch event {
         case "hello":
             let j = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] ?? [:]
