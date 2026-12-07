@@ -3057,11 +3057,23 @@ const termView = (() => {
   function postResize() {
     if (sid && vid && term) postJSON("/api/term/resize", { sid, vid, cols:term.cols, rows:term.rows });
   }
-  // typing: gather everything typed in one animation frame into one POST; one POST in flight at a time, in order
+  // typing: gather everything typed in one animation frame into one POST; one POST in flight at a time, in order.
+  // Keys typed before the stream's hello (no vid yet, or while reconnecting) wait here and go once it arrives.
   function queue(u8) {
-    if (!sid || !vid || !u8.length) return;
+    if (!sid || ended || !u8.length) return;
     inBuf.push(u8);
-    if (!inRaf) inRaf = requestAnimationFrame(flush);
+    if (vid && !inRaf) inRaf = requestAnimationFrame(flush);
+  }
+  function noteNotTyped(id, why) {
+    const text = `Not typed: ${why}`;
+    setNote(id, { ok:false, text }); setTimeout(() => notes[id]?.text === text && setNote(id, null), 8000);
+  }
+  // the view can't take the waiting keys any more: forget them, and say so (true if there were any)
+  function dropInput(id, why) {
+    const had = inBuf.length > 0;
+    inBuf = []; cancelAnimationFrame(inRaf); inRaf = 0;
+    if (had && id) noteNotTyped(id, why);
+    return had;
   }
   async function flush() {
     inRaf = 0;
@@ -3071,13 +3083,14 @@ const termView = (() => {
     inBuf = []; sending = true;
     const id = sid, r = await postJSON("/api/term/input", { sid:id, vid, data:bytes64(all) });
     sending = false;
-    if (!r.ok && id === sid) { setNote(id, { ok:false, text:`Not typed: ${r.error}` }); setTimeout(() => setNote(id, null), 6000); }
-    if (inBuf.length && !inRaf) inRaf = requestAnimationFrame(flush);
+    if (!r.ok && id === sid) noteNotTyped(id, r.error);
+    if (inBuf.length && vid && !inRaf) inRaf = requestAnimationFrame(flush);
   }
   const enc = new TextEncoder();
   function fallback(id, text) {  // back to Chat for this chat, with the reason in the note area
-    close(); tvSkip.add(id);
-    setNote(id, { ok:false, text }); setTimeout(() => notes[id]?.text === text && setNote(id, null), 8000);
+    const lost = dropInput(null, ""); close(); tvSkip.add(id);
+    if (lost) noteNotTyped(id, text);
+    else { setNote(id, { ok:false, text }); setTimeout(() => notes[id]?.text === text && setNote(id, null), 8000); }
     termSync();
   }
   function connect() {
@@ -3085,13 +3098,17 @@ const termView = (() => {
     let hello = false;
     vid = "";
     es = new EventSource(`/api/term/stream?sid=${encodeURIComponent(id)}&cols=${term.cols}&rows=${term.rows}`);
-    es.addEventListener("hello", e => { const j = JSON.parse(e.data); vid = j.vid; hello = true; retries = 0; term.reset(); });
+    es.addEventListener("hello", e => {
+      const j = JSON.parse(e.data); vid = j.vid; hello = true; retries = 0; term.reset();
+      if (inBuf.length && !inRaf) inRaf = requestAnimationFrame(flush);  // keys typed while it connected
+    });
     es.addEventListener("history", e => { term.write(unb64(e.data)); term.write("\r\n"); });
     es.addEventListener("data", e => term.write(unb64(e.data)));
     es.addEventListener("end", e => {
       es.close(); es = null; vid = "";
       const reason = (() => { try { return JSON.parse(e.data).reason || ""; } catch { return ""; } })();
-      if (/chat ended|isn't in a tmux pane|no longer running/i.test(reason)) { ended = true; term.write("\r\n\x1b[2m· chat ended\x1b[0m\r\n"); }
+      if (/chat ended|isn't in a tmux pane|no longer running/i.test(reason)) {
+        ended = true; dropInput(id, reason); term.write("\r\n\x1b[2m· chat ended\x1b[0m\r\n"); }
       else fallback(id, reason || "The Terminal view closed.");
     });
     es.onerror = () => {
@@ -3143,6 +3160,7 @@ const termView = (() => {
     connect();
   }
   function close() {
+    dropInput(sid, "the Terminal view closed.");
     gen++;
     if (es) { es.close(); es = null; }
     ro?.disconnect(); ro = null;
