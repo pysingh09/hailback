@@ -79,7 +79,13 @@ it stops; falls back to a Startup-folder shortcut), `windows\run-server.pyw` (no
 Chats Hailback started in tmux get a **Chat | Terminal** switch in the chat header. Terminal is a byte-exact
 mirror of the pane, drawn by xterm.js in the page (served from `vendor/xterm/`, no CDN): colours, diffs, the
 spinner, the input box and the mode line look the same as in `tmux attach`. What you type goes straight into
-the pane, like the keyboard at the Mac. The message box stays under it for voice, attachments and the queue.
+the pane, like the keyboard at the Mac.
+
+In Terminal mode the message box is replaced by a floating mic / file button at the bottom right of the
+terminal, above its input box. It types into the terminal without pressing Enter, through the same input path
+as your keys: the mic types what you said (hold to talk, or tap to start and tap again to stop), the paperclip
+uploads a file and types its path (quoted if it has spaces). Check it, then press Enter. If the view isn't
+connected, the text goes to the message box in Chat instead, with a "Not typed" note. Chat mode is unchanged.
 
 ### How it works
 

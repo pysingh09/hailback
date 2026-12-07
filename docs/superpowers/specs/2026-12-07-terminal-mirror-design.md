@@ -50,7 +50,9 @@ progress line, the input box and its suggestion, the scrollback, and direct keys
 4. **Fit the device:** the pane is resized to the viewing device's size, and the agent re-wraps. If two devices
    (or a Mac Terminal attached with `tmux attach`) watch at once, the most recently active one sets the size
    (tracked by Hailback; see Size below). When nobody views it in the app, the Mac tab's own size applies.
-5. **Message box stays** under the Terminal view (voice, attachments, queue).
+5. **In Terminal mode the message box is replaced by a floating mic / file button** that types into the terminal
+   without Enter (voice: the transcript; file: the uploaded path). The terminal has its own input line, and typing
+   into a busy Claude Code queues natively. Chat mode keeps the message box.
 
 ## Approaches considered
 
@@ -118,9 +120,9 @@ progress line, the input box and its suggestion, the scrollback, and direct keys
   The stream closes when the page is hidden (`visibilitychange`) and reopens when it's shown.
 - On open: write the `history` event into the emulator, then stream. Typing, paste and keys go to
   `/api/term/input`. On the phone: a key bar (Esc, Tab, Shift-Tab, arrows, Ctrl-C, Enter) above the keyboard.
-- **The message box stays below the terminal** (decision 5): tap the terminal to type keys straight in, or
-  use the box for voice, attachments and queued messages, which keep going through `/api/send` and the queue
-  as today. The key bar shows only while the terminal has focus.
+- **The message box is replaced by a floating mic / file button** (decision 5): tap the terminal to type keys
+  straight in; the floater types a voice transcript or an uploaded file's path into the terminal without Enter,
+  through the same `/api/term/input` queue. The key bar shows only while the terminal has focus.
 - If the emulator fails to load, show the existing live strip instead.
 
 ### Tests and checks
