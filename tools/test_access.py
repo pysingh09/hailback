@@ -98,6 +98,8 @@ with tempfile.TemporaryDirectory() as directory, patch.object(server, "STATE_FIL
                     assert status == 200 and json.loads(body)["ok"]
                     assert deliver.call_args.kwargs["endpoint"] == subscription["endpoint"]
                 assert "key" not in json.loads(call("GET", "/api/endpoints", paired)[2])
+                with patch.dict(server.CONFIG, {"public_url": "https://dash.example.com/x"}):  # the phone app's fallback
+                    assert json.loads(call("GET", "/api/endpoints", paired)[2])["public"]["url"] == "https://dash.example.com"
                 assert call("GET", "/api/devices", paired)[0] == 404
                 devices = json.loads(call("GET", "/api/devices", local)[2])
                 assert call("POST", "/api/devices/revoke", local, devices[0])[0] == 200
