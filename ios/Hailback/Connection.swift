@@ -1,7 +1,8 @@
 import Foundation
 import Network
 import SwiftUI
-import WebKit
+import AuthenticationServices
+import UIKit
 
 /// Which address of the Mac the app talks to. The server lists its addresses (GET /api/endpoints: the direct
 /// Wi-Fi / Tailscale ones in the order they're configured, then the public Cloudflare one); the app uses the first
@@ -196,56 +197,57 @@ final class Connection: ObservableObject {
         if let c = HTTPCookie(properties: props) { store.setCookie(c) }
     }
 
-    /// After the Cloudflare Access login in the web view: hand its cookies to the app's own requests.
-    func adoptWebCookies(_ cookies: [HTTPCookie]) {
-        cookies.forEach { HTTPCookieStorage.shared.setCookie($0) }
-        Task { await choose() }
-    }
-}
+    @Published var signInError: String?
+    private var authSession: ASWebAuthenticationSession?
+    private let anchor = Anchor()
 
-/// Signs in to Cloudflare Access once (the same login page as in Safari), so the app can use the public address
-/// when it's away from Wi-Fi. Closes itself when the Access cookie arrives.
-struct AccessLoginView: View {
-    let url: URL
-    let done: ([HTTPCookie]) -> Void
-    @Environment(\.dismiss) private var dismiss
-
-    var body: some View {
-        NavigationStack {
-            AccessWeb(url: url) { cookies in done(cookies); dismiss() }
-                .ignoresSafeArea(edges: .bottom)
-                .navigationTitle("Sign in to Cloudflare")
-                .navigationBarTitleDisplayMode(.inline)
-                .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } } }
-        }
-    }
-}
-
-private struct AccessWeb: UIViewRepresentable {
-    let url: URL
-    let found: ([HTTPCookie]) -> Void
-
-    func makeCoordinator() -> Coordinator { Coordinator(found: found) }
-
-    func makeUIView(context: Context) -> WKWebView {
-        let w = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-        w.navigationDelegate = context.coordinator
-        w.load(URLRequest(url: url))
-        return w
-    }
-    func updateUIView(_ v: WKWebView, context: Context) {}
-
-    final class Coordinator: NSObject, WKNavigationDelegate {
-        let found: ([HTTPCookie]) -> Void
-        private var sent = false
-        init(found: @escaping ([HTTPCookie]) -> Void) { self.found = found }
-
-        func webView(_ w: WKWebView, didFinish navigation: WKNavigation!) {
-            w.configuration.websiteDataStore.httpCookieStore.getAllCookies { [weak self] cookies in
-                guard let self, !self.sent else { return }
-                let access = cookies.filter { $0.name == "CF_Authorization" }
-                if !access.isEmpty { self.sent = true; DispatchQueue.main.async { self.found(access) } }
+    /// Cloudflare Access sign-in in Apple's sign-in sheet, which shares Safari's cookies: if you're already signed in
+    /// to the dashboard in Safari it goes straight through (and Google sign-in works, unlike in an in-app web view).
+    /// The server's /app/access-done hands the Access token back as hailback://access?state=…&token=…; the app keeps
+    /// it as the CF_Authorization cookie for that address.
+    func signIn(to base: URL) {
+        signInError = nil
+        let state = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        guard var c = URLComponents(url: base.appendingPathComponent("app/access-done"), resolvingAgainstBaseURL: false) else { return }
+        c.queryItems = [.init(name: "state", value: state)]
+        guard let url = c.url, let host = base.host else { return }
+        let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "hailback") { [weak self] cb, err in
+            Task { @MainActor in
+                guard let self else { return }
+                self.authSession = nil
+                if let err = err as? ASWebAuthenticationSessionError, err.code == .canceledLogin { return }
+                let q = cb.flatMap { URLComponents(url: $0, resolvingAgainstBaseURL: false)?.queryItems } ?? []
+                guard q.first(where: { $0.name == "state" })?.value == state,
+                      let token = q.first(where: { $0.name == "token" })?.value, !token.isEmpty else {
+                    self.signInError = err?.localizedDescription ?? "Cloudflare didn't sign you in. Try again."
+                    return
+                }
+                var props: [HTTPCookiePropertyKey: Any] = [.name: "CF_Authorization", .value: token, .domain: host, .path: "/", .secure: "TRUE"]
+                if let exp = Self.expiry(token) { props[.expires] = exp }
+                if let ck = HTTPCookie(properties: props) { HTTPCookieStorage.shared.setCookie(ck) }
+                await self.choose()
             }
+        }
+        s.presentationContextProvider = anchor
+        s.prefersEphemeralWebBrowserSession = false  // share Safari's sign-in
+        authSession = s
+        if !s.start() { signInError = "Couldn't open the sign-in sheet." }
+    }
+
+    /// The token's own expiry (exp claim), so the cookie lasts as long as the Access session.
+    private static func expiry(_ jwt: String) -> Date? {
+        let parts = jwt.split(separator: ".")
+        guard parts.count == 3 else { return nil }
+        var b = String(parts[1]).replacingOccurrences(of: "-", with: "+").replacingOccurrences(of: "_", with: "/")
+        b += String(repeating: "=", count: (4 - b.count % 4) % 4)
+        guard let d = Data(base64Encoded: b), let j = try? JSONSerialization.jsonObject(with: d) as? [String: Any],
+              let exp = j["exp"] as? Double else { return nil }
+        return Date(timeIntervalSince1970: exp)
+    }
+
+    private final class Anchor: NSObject, ASWebAuthenticationPresentationContextProviding {
+        func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
+            UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first ?? ASPresentationAnchor()
         }
     }
 }

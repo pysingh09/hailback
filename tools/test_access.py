@@ -69,6 +69,15 @@ with tempfile.TemporaryDirectory() as directory, patch.object(server, "STATE_FIL
             try:
                 assert call("GET", "/", local)[0] == 200
                 assert call("GET", "/api/ping", remote)[0] == 401
+                # the iPhone app's Cloudflare sign-in hand-off: only a verified Access token, only to the app's scheme
+                st = "s" * 20
+                with patch.object(server, "access_ok", side_effect=lambda jwt: jwt == "test-assertion"):
+                    conn = http.client.HTTPConnection("127.0.0.1", httpd.server_port, timeout=5)
+                    conn.request("GET", f"/app/access-done?state={st}", None, {**remote, "Cf-Ray": "t", "Cf-Access-Jwt-Assertion": "test-assertion"})
+                    r = conn.getresponse(); r.read(); conn.close()
+                    assert r.status == 302 and r.getheader("Location") == f"hailback://access?state={st}&token=test-assertion"
+                    assert call("GET", f"/app/access-done?state={st}", {**remote, "Cf-Access-Jwt-Assertion": "forged"})[0] == 403
+                    assert call("GET", "/app/access-done?state=x", {**remote, "Cf-Access-Jwt-Assertion": "test-assertion"})[0] == 403
                 assert call("POST", "/api/pair/create", remote, {"origin": "https://test.invalid"})[0] == 403
                 status, _, body = call("POST", "/api/pair/create", local, {"origin": "https://test.invalid"})
                 assert status == 200
