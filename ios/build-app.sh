@@ -15,7 +15,7 @@ xcodebuild -project Hailback.xcodeproj -scheme Hailback -configuration Release -
 APP=build/Build/Products/Release-iphoneos/Hailback.app
 echo "built $APP (team $TEAM)"
 if [ "${1:-}" = "--install" ]; then
-  DEV="${HB_DEVICE:-$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && /(available|connected)/ {for(i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{25,36}$/) {print $i; exit}}')}"
+  DEV="${HB_DEVICE:-$(xcrun devicectl list devices 2>/dev/null | awk '/iPhone/ && !/simulated/ && / (available|connected) / {for(i=1;i<=NF;i++) if ($i ~ /^[0-9A-F-]{25,36}$/) {print $i; exit}}')}"
   [ -n "$DEV" ] || { echo "no iPhone found: connect it (unlocked, trusted), or set HB_DEVICE"; exit 1; }
   xcrun devicectl device install app --device "$DEV" "$APP"
   xcrun devicectl device process launch --device "$DEV" "$(defaults read "$PWD/$APP/Info" CFBundleIdentifier)" || true

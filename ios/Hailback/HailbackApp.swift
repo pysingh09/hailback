@@ -10,6 +10,9 @@ struct HailbackApp: App {
             RootView()
                 .environmentObject(store)
                 .onChange(of: phase) { _, p in store.active = p == .active }
+                #if DEBUG
+                .task { if let l = UserDefaults.standard.string(forKey: "hbPair"), !store.paired { await store.pair(link: l) } }  // simulator testing
+                #endif
         }
     }
 }
