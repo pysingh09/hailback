@@ -12,8 +12,10 @@ struct ApprovalBar: View {
             VStack(alignment: .leading, spacing: 6) {
                 Text(content.title).font(.callout.weight(.semibold)).lineLimit(3)
                 if let d = content.detail { Text(d).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2) }
-                HStack(spacing: 6) {
-                    ForEach(0..<content.options.count, id: \.self) { i in optionButton(content.options[i], number: i + 1) }
+                ScrollView(.horizontal, showsIndicators: false) {  // long option lists scroll on a phone
+                    HStack(spacing: 6) {
+                        ForEach(0..<content.options.count, id: \.self) { i in optionButton(content.options[i], number: i + 1) }
+                    }
                 }
                 if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.red) }
             }

@@ -205,14 +205,3 @@ final class Store: ObservableObject {
         }
     }
 }
-
-extension HailbackAPI {
-    /// The current id of a chat opened by an id it had while starting (GET /api/resolve).
-    func resolve(_ sid: String) async throws -> String? {
-        var c = URLComponents(url: base.appendingPathComponent("api/resolve"), resolvingAgainstBaseURL: false)!
-        c.queryItems = [.init(name: "sid", value: sid)]
-        let (data, resp) = try await URLSession.shared.data(from: c.url!)
-        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
-        return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["sid"] as? String
-    }
-}
