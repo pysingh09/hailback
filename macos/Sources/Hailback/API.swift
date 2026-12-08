@@ -47,7 +47,7 @@ struct PendingTool: Decodable, Hashable {
     let questions: [Question]?
 }
 
-private struct SessionsResponse: Decodable { let sessions: [Session] }
+private struct SessionsResponse: Decodable { let sessions: [Session]; let phone_open: Bool? }
 
 /// One address of the server (GET /api/endpoints): a direct one (Wi-Fi, Tailscale) or the public one.
 struct ServerAddress: Codable, Hashable, Identifiable {
@@ -62,6 +62,9 @@ private struct EndpointsResponse: Decodable { let endpoints: [ServerAddress]; le
 /// Origin (the server's guard) and a one-time X-Hb-Req key, so a retried request is never done twice.
 final class HailbackAPI: @unchecked Sendable {
     static let shared = HailbackAPI()
+
+    /// The phone app was on screen at the last poll (you're using it there).
+    var phoneOpen = false
 
     /// The iPhone app's chosen address (Wi-Fi, Tailscale or Cloudflare); nil = the paired address.
     var baseOverride: URL?
@@ -91,9 +94,15 @@ final class HailbackAPI: @unchecked Sendable {
     }()
 
     func sessions() async throws -> [Session] {
-        let (data, resp) = try await session.data(from: base.appendingPathComponent("api/sessions"))
+        var req = URLRequest(url: base.appendingPathComponent("api/sessions"))
+        #if os(macOS)
+        req.setValue("mac-app", forHTTPHeaderField: "X-Hb-Client")  // the app shows its own notifications here
+        #endif
+        let (data, resp) = try await session.data(for: req)
         try check(resp)
-        return try JSONDecoder().decode(SessionsResponse.self, from: data).sessions
+        let r = try JSONDecoder().decode(SessionsResponse.self, from: data)
+        phoneOpen = r.phone_open ?? false
+        return r.sessions
     }
 
     @discardableResult
@@ -109,6 +118,22 @@ final class HailbackAPI: @unchecked Sendable {
     }
 
     /// Uploads a file to this computer (POST /api/upload); returns the path it was saved at.
+    /// A voice recording -> text (POST /api/transcribe, Whisper on the server's computer).
+    func transcribe(_ audio: Data) async throws -> String {
+        var req = URLRequest(url: base.appendingPathComponent("api/transcribe"))
+        req.httpMethod = "POST"
+        guarded(&req)
+        req.setValue("audio/mp4", forHTTPHeaderField: "Content-Type")
+        req.timeoutInterval = 150
+        let (data, resp) = try await session.upload(for: req, from: audio)
+        try check(resp)
+        let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard j["ok"] as? Bool == true, let text = j["text"] as? String else {
+            throw NSError(domain: "Hailback", code: 0, userInfo: [NSLocalizedDescriptionKey: j["error"] as? String ?? "couldn't turn that into text"])
+        }
+        return text
+    }
+
     func upload(_ url: URL) async throws -> String {
         var req = URLRequest(url: base.appendingPathComponent("api/upload"))
         req.httpMethod = "POST"
@@ -126,9 +151,11 @@ final class HailbackAPI: @unchecked Sendable {
     }
 
     /// The live Server-Sent Events stream of a chat's terminal (GET /api/term/stream).
-    func termStreamRequest(sid: String, cols: Int, rows: Int) -> URLRequest {
+    /// fg / bg (rrggbb): the view's colours, so programs in the chat that ask (Claude Code's "auto" theme) see them.
+    func termStreamRequest(sid: String, cols: Int, rows: Int, fg: String? = nil, bg: String? = nil) -> URLRequest {
         var c = URLComponents(url: base.appendingPathComponent("api/term/stream"), resolvingAgainstBaseURL: false)!
         c.queryItems = [.init(name: "sid", value: sid), .init(name: "cols", value: String(cols)), .init(name: "rows", value: String(rows))]
+            + (fg.map { [.init(name: "fg", value: $0)] } ?? []) + (bg.map { [.init(name: "bg", value: $0)] } ?? [])
         var req = URLRequest(url: c.url!)
         req.timeoutInterval = 3600
         req.setValue("text/event-stream", forHTTPHeaderField: "Accept")

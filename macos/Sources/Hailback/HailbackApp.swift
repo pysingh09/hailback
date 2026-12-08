@@ -24,6 +24,10 @@ struct HailbackApp: App {
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Chat…") { store.newChat() }.keyboardShortcut("n")
+                Button("New Shell…") { store.newChat(agent: "shell") }.keyboardShortcut("n", modifiers: [.command, .shift])
+                Menu("New Chat With") {
+                    ForEach(store.agents) { a in Button(a.name + "…") { store.newChat(agent: a.id) } }
+                }
                 Button("End Chat…") { if let sid = store.selected { store.confirmEnd(sid) } }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
                     .disabled(store.selected == nil)
@@ -64,7 +68,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         done([.banner, .sound, .list])
     }
     func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse, withCompletionHandler done: @escaping () -> Void) {
-        if let sid = r.notification.request.content.userInfo["sid"] as? String {
+        let info = r.notification.request.content.userInfo
+        let id = r.actionIdentifier
+        if let sid = info["sid"] as? String, id == "reply" || id.hasPrefix("key:") || id.hasPrefix("choose:") {
+            let text = (r as? UNTextInputNotificationResponse)?.userText ?? ""
+            let tty = info["tty"] as? String ?? ""
+            Task {  // answered from the notification: the app stays where it is
+                let res: [String: Any]?
+                if id == "reply" {
+                    res = text.isEmpty ? ["ok": true] : try? await HailbackAPI.shared.post("api/send", ["tty": tty, "text": text])
+                } else if id.hasPrefix("key:") {
+                    res = try? await HailbackAPI.shared.post("api/key", ["sid": sid, "key": String(id.dropFirst(4))])
+                } else {
+                    res = try? await HailbackAPI.shared.post("api/screen-choose", ["sid": sid, "index": Int(id.dropFirst(7)) ?? 0])
+                }
+                let ok = (res?["ok"] as? Bool) == true
+                Store.log("notification action \(id) for \(sid.prefix(8)): \(ok ? "ok" : res?["error"] as? String ?? "no answer")")
+                if !ok {
+                    let n = UNMutableNotificationContent()
+                    n.title = "Not sent"
+                    n.body = res?["error"] as? String ?? "No answer from Hailback. Open the chat and try there."
+                    n.userInfo = ["sid": sid]
+                    try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
+                }
+                done()
+            }
+            return
+        }
+        if let sid = info["sid"] as? String {
             NSApp.activate(ignoringOtherApps: true)
             NotificationCenter.default.post(name: .openChat, object: sid)
         }

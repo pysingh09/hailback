@@ -3,6 +3,7 @@ Runs where tmux >= 3.2 is installed; skipped otherwise. Uses its own tmux server
 import os, sys, tempfile, time
 
 os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp()  # a private tmux server, not the user's
+os.environ.pop("TMUX", None)  # $TMUX (set inside a tmux pane) beats TMUX_TMPDIR: without this, kill-server hits the real server
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tmuxctl  # noqa: E402
 
@@ -461,3 +462,16 @@ finally:
         httpd.server_close()
     tmuxctl._run("kill-server")
 print("terminal view wheel: ok")
+
+# ---- the viewer answers tmux's colour questions (OSC 10/11) with the app's colours ----
+r, w = os.pipe()
+v = tmuxctl.Viewer(0, w, "/dev/null", {"fg": "2e3138", "bg": "faf8f3"})
+v._answer_colours(b"\x1b]10;?\x1b\\\x1b]11;?\x1b\\")
+got = os.read(r, 200)
+assert b"\x1b]10;rgb:2e2e/3131/3838\x1b\\" in got and b"\x1b]11;rgb:fafa/f8f8/f3f3\x1b\\" in got, got
+v._answer_colours(b"\x1b]1")  # a question split across two reads is still answered
+v._answer_colours(b"1;?\x07")
+assert b"]11;rgb:fafa/f8f8/f3f3" in os.read(r, 200)
+os.close(r)
+os.close(w)
+print("viewer colour answers: ok")

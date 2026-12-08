@@ -1622,7 +1622,7 @@ def channels(st):
         return set()
     ch = st.get("channel", "auto")
     if ch == "auto":
-        return {"app"} if (webpush and active_subscriptions(st)) else {"ntfy"}
+        return {"app"} if (webpush and push_subscriptions(st)) else {"ntfy"}
     return {"ntfy", "app"} if ch == "both" else {ch}
 
 
@@ -1634,7 +1634,21 @@ def _device_of(sub):
 
 
 def has_device(st, kind):
-    return any(_device_of(x) == kind for x in active_subscriptions(st))
+    return any(_device_of(x) == kind for x in push_subscriptions(st))
+
+
+MAC_APP_SEEN = [0.0]  # when the native Mac app last polled; it shows its own notifications
+
+
+def mac_app_running():
+    return time.time() - MAC_APP_SEEN[0] < 15
+
+
+def push_subscriptions(st):
+    """Subscriptions to push to: while the Mac app runs, not this Mac's browsers (the app notifies itself, so a
+    Safari or Chrome subscription would only duplicate it)."""
+    subs = active_subscriptions(st)
+    return [x for x in subs if _device_of(x) != "desktop"] if mac_app_running() else subs
 
 
 def active_subscriptions(st):
@@ -1687,9 +1701,9 @@ def deliver(title, body, sid, urgent=False, only=None, device=None, endpoint=Non
     if "app" in chans and webpush:
         subject = st.get("public_url") or "https://localhost"
         badge = sum(1 for x in sessions() if attention(x))
-        gone, subs = [], active_subscriptions(st)
-        if endpoint:
-            subs = [x for x in subs if x["endpoint"] == endpoint]
+        gone, subs = [], push_subscriptions(st)
+        if endpoint:  # "Send a test" from one device: that one, even a browser while the Mac app runs
+            subs = [x for x in active_subscriptions(st) if x["endpoint"] == endpoint]
         elif device:
             subs = [x for x in subs if _device_of(x) == device] or subs
         for sub in subs:
@@ -2520,7 +2534,9 @@ def _tmux_end_session(sid):
     if rest:
         return {"ok": True, "closed": False, "detail": f"{who} ended. The pane is still running {', '.join(sorted(set(rest)))}, so it was left open."}
     p = tmuxctl.pane(tty)
-    tabs = tmuxctl.client_ttys(tty) if p and p["session"].startswith("hb-") else []  # tabs New chat attached
+    with _term_lock:  # Hailback's own Terminal-view clients are not Terminal.app tabs: leave Terminal alone
+        own = {e["viewer"].pid for e in TERM_VIEWERS.values() if e.get("viewer")}
+    tabs = tmuxctl.client_ttys(tty, own) if p and p["session"].startswith("hb-") else []  # tabs New chat attached
     tmuxctl.kill(tty)
     if tabs and TERMINAL == "macos-terminal":
         time.sleep(0.5)  # let `tmux attach` exit, so the tab is finished and closes without asking
@@ -2560,9 +2576,10 @@ def close_terminal_tabs(ttys):
 
 
 @tmux_action("new_session")
-def _tmux_new_session(path, prompt, agent_id="claude-code"):
+def _tmux_new_session(path, prompt, agent_id="claude-code", terminal_tab=True):
     """New chat in tmux: a detached session in the folder running the agent; on a Mac also a Terminal tab
-    attached to it, so you see it there. Gives the exact live view and works while the screen is locked."""
+    attached to it, so you see it there (not when terminal_tab is False: the Mac app shows the pane itself,
+    so Terminal never comes to the front). Gives the exact live view and works while the screen is locked."""
     agent = next((a for a in providers.new_chat_agents(CONFIG.get("agents"), limit=0) if a["id"] == agent_id), None)
     if not agent:
         return {"ok": False, "error": "unknown agent"}
@@ -2574,7 +2591,7 @@ def _tmux_new_session(path, prompt, agent_id="claude-code"):
     if not tty:
         return {"ok": False, "error": "tmux couldn't start the session"}
     shown = ""
-    if TERMINAL == "macos-terminal":  # show it in a Terminal tab too (a window when the Mac is locked)
+    if TERMINAL == "macos-terminal" and terminal_tab:  # show it in a Terminal tab too (a window when the Mac is locked)
         attach = f"exec tmux attach -t {name}"  # exec: the tab finishes when the tmux session ends
         t2 = system_new_tab.__wrapped__(attach)[0] if not mac_locked() else ""
         if not TTY_RE.match(t2 or ""):
@@ -3092,7 +3109,8 @@ def _push_info():
     st = load_state()
     return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(active_subscriptions(st)),
             "app_push_available": bool(webpush), "active_channels": sorted(channels(st)), "terminal": TERMINAL,
-            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": new_chat_in(st), "tmux": bool(tmuxctl.tmux_bin())}
+            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": new_chat_in(st), "tmux": bool(tmuxctl.tmux_bin()),
+            "phone_open": app_open("phone")}  # the phone app is on screen: the Mac app stays quiet, like WhatsApp
 
 
 class H(BaseHTTPRequestHandler):
@@ -3341,7 +3359,8 @@ class H(BaseHTTPRequestHandler):
         self.close_connection = True
         reason = "closed"
         try:
-            viewer = tmuxctl.Viewer.open(tty, cols, rows, tmuxctl.ensure_terminfo(TERM_DIR))
+            colors = {k: q[k][0].lower() for k in ("fg", "bg") if re.fullmatch(r"[0-9A-Fa-f]{6}", q.get(k, [""])[0])}
+            viewer = tmuxctl.Viewer.open(tty, cols, rows, tmuxctl.ensure_terminfo(TERM_DIR), colors or None)
             if not viewer:
                 return self._send(503, json.dumps({"error": "tmux couldn't attach to the session."}))
             with _term_lock:
@@ -3490,6 +3509,8 @@ class H(BaseHTTPRequestHandler):
             dev = self.headers.get("X-Hb-Device", "")
             if dev in ("phone", "desktop") and self.headers.get("X-Hb-Visible") == "1":
                 APP_OPEN[dev] = time.time()
+            if self.headers.get("X-Hb-Client") == "mac-app" and self._local():
+                MAC_APP_SEEN[0] = time.time()
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
@@ -3802,8 +3823,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(403, json.dumps({"error": "the system folder dialog only works in the app on this computer"}))
             return self._send(200, json.dumps(pick_folder_native()))
         if self.path == "/api/new":
-            return self._send(200, json.dumps(new_session(str(body.get("path", "")), str(body.get("prompt", ""))[:4000],
-                                                          str(body.get("agent", "claude-code")))))
+            args = (str(body.get("path", "")), str(body.get("prompt", ""))[:4000], str(body.get("agent", "claude-code")))
+            if body.get("terminal_tab") is False and tmuxctl.tmux_bin():  # the Mac app: tmux only, no Terminal tab
+                return self._send(200, json.dumps(_tmux_new_session(*args, terminal_tab=False)))
+            return self._send(200, json.dumps(new_session(*args)))
         if self.path == "/api/stop":
             return self._send(200, json.dumps(stop(str(body.get("sid", "")))))
         if self.path == "/api/interrupt":

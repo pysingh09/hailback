@@ -4,6 +4,7 @@ import os, subprocess, sys, tempfile, time
 
 sock = tempfile.mkdtemp()
 os.environ["TMUX_TMPDIR"] = sock  # a private tmux server, not the user's
+os.environ.pop("TMUX", None)  # $TMUX (set inside a tmux pane) beats TMUX_TMPDIR: without this, kill-server hits the real server
 sys.argv = ["x", "7788", "--test"]
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import tmuxctl  # noqa: E402
