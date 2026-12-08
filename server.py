@@ -3436,6 +3436,21 @@ class H(BaseHTTPRequestHandler):
         if url.path == "/api/ping":  # connection probe: answers either way, so the page can tell "up" from "who are you"
             ok = self._authed()
             return self._send(200 if ok else 401, json.dumps({"ok": ok, "id": INSTANCE_ID if ok else ""}))
+        if url.path == "/app/access-done":
+            # The iPhone app's Cloudflare sign-in: it opens this address in Apple's sign-in sheet, which shares Safari's
+            # cookies (so an existing Access login just goes through). Access lets the request in only once you're signed
+            # in; we hand the verified Access token back to the app through its own URL scheme. The token only gets past
+            # Cloudflare: Hailback itself still needs the paired-device cookie.
+            state = parse_qs(url.query).get("state", [""])[0]
+            jwt = self.headers.get("Cf-Access-Jwt-Assertion") or ""
+            if not re.fullmatch(r"[A-Za-z0-9_-]{16,64}", state) or not access_ok(jwt):
+                return self._send(403, "Sign in through the public address.", "text/plain; charset=utf-8")
+            self.send_response(302)
+            self.send_header("Location", f"hailback://access?state={state}&token={jwt}")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+            return
         if not self._authed():
             if self._https() and not url.path.startswith("/api/"):
                 # an unpaired device over HTTPS (e.g. the installed phone app after an upgrade): the pairing page,

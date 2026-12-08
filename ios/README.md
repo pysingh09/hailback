@@ -38,7 +38,7 @@ The badge at the top of the chat list (and under each chat's title) shows how th
 The app gets the Mac's addresses from the server (`endpoints` in the config, in that order, then the public address) and uses the first that answers and recognises this iPhone. It looks again when the network changes, when the app comes back to the front, after two failed requests in a row, and every 30 s while it's on a fallback, so it goes back to Wi-Fi as soon as it can. Settings → Connection lists every address and its state.
 
 - **Tailscale:** add the Mac's `https://<computer>.<tailnet>.ts.net` address to `endpoints` (after the Wi-Fi one) and your login to `tailscale_users` (see [docs/ACCESS.md](../docs/ACCESS.md)). The iPhone needs the Tailscale app connected.
-- **Cloudflare:** if Cloudflare Access is in front of the public address, tap **Sign in** next to it in Settings → Connection once. It's the same login page as in Safari, opened inside the app.
+- **Cloudflare:** if Cloudflare Access is in front of the public address, tap **Sign in** next to it in Settings → Connection. It uses Safari's sign-in (Apple's sign-in sheet), so if you're already signed in to the dashboard in Safari it just goes through; the server hands the Access token back to the app (`/app/access-done`).
 
 ## Using it
 

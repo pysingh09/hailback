@@ -163,12 +163,11 @@ struct ChatView: View {
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
-    @State private var login: URL?  // Cloudflare sign-in; presented here, not from inside the list (it redraws)
 
     var body: some View {
         NavigationStack {
             Form {
-                ConnectionSection(conn: store.conn, login: $login)
+                ConnectionSection(conn: store.conn)
                 Section {
                     Button("Unpair this iPhone", role: .destructive) { store.unpair(); dismiss() }
                 }
@@ -179,7 +178,6 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
-        .sheet(item: $login) { u in AccessLoginView(url: u) { store.conn.adoptWebCookies($0) } }
     }
 }
 
@@ -212,7 +210,6 @@ struct ConnectionLine: View {
 /// Settings → Connection: each address of the Mac, best first, and which one is in use.
 struct ConnectionSection: View {
     @ObservedObject var conn: Connection
-    @Binding var login: URL?
 
     var body: some View {
         Section {
@@ -228,27 +225,27 @@ struct ConnectionSection: View {
                     Spacer()
                     switch conn.status[r.url] ?? .unknown {
                     case .ok: Image(systemName: conn.current == r ? "checkmark.circle.fill" : "checkmark.circle").foregroundStyle(.green)
-                    case .signIn: Button("Sign in") { login = URL(string: r.url) }.buttonStyle(.bordered).controlSize(.small)
+                    case .signIn: Button("Sign in") { if let u = URL(string: r.url) { conn.signIn(to: u) } }.buttonStyle(.bordered).controlSize(.small)
                     case .unreachable: Text("Not reachable").font(.caption).foregroundStyle(.secondary)
                     case .unknown: Text("Not tried").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
+            if let e = conn.signInError { Text(e).font(.callout).foregroundStyle(.red) }
             Button { Task { await conn.refreshRoutes(); await conn.choose() } } label: {
                 HStack { Text("Check again"); if conn.checking { Spacer(); ProgressView() } }
             }
             .disabled(conn.checking)
         } header: { Text("Connection") } footer: {
-            Text("Wi-Fi is used whenever the iPhone can reach the Mac directly; otherwise Tailscale, then Cloudflare. Cloudflare needs a one-time sign-in (the same as in Safari).")
+            Text("Wi-Fi is used whenever the iPhone can reach the Mac directly; otherwise Tailscale, then Cloudflare. Cloudflare needs a sign-in, which uses Safari's: if you're signed in there, it just goes through.")
         }
         #if DEBUG
         .task {
             guard UserDefaults.standard.bool(forKey: "hbAccessLogin") else { return }
             try? await Task.sleep(nanoseconds: 4_000_000_000)
-            if let r = conn.routes.last { login = URL(string: r.url) }
+            if let r = conn.routes.last, let u = URL(string: r.url) { conn.signIn(to: u) }
         }
         #endif
     }
 }
 
-extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
