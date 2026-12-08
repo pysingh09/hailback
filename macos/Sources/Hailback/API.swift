@@ -49,14 +49,26 @@ struct PendingTool: Decodable, Hashable {
 
 private struct SessionsResponse: Decodable { let sessions: [Session] }
 
+/// One address of the server (GET /api/endpoints): a direct one (Wi-Fi, Tailscale) or the public one.
+struct ServerAddress: Codable, Hashable, Identifiable {
+    let name: String
+    let url: String
+    var id: String { url }
+}
+private struct EndpointsResponse: Decodable { let endpoints: [ServerAddress]; let `public`: ServerAddress? }
+
 /// Talks to the Hailback server. On the Mac that's this computer (local requests count as "this computer"); on
 /// the iPhone it's a paired HTTPS address, with the device cookie from pairing. Every POST carries X-Dash and
 /// Origin (the server's guard) and a one-time X-Hb-Req key, so a retried request is never done twice.
 final class HailbackAPI: @unchecked Sendable {
     static let shared = HailbackAPI()
 
+    /// The iPhone app's chosen address (Wi-Fi, Tailscale or Cloudflare); nil = the paired address.
+    var baseOverride: URL?
+
     var base: URL {
-        URL(string: (UserDefaults.standard.string(forKey: "serverURL") ?? "").trimmingCharacters(in: .whitespaces)) ?? URL(string: "http://127.0.0.1:7788")!
+        if let baseOverride { return baseOverride }
+        return URL(string: (UserDefaults.standard.string(forKey: "serverURL") ?? "").trimmingCharacters(in: .whitespaces)) ?? URL(string: "http://127.0.0.1:7788")!
     }
 
     /// scheme://host[:port] of the server, sent as Origin (the server checks it on remote requests)
@@ -128,6 +140,14 @@ final class HailbackAPI: @unchecked Sendable {
         c.timeoutIntervalForRequest = 3600
         c.timeoutIntervalForResource = 7 * 24 * 3600
         return URLSession(configuration: c)
+    }
+
+    /// The server's other addresses: direct ones in the configured order, and the public one.
+    func endpoints() async throws -> (direct: [ServerAddress], public: ServerAddress?) {
+        let (data, resp) = try await session.data(from: base.appendingPathComponent("api/endpoints"))
+        try check(resp)
+        let r = try JSONDecoder().decode(EndpointsResponse.self, from: data)
+        return (r.endpoints, r.public)
     }
 
     /// The current id of a chat opened by an id it had while starting (GET /api/resolve).

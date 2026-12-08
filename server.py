@@ -3528,7 +3528,10 @@ class H(BaseHTTPRequestHandler):
                 cookie = self._device_cookie(raw.value, (dev or {}).get("expires", 0) - time.time())
                 if dev and "Domain=" in cookie:
                     refresh = cookie
-            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS}), cookie=refresh)
+            # the public address (Cloudflare tunnel) too, so the phone app can fall back to it off Wi-Fi
+            pub = _origin_of(CONFIG.get("public_url", "") or load_state().get("public_url", ""))
+            public = {"name": "Cloudflare" if ACCESS_TEAM else "Public address", "url": pub} if pub else None
+            return self._send(200, json.dumps({"id": INSTANCE_ID, "endpoints": ENDPOINTS, "public": public}), cookie=refresh)
         if self.path == "/api/agents":
             return self._send(200, json.dumps({"agents": [{"id": a["id"], "name": a["name"]} for a in agents()]}))
         if self.path == "/api/folders":

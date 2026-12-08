@@ -14,6 +14,7 @@ final class Store: ObservableObject {
         didSet { UserDefaults.standard.set(showIdle, forKey: "showIdle") }
     }
     let terminal = TermController()
+    let conn = Connection()
     private var timer: Timer?
 
     @Published var active = true {
@@ -22,11 +23,17 @@ final class Store: ObservableObject {
 
     init() {
         terminal.onStatus = { [weak self] s in self?.status = s }
+        conn.onChange = { [weak self] in  // switched between Wi-Fi, Tailscale and Cloudflare
+            guard let self else { return }
+            self.refresh()
+            if self.selected != nil { self.terminal.reconnect() }
+        }
         if paired { start() }
     }
 
     private func start() {
         guard paired else { return }
+        conn.start()
         refresh()
         timer?.invalidate()
         timer = Timer.scheduledTimer(withTimeInterval: 2, repeats: true) { [weak self] _ in
@@ -34,7 +41,7 @@ final class Store: ObservableObject {
         }
     }
 
-    private func stop() { timer?.invalidate(); timer = nil }
+    private func stop() { timer?.invalidate(); timer = nil; conn.stop() }
 
     var needsYou: [Session] { sessions.filter { $0.needsYou && $0.archived != true } }
     var working: [Session] { sessions.filter { $0.working && $0.archived != true } }
@@ -46,14 +53,16 @@ final class Store: ObservableObject {
                 let list = try await HailbackAPI.shared.sessions()
                 sessions = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
                 error = nil
+                conn.succeeded()
                 if let sel = selected, !sessions.contains(where: { $0.id == sel }) {
                     if let r = try? await HailbackAPI.shared.resolve(sel), sessions.contains(where: { $0.id == r }) { selected = r }
                 }
             } catch {
                 let code = (error as NSError).code
+                if code != 403 && code != 401 { conn.failed() }
                 self.error = code == 403 || code == 401
                     ? "This iPhone isn't paired any more. Pair it again."
-                    : "Can't reach Hailback at \(HailbackAPI.shared.base.host ?? "the server"). Same Wi-Fi as the Mac?"
+                    : conn.checking ? nil : "Can't reach the Mac on Wi-Fi\(conn.routes.count > 1 ? " or its other addresses" : ""). Check Settings → Connection."
             }
         }
     }
@@ -73,6 +82,7 @@ final class Store: ObservableObject {
     func unpair() {
         stop()
         terminal.close()
+        conn.reset()
         HTTPCookieStorage.shared.cookies?.forEach { HTTPCookieStorage.shared.deleteCookie($0) }
         UserDefaults.standard.removeObject(forKey: "serverURL")
         sessions = []; selected = nil; paired = false

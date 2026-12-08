@@ -47,6 +47,7 @@ struct ChatListView: View {
             .navigationDestination(for: String.self) { sid in ChatView(sid: sid) }
             .refreshable { store.refresh() }
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) { ConnectionChip(conn: store.conn) { settings = true } }
                 ToolbarItem { Button { settings = true } label: { Image(systemName: "gearshape") } }
             }
             .sheet(isPresented: $settings) { SettingsView() }
@@ -128,6 +129,12 @@ struct ChatView: View {
         .navigationTitle(session?.title ?? "Chat")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            ToolbarItem(placement: .principal) {
+                VStack(spacing: 0) {
+                    Text(session?.title ?? "Chat").font(.headline).lineLimit(1)
+                    ConnectionLine(conn: store.conn)
+                }
+            }
             ToolbarItem {
                 Menu {
                     Button { newName = session?.title ?? ""; renaming = true } label: { Label("Rename", systemImage: "pencil") }
@@ -157,8 +164,8 @@ struct SettingsView: View {
     var body: some View {
         NavigationStack {
             Form {
-                Section("Server") {
-                    LabeledContent("Address", value: HailbackAPI.shared.base.absoluteString)
+                ConnectionSection(conn: store.conn)
+                Section {
                     Button("Unpair this iPhone", role: .destructive) { store.unpair(); dismiss() }
                 }
                 Section("Chats") {
@@ -170,3 +177,67 @@ struct SettingsView: View {
         }
     }
 }
+
+/// Wi-Fi / Tailscale / Cloudflare / Offline, at the top of the chat list. Tap for the details in Settings.
+struct ConnectionChip: View {
+    @ObservedObject var conn: Connection
+    let tap: () -> Void
+    var body: some View {
+        Button(action: tap) {
+            Label(conn.label, systemImage: conn.icon)
+                .font(.caption.weight(.semibold))
+                .labelStyle(.titleAndIcon)
+                .padding(.horizontal, 8).padding(.vertical, 3)
+                .background(Capsule().fill(conn.color.opacity(0.15)))
+                .foregroundStyle(conn.color)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Connection: \(conn.label)")
+    }
+}
+
+/// The same, small, under a chat's title.
+struct ConnectionLine: View {
+    @ObservedObject var conn: Connection
+    var body: some View {
+        Label(conn.label, systemImage: conn.icon).font(.caption2).foregroundStyle(conn.color).labelStyle(.titleAndIcon)
+    }
+}
+
+/// Settings → Connection: each address of the Mac, best first, and which one is in use.
+struct ConnectionSection: View {
+    @ObservedObject var conn: Connection
+    @State private var login: URL?
+
+    var body: some View {
+        Section {
+            LabeledContent("Using") {
+                Label(conn.label, systemImage: conn.icon).foregroundStyle(conn.color)
+            }
+            ForEach(conn.routes.isEmpty ? [ServerAddress(name: "Paired address", url: HailbackAPI.shared.base.absoluteString)] : conn.routes) { r in
+                HStack {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(r.name)
+                        Text(URL(string: r.url)?.host ?? r.url).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    switch conn.status[r.url] ?? .unknown {
+                    case .ok: Image(systemName: conn.current == r ? "checkmark.circle.fill" : "checkmark.circle").foregroundStyle(.green)
+                    case .signIn: Button("Sign in") { login = URL(string: r.url) }.buttonStyle(.bordered).controlSize(.small)
+                    case .unreachable: Text("Not reachable").font(.caption).foregroundStyle(.secondary)
+                    case .unknown: Text("Not tried").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            Button { Task { await conn.refreshRoutes(); await conn.choose() } } label: {
+                HStack { Text("Check again"); if conn.checking { Spacer(); ProgressView() } }
+            }
+            .disabled(conn.checking)
+        } header: { Text("Connection") } footer: {
+            Text("Wi-Fi is used whenever the iPhone can reach the Mac directly; otherwise Tailscale, then Cloudflare. Cloudflare needs a one-time sign-in (the same as in Safari).")
+        }
+        .sheet(item: $login) { u in AccessLoginView(url: u) { conn.adoptWebCookies($0) } }
+    }
+}
+
+extension URL: @retroactive Identifiable { public var id: String { absoluteString } }
