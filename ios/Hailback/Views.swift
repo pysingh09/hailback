@@ -1,0 +1,172 @@
+import SwiftUI
+
+/// First run: pair with a link made on the Mac (Hailback → Settings → Paired devices).
+struct PairView: View {
+    @EnvironmentObject var store: Store
+    @State private var link = ""
+    @State private var busy = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text("On the Mac, open Hailback in the browser (http://127.0.0.1:7788) → Settings → Paired devices. Enter the HTTPS address this iPhone can reach (for example your Wi-Fi address), create a link, and copy it. It works once, within five minutes.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+                Section("Pairing link") {
+                    TextField("https://…/pair#…", text: $link, axis: .vertical)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled().font(.callout.monospaced())
+                    PasteButton(payloadType: String.self) { s in if let s = s.first { link = s } }
+                }
+                Section {
+                    Button { busy = true; Task { await store.pair(link: link); busy = false } } label: {
+                        HStack { Text("Pair this iPhone"); if busy { Spacer(); ProgressView() } }
+                    }
+                    .disabled(link.isEmpty || busy)
+                    if let e = store.error { Text(e).font(.callout).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("Hailback")
+        }
+    }
+}
+
+struct ChatListView: View {
+    @EnvironmentObject var store: Store
+    @State private var settings = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let e = store.error { Text(e).font(.callout).foregroundStyle(.red) }
+                section("Needs you", store.needsYou)
+                section("Working", store.working)
+                section("Idle", store.idle)
+            }
+            .navigationTitle("Chats")
+            .navigationDestination(for: String.self) { sid in ChatView(sid: sid) }
+            .refreshable { store.refresh() }
+            .toolbar {
+                ToolbarItem { Button { settings = true } label: { Image(systemName: "gearshape") } }
+            }
+            .sheet(isPresented: $settings) { SettingsView() }
+            .overlay {
+                if store.sessions.isEmpty && store.error == nil { ContentUnavailableView("No chats", systemImage: "terminal") }
+            }
+        }
+    }
+
+    @ViewBuilder private func section(_ title: String, _ list: [Session]) -> some View {
+        if !list.isEmpty {
+            Section(title) {
+                ForEach(list) { s in
+                    NavigationLink(value: s.id) {
+                        HStack(spacing: 10) {
+                            Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green : Color.secondary.opacity(0.4))
+                                .frame(width: 9, height: 9)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(s.title).lineLimit(1)
+                                Text(s.hasTerminal ? s.folder : "Terminal tab · " + s.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            if s.needsYou {
+                                Spacer()
+                                Text(s.state == "approval" ? "approve" : "you").font(.caption2.weight(.semibold))
+                                    .padding(.horizontal, 6).padding(.vertical, 2)
+                                    .background(Capsule().fill(Color.orange)).foregroundStyle(.white)
+                            }
+                        }
+                    }
+                    .swipeActions {
+                        Button("End", role: .destructive) { store.end(s.id) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// One chat: the live terminal (New chat chats) or, for plain Terminal tabs, a reply box.
+struct ChatView: View {
+    @EnvironmentObject var store: Store
+    let sid: String
+    @State private var renaming = false
+    @State private var newName = ""
+    @State private var ending = false
+    @State private var reply = ""
+
+    private var session: Session? {
+        store.sessions.first { $0.id == (store.selected ?? sid) } ?? store.sessions.first { $0.id == sid }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            if let s = session {
+                ApprovalBar(session: s)
+                if s.hasTerminal {
+                    TerminalPane(controller: store.terminal, sid: s.id)
+                } else {
+                    ContentUnavailableView("No live view", systemImage: "rectangle.on.rectangle.slash",
+                                           description: Text("This chat is in a plain Terminal tab. Chats started with New Chat on the Mac open as a live terminal here."))
+                    HStack {
+                        TextField("Reply", text: $reply, axis: .vertical).textFieldStyle(.roundedBorder)
+                        Button("Send") {
+                            let t = reply
+                            Task { if await store.send(s, t) { reply = "" } }
+                        }
+                        .disabled(reply.isEmpty)
+                    }
+                    .padding(10)
+                }
+                if !store.status.isEmpty {
+                    Text(store.status).font(.caption).foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
+                }
+            } else {
+                ContentUnavailableView("Chat ended", systemImage: "terminal")
+            }
+        }
+        .navigationTitle(session?.title ?? "Chat")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem {
+                Menu {
+                    Button { newName = session?.title ?? ""; renaming = true } label: { Label("Rename", systemImage: "pencil") }
+                    Button { store.terminal.reconnect() } label: { Label("Reload terminal", systemImage: "arrow.clockwise") }
+                    Button(role: .destructive) { ending = true } label: { Label("End Chat", systemImage: "xmark.circle") }
+                } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .alert("Rename chat", isPresented: $renaming) {
+            TextField("Name", text: $newName)
+            Button("Rename") { store.rename(sid, to: newName) }
+            Button("Cancel", role: .cancel) {}
+        } message: { Text("Leave it empty to use the tab's own title again.") }
+        .confirmationDialog("End \(session?.title ?? "this chat")?", isPresented: $ending, titleVisibility: .visible) {
+            Button("End Chat", role: .destructive) { store.end(sid) }
+        } message: { Text("This stops the agent and closes its Terminal tab.") }
+        .onAppear { store.selected = sid; store.status = "" }
+        .onDisappear { store.terminal.close(); store.selected = nil }
+        .onChange(of: store.active) { _, on in if on { store.terminal.reconnect() } }
+    }
+}
+
+struct SettingsView: View {
+    @EnvironmentObject var store: Store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("Server") {
+                    LabeledContent("Address", value: HailbackAPI.shared.base.absoluteString)
+                    Button("Unpair this iPhone", role: .destructive) { store.unpair(); dismiss() }
+                }
+                Section("Chats") {
+                    Toggle("Show idle chats", isOn: $store.showIdle)
+                }
+            }
+            .navigationTitle("Settings")
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+        }
+    }
+}

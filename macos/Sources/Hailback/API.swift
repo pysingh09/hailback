@@ -25,8 +25,14 @@ struct Session: Decodable, Identifiable, Hashable {
     var hasTerminal: Bool { term == true }
     var folder: String {
         guard let cwd else { return "" }
+        #if os(macOS)
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         return cwd.hasPrefix(home) ? "~" + cwd.dropFirst(home.count) : cwd
+        #else  // the server's home folder, not this phone's
+        let parts = cwd.split(separator: "/", omittingEmptySubsequences: false)
+        if parts.count >= 3, parts[1] == "Users" || parts[1] == "home" { return "~" + parts.dropFirst(3).map { "/" + $0 }.joined() }
+        return cwd
+        #endif
     }
 }
 
@@ -43,13 +49,26 @@ struct PendingTool: Decodable, Hashable {
 
 private struct SessionsResponse: Decodable { let sessions: [Session] }
 
-/// Talks to the Hailback server on this computer. Local requests count as "this computer"; every POST carries
-/// X-Dash (the server's guard) and a one-time X-Hb-Req key, so a retried request is never done twice.
+/// Talks to the Hailback server. On the Mac that's this computer (local requests count as "this computer"); on
+/// the iPhone it's a paired HTTPS address, with the device cookie from pairing. Every POST carries X-Dash and
+/// Origin (the server's guard) and a one-time X-Hb-Req key, so a retried request is never done twice.
 final class HailbackAPI: @unchecked Sendable {
     static let shared = HailbackAPI()
 
     var base: URL {
         URL(string: (UserDefaults.standard.string(forKey: "serverURL") ?? "").trimmingCharacters(in: .whitespaces)) ?? URL(string: "http://127.0.0.1:7788")!
+    }
+
+    /// scheme://host[:port] of the server, sent as Origin (the server checks it on remote requests)
+    var origin: String {
+        guard let c = URLComponents(url: base, resolvingAgainstBaseURL: false), let scheme = c.scheme, let host = c.host else { return "" }
+        return "\(scheme)://\(host)" + (c.port.map { ":\($0)" } ?? "")
+    }
+
+    private func guarded(_ req: inout URLRequest) {
+        req.setValue("1", forHTTPHeaderField: "X-Dash")
+        req.setValue("req-" + UUID().uuidString, forHTTPHeaderField: "X-Hb-Req")
+        req.setValue(origin, forHTTPHeaderField: "Origin")
     }
 
     private let session: URLSession = {
@@ -70,8 +89,7 @@ final class HailbackAPI: @unchecked Sendable {
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        req.setValue("1", forHTTPHeaderField: "X-Dash")
-        req.setValue("req-" + UUID().uuidString, forHTTPHeaderField: "X-Hb-Req")
+        guarded(&req)
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.data(for: req)
         try check(resp)
@@ -82,8 +100,7 @@ final class HailbackAPI: @unchecked Sendable {
     func upload(_ url: URL) async throws -> String {
         var req = URLRequest(url: base.appendingPathComponent("api/upload"))
         req.httpMethod = "POST"
-        req.setValue("1", forHTTPHeaderField: "X-Dash")
-        req.setValue("req-" + UUID().uuidString, forHTTPHeaderField: "X-Hb-Req")
+        guarded(&req)
         req.setValue(url.lastPathComponent.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? "file", forHTTPHeaderField: "X-Filename")
         req.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
         req.timeoutInterval = 120
@@ -111,6 +128,37 @@ final class HailbackAPI: @unchecked Sendable {
         c.timeoutIntervalForRequest = 3600
         c.timeoutIntervalForResource = 7 * 24 * 3600
         return URLSession(configuration: c)
+    }
+
+    /// The current id of a chat opened by an id it had while starting (GET /api/resolve).
+    func resolve(_ sid: String) async throws -> String? {
+        var c = URLComponents(url: base.appendingPathComponent("api/resolve"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [.init(name: "sid", value: sid)]
+        let (data, resp) = try await session.data(from: c.url!)
+        guard (resp as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+        return ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["sid"] as? String
+    }
+
+    /// Pairs this device with a link made on the host (Settings → Paired devices): https://<address>/pair#<code>.
+    /// The server answers with the device cookie, which URLSession keeps; returns the server address.
+    func pair(link: String, name: String) async throws -> URL {
+        guard let u = URLComponents(string: link.trimmingCharacters(in: .whitespacesAndNewlines)), u.scheme == "https",
+              let host = u.host, let code = u.fragment, !code.isEmpty else {
+            throw NSError(domain: "Hailback", code: 0, userInfo: [NSLocalizedDescriptionKey: "That isn't a pairing link (https://…/pair#…)."])
+        }
+        let origin = "https://\(host)" + (u.port.map { ":\($0)" } ?? "")
+        var req = URLRequest(url: URL(string: origin + "/api/pair/redeem")!)
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        req.setValue("1", forHTTPHeaderField: "X-Dash")
+        req.setValue(origin, forHTTPHeaderField: "Origin")
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["code": code, "name": name])
+        let (data, resp) = try await session.data(for: req)
+        if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
+            let msg = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
+            throw NSError(domain: "Hailback", code: h.statusCode, userInfo: [NSLocalizedDescriptionKey: msg ?? "The server answered \(h.statusCode)"])
+        }
+        return URL(string: origin)!
     }
 
     private func check(_ resp: URLResponse) throws {
