@@ -51,6 +51,9 @@ struct ChatListView: View {
                 ToolbarItem { Button { settings = true } label: { Image(systemName: "gearshape") } }
             }
             .sheet(isPresented: $settings) { SettingsView() }
+            #if DEBUG
+            .onAppear { if UserDefaults.standard.bool(forKey: "hbAccessLogin") { settings = true } }  // simulator testing
+            #endif
             .overlay {
                 if store.sessions.isEmpty && store.error == nil { ContentUnavailableView("No chats", systemImage: "terminal") }
             }
@@ -160,11 +163,12 @@ struct ChatView: View {
 struct SettingsView: View {
     @EnvironmentObject var store: Store
     @Environment(\.dismiss) private var dismiss
+    @State private var login: URL?  // Cloudflare sign-in; presented here, not from inside the list (it redraws)
 
     var body: some View {
         NavigationStack {
             Form {
-                ConnectionSection(conn: store.conn)
+                ConnectionSection(conn: store.conn, login: $login)
                 Section {
                     Button("Unpair this iPhone", role: .destructive) { store.unpair(); dismiss() }
                 }
@@ -175,6 +179,7 @@ struct SettingsView: View {
             .navigationTitle("Settings")
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
         }
+        .sheet(item: $login) { u in AccessLoginView(url: u) { store.conn.adoptWebCookies($0) } }
     }
 }
 
@@ -207,7 +212,7 @@ struct ConnectionLine: View {
 /// Settings → Connection: each address of the Mac, best first, and which one is in use.
 struct ConnectionSection: View {
     @ObservedObject var conn: Connection
-    @State private var login: URL?
+    @Binding var login: URL?
 
     var body: some View {
         Section {
@@ -236,7 +241,13 @@ struct ConnectionSection: View {
         } header: { Text("Connection") } footer: {
             Text("Wi-Fi is used whenever the iPhone can reach the Mac directly; otherwise Tailscale, then Cloudflare. Cloudflare needs a one-time sign-in (the same as in Safari).")
         }
-        .sheet(item: $login) { u in AccessLoginView(url: u) { conn.adoptWebCookies($0) } }
+        #if DEBUG
+        .task {
+            guard UserDefaults.standard.bool(forKey: "hbAccessLogin") else { return }
+            try? await Task.sleep(nanoseconds: 4_000_000_000)
+            if let r = conn.routes.last { login = URL(string: r.url) }
+        }
+        #endif
     }
 }
 
