@@ -127,11 +127,17 @@ def select(tty):
     return bool(r1 and r2 and r1.returncode == 0 and r2.returncode == 0)
 
 
-def client_ttys(tty):
-    """Terminals attached to the pane's session with `tmux attach` (e.g. the Terminal tab New chat opened)."""
+def client_ttys(tty, skip_pids=()):
+    """Terminals attached to the pane's session with `tmux attach` (e.g. the Terminal tab New chat opened),
+    leaving out the clients whose process is in skip_pids (Hailback's own Terminal views)."""
     p = pane(tty)
-    r = _run("list-clients", "-t", p["session"], "-F", "#{client_tty}") if p else None
-    return [t for t in (r.stdout.split() if r and r.returncode == 0 else []) if t.startswith("/dev/")]
+    r = _run("list-clients", "-t", p["session"], "-F", "#{client_pid} #{client_tty}") if p else None
+    out = []
+    for line in (r.stdout.splitlines() if r and r.returncode == 0 else []):
+        pid, _, t = line.partition(" ")
+        if t.startswith("/dev/") and not (pid.isdigit() and int(pid) in skip_pids):
+            out.append(t)
+    return out
 
 
 def kill(tty):
@@ -293,14 +299,18 @@ def window_shape(tty):
 class Viewer:
     """A tmux client attached to the pane's session on its own pty; read() gives the raw terminal bytes.
 
-    Nothing is ever written to the pty, so it only watches. It is not attached with `-f read-only`: tmux then
-    refuses every `send-keys` for that session ("client is read-only"), and typing goes through send_bytes()."""
+    Nothing is typed into the pty, so it only watches; typing goes through send_bytes(). It is not attached with
+    `-f read-only`: tmux then refuses every `send-keys` for that session ("client is read-only"). The one thing
+    written back is the answer to tmux's own colour question (OSC 10/11), when the viewer's colours are known:
+    tmux passes them on to programs that ask (Claude Code's "auto" theme picks light or dark from it)."""
 
-    def __init__(self, pid, fd, tty):
+    def __init__(self, pid, fd, tty, colors=None):
         self.pid, self.fd, self.tty = pid, fd, tty
+        self.colors = colors  # {"fg": "rrggbb", "bg": "rrggbb"} or None
+        self._tail = b""
 
     @classmethod
-    def open(cls, tty, cols, rows, terminfo=""):
+    def open(cls, tty, cols, rows, terminfo="", colors=None):
         import pty
         p = pane(tty)
         b = tmux_bin()
@@ -320,7 +330,7 @@ class Viewer:
                 os.execve(b, [b, "attach-session", "-t", p["session"], "-f", "ignore-size"], env)
             finally:
                 os._exit(127)
-        v = cls(pid, fd, tty)
+        v = cls(pid, fd, tty, colors)
         v._winsz(cols, rows)
         return v
 
@@ -336,9 +346,24 @@ class Viewer:
         try:
             if not select.select([self.fd], [], [], timeout)[0]:
                 return b""
-            return os.read(self.fd, 65536) or None
+            d = os.read(self.fd, 65536)
         except (OSError, ValueError):
             return None
+        if d and self.colors:
+            self._answer_colours(d)
+        return d or None
+
+    def _answer_colours(self, d):
+        """Answer tmux's OSC 10 (text) / 11 (background) questions with this viewer's colours."""
+        seen, self._tail = self._tail + d, d[-16:]
+        for n, key in ((10, "fg"), (11, "bg")):
+            h = self.colors.get(key, "")
+            if f"\x1b]{n};?".encode() in seen and len(h) == 6:
+                rgb = "/".join(h[i:i + 2] * 2 for i in (0, 2, 4))
+                try:
+                    os.write(self.fd, f"\x1b]{n};rgb:{rgb}\x1b\\".encode())
+                except OSError:
+                    pass
 
     def set_size(self, cols, rows):
         if self.fd is None:

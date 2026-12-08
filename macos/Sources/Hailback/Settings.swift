@@ -41,8 +41,8 @@ enum Prefs {
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8,
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
-            Theme.appearanceKey: "system", Theme.fontSizeKey: 13.0, Theme.blinkKey: false,
-            Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false])
+            Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0, Theme.blinkKey: false,
+            Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false, Theme.contrastKey: 5.0])
     }
 
     /// macOS only reads the full-screen toolbar setting when a window enters full screen. So a window brought back
@@ -264,9 +264,10 @@ private struct NotificationsTab: View {
 
 private struct AppearanceTab: View {
     @AppStorage(Theme.appearanceKey) private var appearance = "system"
-    @AppStorage(Theme.fontSizeKey) private var fontSize = 13.0
+    @AppStorage(Theme.fontSizeKey) private var fontSize = 14.0
     @AppStorage(Theme.fontNameKey) private var fontName = ""
     @AppStorage(Theme.cursorShapeKey) private var cursor = "bar"
+    @AppStorage(Theme.contrastKey) private var contrast = 5.0
     @AppStorage(Theme.blinkKey) private var blink = false
     @AppStorage(Theme.customColorsKey) private var custom = false
     @AppStorage(Prefs.fullScreenHideToolbar) private var hideToolbar = true
@@ -304,6 +305,11 @@ private struct AppearanceTab: View {
                     .pickerStyle(.segmented)
                     .onChange(of: cursor) { _, _ in Prefs.notifyTheme() }
                 Toggle("Blinking cursor", isOn: $blink).onChange(of: blink) { _, _ in Prefs.notifyTheme() }
+                Picker("Minimum text contrast", selection: $contrast) {
+                    Text("Off").tag(1.0); Text("4.5:1").tag(4.5); Text("5:1 (default)").tag(5.0); Text("7:1 (strongest)").tag(7.0)
+                }
+                .onChange(of: contrast) { _, _ in Prefs.notifyTheme() }
+                .help("Faint text from any program is darkened (light mode) or lightened (dark mode) until it reads this clearly.")
             }
         }
         .formStyle(.grouped)

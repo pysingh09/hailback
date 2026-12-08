@@ -2,7 +2,7 @@ import AppKit
 import SwiftTerm
 import SwiftUI
 
-/// Terminal colours for long sessions: no pure black or white, moderate contrast (about 11:1 dark, 12:1 light),
+/// Terminal colours for long sessions: no pure black or white, moderate contrast (about 11:1 dark, 12:1 light; light-mode greys and blues at least 5:1),
 /// muted ANSI colours, a warm off-white for light mode. Follows the system appearance unless you pick one.
 enum Theme {
     static let appearanceKey = "appearance"   // "system" | "light" | "dark"
@@ -13,6 +13,7 @@ enum Theme {
     static let customColorsKey = "customColors"
     static let customBgKey = "customBg"
     static let customFgKey = "customFg"
+    static let contrastKey = "minContrast"       // 1 = off; text closer than this to its background is darkened / lightened
 
     /// Fixed-width fonts installed on this Mac.
     static let monospacedFonts: [String] = NSFontManager.shared.availableFontFamilies.filter { f in
@@ -46,8 +47,8 @@ enum Theme {
 
     static let light = Palette(
         bg: hex("FAF8F3"), fg: hex("2E3138"), caret: hex("3B6FD8"), selection: hex("DCE6F7"),
-        ansi: ["3B3F47", "B4424C", "4C7F36", "8A6A12", "2F65B8", "8A4AAE", "1F7A86", "6E727A",
-               "7A7F88", "C9545E", "5E9545", "A07E1E", "4079D0", "9E5CC2", "2E8E9B", "8E9299"])
+        ansi: ["3B3F47", "A63A44", "3F6E2C", "7A5C0C", "2A5BA8", "7D409F", "1A6B76", "5A5E66",
+               "5A5F69", "B4474F", "4A7F35", "86680F", "2F64B8", "8A4EAD", "217A86", "60646C"])  // greys about 5.5-6:1
 
     static var isDark: Bool {
         switch UserDefaults.standard.string(forKey: appearanceKey) ?? "system" {
@@ -67,7 +68,7 @@ enum Theme {
 
     static var fontSize: CGFloat {
         let v = UserDefaults.standard.double(forKey: fontSizeKey)
-        return v >= 9 && v <= 24 ? v : 13
+        return v >= 9 && v <= 24 ? v : 14
     }
 
     /// Applies the current palette, font and cursor style to a terminal view.
@@ -80,6 +81,10 @@ enum Theme {
         view.caretColor = p.caret
         view.selectedTextBackgroundColor = p.selection
         view.installColors(p.ansi.map(color))
+        // Every program's colours (Claude Code's 256-colour greys, a chat started before the theme was known, ...)
+        // are pulled to at least this contrast against their background, in every chat.
+        let ratio = d.double(forKey: contrastKey)
+        view.minimumContrastRatio = ratio >= 1 ? ratio : 5
         let f = font(size: fontSize)
         if view.font.fontName != f.fontName || abs(view.font.pointSize - f.pointSize) > 0.01 { view.font = f }
         view.optionAsMetaKey = d.object(forKey: "optionAsMeta") as? Bool ?? true
@@ -94,6 +99,18 @@ enum Theme {
         }
         view.feed(text: "\u{1B}[\(code) q")
         view.needsDisplay = true
+    }
+
+    enum Role { case fg, bg }
+
+    /// The terminal's current text or background colour as rrggbb (your own colours if set).
+    static func hexColor(_ role: Role) -> String {
+        let p = isDark ? dark : light
+        let own = UserDefaults.standard.bool(forKey: customColorsKey)
+        let c = ((own ? customColor(role == .fg ? customFgKey : customBgKey) : nil) ?? (role == .fg ? p.fg : p.bg))
+            .usingColorSpace(.sRGB) ?? (role == .fg ? p.fg : p.bg)
+        return String(format: "%02x%02x%02x", Int(round(c.redComponent * 255)), Int(round(c.greenComponent * 255)),
+                      Int(round(c.blueComponent * 255)))
     }
 
     private static func hex(_ s: String) -> NSColor {

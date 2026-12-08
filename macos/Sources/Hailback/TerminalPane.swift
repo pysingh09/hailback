@@ -59,7 +59,8 @@ final class TermController: NSObject, TerminalViewDelegate {
         let sid = self.sid
         Store.log("term \(sid.prefix(8)): connect attempt \(attempt)")
         let term = view.terminalDimensions
-        let req = HailbackAPI.shared.termStreamRequest(sid: sid, cols: term.cols, rows: term.rows)
+        let req = HailbackAPI.shared.termStreamRequest(sid: sid, cols: term.cols, rows: term.rows,
+                                                       fg: Theme.hexColor(.fg), bg: Theme.hexColor(.bg))
         streamTask = Task { [weak self] in
             var ended = false
             do {

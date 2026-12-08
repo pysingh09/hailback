@@ -9,6 +9,11 @@ final class Store: ObservableObject {
     @Published var selected: String?
     @Published var error: String?
     @Published var status = ""
+    @Published var starting: String?  // folder of a New chat that isn't listed yet
+    @Published var waitingSince: [String: Date] = [:]  // chat -> since when it has been waiting for you
+    @Published var today = WaitStats.load()
+    @Published var agents: [NewChatAgent] = [NewChatAgent(id: "claude-code", name: "Claude Code"), NewChatAgent(id: "shell", name: "Shell")]
+    private var categories: [String: UNNotificationCategory] = [:]
     let terminal = TermController()
     let screen = ScreenController()
     private var lastState: [String: String] = [:]
@@ -23,6 +28,7 @@ final class Store: ObservableObject {
         }
         refresh()
         startTimer()
+        Task { await loadAgents() }
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
@@ -56,8 +62,17 @@ final class Store: ObservableObject {
         Task {
             do {
                 let list = try await HailbackAPI.shared.sessions()
+                let selTTY = sessions.first { $0.id == selected }?.tty
+                if let sel = selected, !list.contains(where: { $0.id == sel }), let tty = selTTY,
+                   let same = list.first(where: { $0.tty == tty }) {
+                    selected = same.id  // Claude Code finished starting and got its real id: same chat, same tab
+                }
                 sessions = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
                 error = nil
+                trackWaiting()
+                if first && selected == nil && starting == nil {  // just opened: show the chat at the top of the list
+                    selected = (needsYou + working + idle).first?.id
+                }
                 notifyNew()
                 // the open chat got a new id (Claude Code finished starting): follow it
                 if let sel = selected, !sessions.contains(where: { $0.id == sel }) {
@@ -82,7 +97,7 @@ final class Store: ObservableObject {
             let needs = s.needsYou && !(before == "approval" || before == "needs_you")
             let done = before == "working" && !s.working && !s.needsYou
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
-                post(s, body: s.state == "approval" ? "Needs your approval" : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
+                post(s, body: s.state == "approval" ? "Needs your approval" + (s.pending_tool?.brief.map { ": \($0)" } ?? "") : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
             } else if done && d.bool(forKey: Prefs.notifyDone) {
                 post(s, body: "Finished", sound: Prefs.soundFile(d.string(forKey: Prefs.doneSoundName) ?? "Hero"))
             }
@@ -98,7 +113,9 @@ final class Store: ObservableObject {
     }
 
     private func post(_ s: Session, body: String, sound: String) {
-        if NSApp.isActive && (selected == s.id || !UserDefaults.standard.bool(forKey: Prefs.notifyFront)) { return }
+        // WhatsApp rules: nothing for the chat you're looking at, nothing while you're using the phone app
+        if lookingAtApp && (selected == s.id || !UserDefaults.standard.bool(forKey: Prefs.notifyFront)) { return }
+        if HailbackAPI.shared.phoneOpen { Self.log("notify skipped (phone app open): \(body) for \(s.title)"); return }
         let quiet = Prefs.inQuietHours()
         let c = UNMutableNotificationContent()
         c.title = s.title
@@ -106,15 +123,82 @@ final class Store: ObservableObject {
         c.body = body
         c.sound = quiet ? nil : UNNotificationSound(named: UNNotificationSoundName(sound))
         c.interruptionLevel = quiet ? .passive : .active
-        c.userInfo = ["sid": s.id]
+        c.userInfo = ["sid": s.id, "tty": s.tty ?? ""]
+        c.categoryIdentifier = category(for: s)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id + "-" + String(Int(Date().timeIntervalSince1970)), content: c, trigger: nil)) { err in
             Self.log("notify \(body) for \(s.title): \(err.map { String(describing: $0) } ?? "ok")")
         }
     }
 
+    /// A chat waits for you from when it asks for you (or finishes its work) until you open it or it works again.
+    private func trackWaiting() {
+        let now = Date()
+        for s in sessions where s.archived != true {
+            let seen = lookingAtApp && selected == s.id
+            let finished = lastState[s.id] == "working" && !s.working && !s.needsYou
+            if let t = waitingSince[s.id] {
+                if s.working || seen { endWait(s, since: t, now: now) }
+            } else if (s.needsYou || (finished && !first)) && !seen {
+                waitingSince[s.id] = now
+            }
+        }
+        for sid in waitingSince.keys where !sessions.contains(where: { $0.id == sid }) { waitingSince[sid] = nil }
+    }
+
+    private func endWait(_ s: Session, since t: Date, now: Date) {
+        waitingSince[s.id] = nil
+        let secs = now.timeIntervalSince(t)
+        guard secs >= 5 else { return }
+        today.add(secs, title: s.title)
+        today.save()
+    }
+
+    /// You can see Hailback: it's the front app, its window is on screen (not hidden or covered), and the Mac isn't locked.
+    private var lookingAtApp: Bool {
+        guard NSApp.isActive, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.occlusionState.contains(.visible) else { return false }
+        let d = CGSessionCopyCurrentDictionary() as? [String: Any]
+        return (d?["CGSSessionScreenIsLocked"] as? Bool) != true
+    }
+
+    /// Buttons on the notification: the chat's options (permission, a question, a menu on screen), else a Reply box.
+    private func category(for s: Session) -> String {
+        var actions: [UNNotificationAction] = []
+        if let pt = s.pending_tool, s.needsYou {
+            if let m = pt.screen_menu, !m.options.isEmpty {
+                actions = m.options.prefix(4).enumerated().map { UNNotificationAction(identifier: "choose:\($0)", title: $1) }
+            } else if let q = pt.questions?.first, pt.questions?.count == 1, q.multi != true, !q.options.isEmpty {
+                actions = q.options.prefix(4).enumerated().map { UNNotificationAction(identifier: "key:\($0 + 1)", title: $1.label) }
+            } else if pt.name != nil {
+                actions = [UNNotificationAction(identifier: "key:1", title: "Yes"),
+                           UNNotificationAction(identifier: "key:3", title: "No", options: [.destructive])]
+            }
+        }
+        if actions.isEmpty {
+            actions = [UNTextInputNotificationAction(identifier: "reply", title: "Reply", options: [],
+                                                     textInputButtonTitle: "Send", textInputPlaceholder: "Message to \(s.title)")]
+        }
+        let id = "hb-" + s.id
+        categories[id] = UNNotificationCategory(identifier: id, actions: actions, intentIdentifiers: [])
+        categories = categories.filter { k, _ in sessions.contains { "hb-" + $0.id == k } }
+        UNUserNotificationCenter.current().setNotificationCategories(Set(categories.values))
+        return id
+    }
+
     /// Brings the app forward on the chat that needs you most (global shortcut).
     func jumpToNeedsYou() {
         if let s = needsYou.first { selected = s.id }
+    }
+
+    /// What New chat can start (GET /api/agents): Claude Code, Codex, ..., and a plain shell ("Shell").
+    func loadAgents() async {
+        guard let (data, _) = try? await URLSession.shared.data(from: HailbackAPI.shared.base.appendingPathComponent("api/agents")),
+              let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let list = j["agents"] as? [[String: Any]] else { return }
+        let a = list.compactMap { d -> NewChatAgent? in
+            guard let id = d["id"] as? String, let n = d["name"] as? String else { return nil }
+            return NewChatAgent(id: id, name: id == "shell" ? "Shell" : n)
+        }
+        if !a.isEmpty { agents = a }
     }
 
     func newChat(agent: String? = nil) {
@@ -132,14 +216,19 @@ final class Store: ObservableObject {
             guard panel.runModal() == .OK, let u = panel.url else { return }
             url = u
         }
+        selected = nil
+        starting = url.lastPathComponent
         Task {
-            let r = try? await HailbackAPI.shared.post("api/new", ["path": url.path, "agent": agent, "prompt": ""])
+            defer { starting = nil }
+            let r = try? await HailbackAPI.shared.post("api/new", ["path": url.path, "agent": agent, "prompt": "", "terminal_tab": false])  // shown here, so no Terminal tab
             if (r?["ok"] as? Bool) != true { status = "Couldn't start the chat: \(r?["error"] as? String ?? "no answer from the server")"; return }
-            for _ in 0..<20 {  // open it as soon as it's listed
+            for _ in 0..<120 {  // open it as soon as it's listed (Claude Code can take several seconds to start)
                 try? await Task.sleep(nanoseconds: 500_000_000)
+                if starting == nil || selected != nil { return }  // you picked another chat meanwhile
                 refresh()
                 if let tty = r?["tty"] as? String, let s = sessions.first(where: { $0.tty == tty }) { selected = s.id; return }
             }
+            status = "The new chat started but hasn't shown up yet; it will appear in the list."
         }
     }
 
@@ -205,3 +294,33 @@ final class Store: ObservableObject {
         }
     }
 }
+
+/// Today's time chats spent waiting for you (kept per day in UserDefaults).
+struct WaitStats: Codable {
+    var day = WaitStats.dayKey()
+    var total: Double = 0
+    var count = 0
+    var longest: Double = 0
+    var longestTitle = ""
+
+    static func dayKey(_ d: Date = Date()) -> String {
+        let f = DateFormatter(); f.dateFormat = "yyyy-MM-dd"; return f.string(from: d)
+    }
+    static func load() -> WaitStats {
+        guard let d = UserDefaults.standard.data(forKey: "waitStats"), let w = try? JSONDecoder().decode(WaitStats.self, from: d),
+              w.day == dayKey() else { return WaitStats() }
+        return w
+    }
+    func save() { UserDefaults.standard.set(try? JSONEncoder().encode(self), forKey: "waitStats") }
+    mutating func add(_ secs: Double, title: String) {
+        if day != Self.dayKey() { self = WaitStats() }
+        total += secs; count += 1
+        if secs > longest { longest = secs; longestTitle = title }
+    }
+    static func short(_ secs: Double) -> String {
+        let m = Int(secs / 60)
+        return m < 60 ? "\(max(m, 1))m" : "\(m / 60)h \(m % 60)m"
+    }
+}
+
+struct NewChatAgent: Identifiable, Hashable { let id: String; let name: String }

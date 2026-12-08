@@ -41,13 +41,20 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${version}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSMicrophoneUsageDescription</key><string>Dictate a message into a chat (the mic button); the recording is turned into text on this Mac.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
 # Sign with your Apple Development certificate when there is one (macOS only allows notifications for a
 # properly signed app); otherwise an ad-hoc signature, which runs but can't notify. Override: SIGN_ID=...
+ents="$(mktemp -t hailback-ents).plist"  # hardened runtime: the mic button needs this to record
+cat > "$ents" <<ENTS
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>com.apple.security.device.audio-input</key><true/></dict></plist>
+ENTS
 id="${SIGN_ID:-$(security find-identity -v -p codesigning 2>/dev/null | awk -F'"' '/Apple Development|Developer ID Application/ {print $2; exit}')}"
-if [ -n "$id" ] && codesign --force --deep --options runtime --sign "$id" "$app" >/dev/null 2>&1; then
+if [ -n "$id" ] && codesign --force --deep --options runtime --entitlements "$ents" --sign "$id" "$app" >/dev/null 2>&1; then
   echo "signed with: $id"
 else
   codesign --force --deep --sign - "$app" >/dev/null 2>&1 || true

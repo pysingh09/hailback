@@ -17,11 +17,20 @@ struct ContentView: View {
             .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") })
             .toolbar {
                 ToolbarItem {
-                    Button { store.newChat() } label: { Label("New Chat", systemImage: "plus") }.help("New chat (⌘N)")
+                    NewChatButton()
                 }
             }
             .safeAreaInset(edge: .bottom) {
                 if let e = store.error { Text(e).font(.caption).foregroundStyle(.red).padding(8) }
+                else if store.today.count > 0 {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("Waited for you today: \(WaitStats.short(store.today.total)) · \(store.today.count)×")
+                        Text("Longest \(WaitStats.short(store.today.longest)) · \(store.today.longestTitle)").lineLimit(1)
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(8)
+                    .help("How long chats sat waiting for you after asking or finishing, until you opened them")
+                }
             }
         } detail: {
           VStack(spacing: 0) {
@@ -33,6 +42,7 @@ struct ContentView: View {
                         ApprovalBar(session: s)
                         TerminalPane(controller: store.terminal, sid: sid)
                             .onAppear { store.screen.close() }
+                            .overlay(alignment: .topTrailing) { TerminalTools() }  // top: clear of the agent's input box
                         if !store.status.isEmpty {
                             Text(store.status).font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
@@ -76,6 +86,12 @@ struct ContentView: View {
                         .navigationSubtitle(s.folder)
                         .onAppear { store.terminal.close() }
                 }
+            } else if let f = store.starting {
+                VStack(spacing: 10) {
+                    ProgressView()
+                    Text("Starting a chat in \(f)…").foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 ContentUnavailableView("Pick a chat", systemImage: "terminal",
                                        description: Text("Or start one with New Chat (⌘N)."))

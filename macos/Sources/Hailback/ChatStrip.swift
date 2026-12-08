@@ -27,12 +27,9 @@ struct ChatStrip: View {
                     }
                     .onChange(of: store.selected) { _, sid in if let sid { withAnimation { proxy.scrollTo(sid) } } }
                 }
-                Button { store.newChat() } label: {
-                    Image(systemName: "plus").font(.system(size: 13, weight: .medium)).frame(width: 28, height: 26)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain).foregroundStyle(.secondary).help("New chat (⌘N)")
-                .padding(.leading, 4)
+                NewChatButton(compact: true)
+                    .menuStyle(.borderlessButton).fixedSize().frame(height: 26).foregroundStyle(.secondary)
+                    .padding(.leading, 4)
             }
             .padding(.horizontal, 8)
         }
@@ -58,6 +55,11 @@ private struct ChatTab: View {
             Text(s.title).lineLimit(1).truncationMode(.tail)
                 .foregroundStyle(selected ? .primary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
+            if let t = store.waitingSince[s.id], Date().timeIntervalSince(t) >= 60 {
+                Text(WaitStats.short(Date().timeIntervalSince(t))).font(.caption2.monospacedDigit())
+                    .foregroundStyle(.secondary).fixedSize()
+                    .help("Waiting for you since \(t.formatted(date: .omitted, time: .shortened))")
+            }
             if s.needsYou {
                 Text(s.state == "approval" ? "approve" : "you").font(.caption2.weight(.semibold))
                     .padding(.horizontal, 5).padding(.vertical, 1)
@@ -95,5 +97,25 @@ private struct ChatTab: View {
             Button("Rename…") { store.rename(s.id) }
             Button("End Chat…", role: .destructive) { store.confirmEnd(s.id) }
         }
+    }
+}
+
+/// The New chat button: a click starts your default (Settings → New Chat); the arrow picks Shell, Codex, ...
+struct NewChatButton: View {
+    @EnvironmentObject var store: Store
+    @AppStorage(Prefs.defaultAgent) private var def = "claude-code"
+    var compact = false
+
+    var body: some View {
+        Menu {
+            ForEach(store.agents) { a in
+                Button(a.name + (a.id == def ? " (default)" : "")) { store.newChat(agent: a.id) }
+            }
+        } label: {
+            if compact { Image(systemName: "plus").font(.system(size: 13, weight: .medium)) }
+            else { Label("New Chat", systemImage: "plus") }
+        } primaryAction: { store.newChat() }
+        .menuIndicator(.visible)
+        .help("New chat with \(store.agents.first { $0.id == def }?.name ?? "your default") (⌘N) · arrow: pick Shell, Codex, … · ⇧⌘N: Shell")
     }
 }
