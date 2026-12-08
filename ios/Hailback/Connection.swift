@@ -120,11 +120,24 @@ final class Connection: ObservableObject {
                 kind = via
                 HailbackAPI.shared.baseOverride = url
                 if changed { onChange?() }
+                checkRest(after: i)
                 return
             }
         }
         current = nil
         kind = ""
+    }
+
+    /// The fallbacks' state for Settings (e.g. Cloudflare needing a sign-in while you're still on Wi-Fi).
+    private func checkRest(after i: Int) {
+        let rest = Array(candidates.dropFirst(i + 1))
+        Task {
+            for r in rest {
+                guard let url = URL(string: r.url) else { continue }
+                copyDeviceCookie(to: url)
+                status[r.url] = await probe(url, timeout: 8).0
+            }
+        }
     }
 
     /// Learns the server's addresses (GET /api/endpoints) and keeps them for next time.
