@@ -55,10 +55,14 @@ private struct ChatTab: View {
             Text(s.title).lineLimit(1).truncationMode(.tail)
                 .foregroundStyle(selected ? .primary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if let t = store.waitingSince[s.id], Date().timeIntervalSince(t) >= 60 {
-                Text(WaitStats.short(Date().timeIntervalSince(t))).font(.caption2.monospacedDigit())
-                    .foregroundStyle(.secondary).fixedSize()
-                    .help("Waiting for you since \(t.formatted(date: .omitted, time: .shortened))")
+            if let t = store.waitingSince[s.id] {
+                TimelineView(.periodic(from: t, by: 60)) { ctx in  // ticks once a minute, only while waiting
+                    if ctx.date.timeIntervalSince(t) >= 60 {
+                        Text(WaitStats.short(ctx.date.timeIntervalSince(t))).font(.caption2.monospacedDigit())
+                            .foregroundStyle(.secondary).fixedSize()
+                            .help("Waiting for you since \(t.formatted(date: .omitted, time: .shortened))")
+                    }
+                }.fixedSize()
             }
             if s.needsYou {
                 Text(s.state == "approval" ? "approve" : "you").font(.caption2.weight(.semibold))

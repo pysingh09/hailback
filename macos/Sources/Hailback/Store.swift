@@ -19,6 +19,12 @@ final class Store: ObservableObject {
     private var lastState: [String: String] = [:]
     private var first = true
     private var timer: Timer?
+    private var lastListOptions = Store.listOptions()
+
+    private static func listOptions() -> [String] {
+        let d = UserDefaults.standard
+        return [d.string(forKey: Prefs.sortOrder) ?? "", String(d.bool(forKey: Prefs.showIdle)), String(d.bool(forKey: Prefs.dockBadge))]
+    }
 
     init() {
         terminal.onStatus = { [weak self] s in self?.status = s }
@@ -34,7 +40,11 @@ final class Store: ObservableObject {
                 guard let self else { return }
                 let want = max(1, UserDefaults.standard.double(forKey: Prefs.refreshSec))
                 if abs((self.timer?.timeInterval ?? 0) - want) > 0.01 { self.startTimer() }
-                self.objectWillChange.send()  // list options (idle, sort, strip) apply at once
+                // List options (idle, sort) apply at once. Only when one of them changed: this notification fires for
+                // every defaults write (the menu bar item writes its own setting on each update), and redrawing on
+                // each one looped forever at 100% CPU.
+                let opts = Self.listOptions()
+                if opts != self.lastListOptions { self.lastListOptions = opts; self.objectWillChange.send() }
             }
         }
     }
@@ -67,8 +77,9 @@ final class Store: ObservableObject {
                    let same = list.first(where: { $0.tty == tty }) {
                     selected = same.id  // Claude Code finished starting and got its real id: same chat, same tab
                 }
-                sessions = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
-                error = nil
+                let sorted = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
+                if sorted != sessions { sessions = sorted }  // no redraw when nothing changed
+                if error != nil { error = nil }
                 trackWaiting()
                 if first && selected == nil && starting == nil {  // just opened: show the chat at the top of the list
                     selected = (needsYou + working + idle).first?.id
@@ -78,7 +89,8 @@ final class Store: ObservableObject {
                 if let sel = selected, !sessions.contains(where: { $0.id == sel }) {
                     if let r = try? await HailbackAPI.shared.resolve(sel), sessions.contains(where: { $0.id == r }) { selected = r }
                 }
-                NSApp.dockTile.badgeLabel = needsYou.isEmpty || !UserDefaults.standard.bool(forKey: Prefs.dockBadge) ? nil : String(needsYou.count)
+                let badge = needsYou.isEmpty || !UserDefaults.standard.bool(forKey: Prefs.dockBadge) ? nil : String(needsYou.count)
+                if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge }
             } catch {
                 self.error = "Can't reach Hailback at \(HailbackAPI.shared.base.absoluteString). Is it running?"
             }
