@@ -145,14 +145,14 @@ class H(BaseHTTPRequestHandler):
         u = urlparse(self.path)
         q = {k: v[0] for k, v in parse_qs(u.query).items()}
         if u.path == "/api/sessions":
-            l = [dict(c) for c in SESSIONS]
+            chats = [dict(c) for c in SESSIONS]
             if T0[0]:
                 st = story_at(time.time() - T0[0])[1]
-                l[0]["state"] = st
-                l[0]["last_activity"] = time.time() if st != "approval" else l[0]["last_activity"]
+                chats[0]["state"] = st
+                chats[0]["last_activity"] = time.time() if st != "approval" else chats[0]["last_activity"]
                 if st != "approval":
-                    l[0]["pending_tool"] = None
-            return self.send({"sessions": l, "phone_open": False})
+                    chats[0]["pending_tool"] = None
+            return self.send({"sessions": chats, "phone_open": False})
         if u.path == "/api/agents":
             return self.send({"agents": [{"id": "claude-code", "name": "Claude Code"}, {"id": "codex", "name": "Codex"},
                                          {"id": "shell", "name": "Shell"}]})
@@ -177,7 +177,8 @@ class H(BaseHTTPRequestHandler):
                     while True:
                         f = story_at(time.time() - T0[0])
                         if f is not shown:
-                            draw(f[2]); shown = f
+                            draw(f[2])
+                            shown = f
                         if f is STORY[-1]:
                             break
                         time.sleep(0.1)
