@@ -44,6 +44,12 @@ final class TermController: NSObject, TerminalViewDelegate, UIGestureRecognizerD
         }
     }
 
+    /// The app left the screen: stop streaming (no network or drawing in the background); `reconnect()` resumes.
+    func pause() {
+        streamTask?.cancel()
+        streamTask = nil
+    }
+
     func close() {
         streamTask?.cancel()
         streamTask = nil
@@ -55,7 +61,7 @@ final class TermController: NSObject, TerminalViewDelegate, UIGestureRecognizerD
         let t = view.terminalDimensions
         let req = HailbackAPI.shared.termStreamRequest(sid: sid, cols: t.cols, rows: t.rows)
         streamTask = Task { [weak self] in
-            var ended = false
+            var ended = false, connected = false
             do {
                 let (bytes, resp) = try await HailbackAPI.shared.streamSession.bytes(for: req)
                 if let h = resp as? HTTPURLResponse, h.statusCode != 200 {
@@ -71,25 +77,30 @@ final class TermController: NSObject, TerminalViewDelegate, UIGestureRecognizerD
                         let (e, d) = (event.isEmpty ? "message" : event, String(l.dropFirst(5)).trimmingCharacters(in: .whitespaces))
                         event = ""
                         if e == "end" { ended = true }
+                        if e == "hello" { connected = true }
                         await MainActor.run { self?.handle(event: e, data: d, sid: sid) }
                     }
                 }
             } catch {
                 if Task.isCancelled { return }
             }
-            if !ended, !Task.isCancelled, attempt < 5 {  // dropped (Wi-Fi blip, app in background): reconnect
-                try? await Task.sleep(nanoseconds: UInt64(1_000_000_000 * (attempt + 1)))
-                await MainActor.run { if let self, self.sid == sid { self.vid = ""; self.reconnect() } }
+            if ended || Task.isCancelled { return }
+            let tries = connected ? 0 : attempt  // it worked for a while: count again from zero
+            if tries < 5 {  // dropped (Wi-Fi blip): reconnect, waiting longer each time, at most 5 tries in a row
+                try? await Task.sleep(nanoseconds: UInt64(1_000_000_000 * (tries + 1)))
+                await MainActor.run { if let self, self.sid == sid { self.vid = ""; self.reconnect(attempt: tries + 1) } }
+            } else {
+                await MainActor.run { self?.onStatus?("Lost the connection to the terminal. Go back and open the chat again.") }
             }
         }
     }
 
     /// Takes history and screen again (after a drop, a resize of a shell, or coming back to the app).
-    func reconnect() {
+    func reconnect(attempt: Int = 0) {
         guard !sid.isEmpty else { return }
         streamTask?.cancel(); streamTask = nil; vid = ""; filter = QueryFilter()
         view.resetToInitialState()
-        connect(attempt: 0)
+        connect(attempt: attempt)
     }
 
     @MainActor private func handle(event: String, data: String, sid: String) {

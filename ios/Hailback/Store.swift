@@ -51,8 +51,9 @@ final class Store: ObservableObject {
         Task {
             do {
                 let list = try await HailbackAPI.shared.sessions()
-                sessions = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
-                error = nil
+                let sorted = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
+                if sorted != sessions { sessions = sorted }  // no redraw when nothing changed
+                if error != nil { error = nil }
                 conn.succeeded()
                 if let sel = selected, !sessions.contains(where: { $0.id == sel }) {
                     if let r = try? await HailbackAPI.shared.resolve(sel), sessions.contains(where: { $0.id == r }) { selected = r }
