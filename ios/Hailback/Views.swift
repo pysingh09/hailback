@@ -156,7 +156,7 @@ struct ChatView: View {
         } message: { Text("This stops the agent and closes its Terminal tab.") }
         .onAppear { store.selected = sid; store.status = "" }
         .onDisappear { store.terminal.close(); store.selected = nil }
-        .onChange(of: store.active) { _, on in if on { store.terminal.reconnect() } }
+        .onChange(of: store.active) { _, on in if on { store.terminal.reconnect() } else { store.terminal.pause() } }
     }
 }
 
