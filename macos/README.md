@@ -22,7 +22,8 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   right there. Chats in plain Terminal tabs are listed but have no live view.
 - **End Chat** ends the chat and closes the Terminal tab New chat opened.
 - Safari-style tabs across the top, one per chat: status dot, name, an orange badge on the ones that need you. Tabs
-  share the width (120–240 pt; the row scrolls past that), ✕ on hover ends the chat (asks first), **+** starts one.
+  stay in your order: drag one to move it; new chats open at the end. They share the width (44–240 pt; narrow tabs
+  show just the dot and a short name; the row scrolls past that), ✕ on hover ends the chat (asks first), **+** starts one.
   So you can switch with the sidebar closed. When a chat asks something (a permission, a question, a menu), its choices show as buttons (⌘1–⌘9).
 - **Rename** (⌘R, or right-click a chat) gives a chat your own name; empty goes back to the tab's title.
 - **Attach File** (⌘O) uploads files and types their paths into the chat (no Enter).

@@ -12,6 +12,10 @@ final class Store: ObservableObject {
     @Published var starting: String?  // folder of a New chat that isn't listed yet
     @Published var waitingSince: [String: Date] = [:]  // chat -> since when it has been waiting for you
     @Published var today = WaitStats.load()
+    /// The tabs' order: yours (drag to move), not by status or activity. New chats go at the end. Kept across launches.
+    @Published var tabOrder: [String] = UserDefaults.standard.stringArray(forKey: "tabOrder") ?? [] {
+        didSet { if tabOrder != oldValue { UserDefaults.standard.set(tabOrder, forKey: "tabOrder") } }
+    }
     @Published var agents: [NewChatAgent] = [NewChatAgent(id: "claude-code", name: "Claude Code"), NewChatAgent(id: "shell", name: "Shell")]
     private var categories: [String: UNNotificationCategory] = [:]
     let terminal = TermController()
@@ -68,6 +72,38 @@ final class Store: ObservableObject {
             ? ordered(sessions.filter { !$0.needsYou && !$0.working && $0.archived != true }) : []
     }
 
+    /// The chats shown as tabs (the same ones as the list), in your order.
+    var tabs: [Session] {
+        let shown = Dictionary((needsYou + working + idle).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        return tabOrder.compactMap { shown[$0] }
+    }
+
+    /// Moves a tab next to another one (drag and drop): before it when moving left, after it when moving right.
+    func moveTab(_ id: String, to target: String) {
+        guard id != target, let from = tabOrder.firstIndex(of: id), let to = tabOrder.firstIndex(of: target) else { return }
+        var o = tabOrder
+        o.remove(at: from)
+        o.insert(id, at: to)
+        tabOrder = o
+    }
+
+    /// Keeps the tab order in step with the chat list: a chat that got a new id (Claude Code finished starting, same
+    /// terminal) keeps its place, ended chats drop out, new ones go at the end (oldest first).
+    private func syncTabOrder(old: [Session], new list: [Session]) {
+        let ids = Set(list.map(\.id))
+        let oldTTY = Dictionary(old.compactMap { s in s.tty.map { (s.id, $0) } }, uniquingKeysWith: { a, _ in a })
+        var byTTY: [String: String] = [:]
+        for s in list { if let t = s.tty, !t.isEmpty { byTTY[t] = s.id } }
+        var o: [String] = []
+        for id in tabOrder {
+            if ids.contains(id) { o.append(id) }
+            else if let t = oldTTY[id], let now = byTTY[t], !tabOrder.contains(now), !o.contains(now) { o.append(now) }
+        }
+        let fresh = list.filter { !o.contains($0.id) }.sorted { ($0.last_activity ?? 0) < ($1.last_activity ?? 0) }
+        o += fresh.map(\.id)
+        if o != tabOrder { tabOrder = o }
+    }
+
     func refresh() {
         Task {
             do {
@@ -78,7 +114,7 @@ final class Store: ObservableObject {
                     selected = same.id  // Claude Code finished starting and got its real id: same chat, same tab
                 }
                 let sorted = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
-                if sorted != sessions { sessions = sorted }  // no redraw when nothing changed
+                if sorted != sessions { syncTabOrder(old: sessions, new: sorted); sessions = sorted }  // no redraw when nothing changed
                 if error != nil { error = nil }
                 trackWaiting()
                 if first && selected == nil && starting == nil {  // just opened: show the chat at the top of the list
