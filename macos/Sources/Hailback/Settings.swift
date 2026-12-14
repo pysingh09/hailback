@@ -10,6 +10,7 @@ enum Prefs {
     static let hotkeyOn = "hotkeyOn"
     static let menuBar = "showMenuBar"
     static let dockBadge = "dockBadge"
+    static let dockBounce = "dockBounce"
     static let refreshSec = "refreshSec"
     // chats
     static let showStrip = "showStrip"
@@ -36,7 +37,7 @@ enum Prefs {
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
-            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, dockBadge: true, refreshSec: 2.0,
+            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
             showStrip: true, showIdle: true, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8,
@@ -117,6 +118,7 @@ private struct GeneralTab: View {
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.dockBadge) private var dockBadge = true
+    @AppStorage(Prefs.dockBounce) private var dockBounce = true
     @AppStorage(Prefs.refreshSec) private var refresh = 2.0
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @State private var note = ""
@@ -140,6 +142,7 @@ private struct GeneralTab: View {
                     .onChange(of: hotkeyOn) { _, on in on ? HotKey.shared.register() : HotKey.shared.unregister() }
                 Toggle("Show in the menu bar", isOn: $menuBar)
                 Toggle("Dock icon shows how many chats need you", isOn: $dockBadge)
+                Toggle("Dock icon bounces once when a chat starts needing you", isOn: $dockBounce)
             }
         }
         .formStyle(.grouped)
