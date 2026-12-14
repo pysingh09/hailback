@@ -3,7 +3,8 @@ import UniformTypeIdentifiers
 
 /// Safari/Chrome-style tabs across the top of the chat pane, one per chat, in your order (drag a tab to move it;
 /// new chats go at the end). Tabs share the width equally, between 44 and 240 pt, and the row scrolls only when
-/// even the narrowest don't fit. Each shows a status dot, the name, an orange badge when the chat needs you, and a
+/// even the narrowest don't fit. Each shows a status dot, the name, an orange badge (plus a light orange tab and
+/// three halo pings around the dot when it starts) when the chat needs you, and a
 /// close button on hover or when selected (close = End Chat). Narrow tabs drop the badge and wait time (the dot
 /// still turns orange) and show the close button only on hover.
 struct ChatStrip: View {
@@ -76,12 +77,23 @@ private struct ChatTab: View {
     let compact: Bool
     @State private var hover = false
     @State private var hoverClose = false
+    @State private var pings = 0  // bumped when this chat starts needing you
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let s = session
         HStack(spacing: compact ? 4 : 6) {
             Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green : Color.secondary.opacity(0.45))
                 .frame(width: 7, height: 7)
+                .keyframeAnimator(initialValue: 1.0, trigger: pings) { dot, t in  // 3 halo pings, then still (no idle CPU)
+                    dot.overlay(Circle().stroke(Color.orange, lineWidth: 1.5).scaleEffect(1 + 1.6 * t).opacity(1 - t))
+                } keyframes: { _ in
+                    KeyframeTrack {
+                        LinearKeyframe(0.0, duration: 0.001); LinearKeyframe(1.0, duration: 0.8)
+                        LinearKeyframe(0.0, duration: 0.001); LinearKeyframe(1.0, duration: 0.8)
+                        LinearKeyframe(0.0, duration: 0.001); LinearKeyframe(1.0, duration: 0.8)
+                    }
+                }
             Text(s.title).lineLimit(1).truncationMode(.tail)
                 .foregroundStyle(selected ? .primary : .secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -118,7 +130,8 @@ private struct ChatTab: View {
         .frame(maxHeight: .infinity)
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(selected ? Color.primary.opacity(0.11) : hover ? Color.primary.opacity(0.05) : .clear)
+                .fill(selected ? Color.primary.opacity(0.11) : hover ? Color.primary.opacity(0.05)
+                      : s.needsYou ? Color.orange.opacity(0.13) : .clear)
                 .shadow(color: .black.opacity(selected ? 0.12 : 0), radius: 1, y: 0.5)
         )
         .overlay(alignment: .trailing) {
@@ -127,6 +140,7 @@ private struct ChatTab: View {
         .contentShape(Rectangle())
         .onTapGesture { store.selected = s.id }
         .onHover { hover = $0 }
+        .onChange(of: s.needsYou) { _, now in if now && !selected && !reduceMotion { pings += 1 } }
         .animation(.easeInOut(duration: 0.12), value: hover)
         .help("\(s.title) — \(s.folder)")
         .contextMenu {

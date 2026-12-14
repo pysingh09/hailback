@@ -140,10 +140,17 @@ final class Store: ObservableObject {
         defer { lastState = now; first = false }
         guard !first else { return }
         let d = UserDefaults.standard
+        var bounce = false
+        defer {  // one bounce of the Dock icon (like Slack), only while you're in another app
+            if bounce && d.bool(forKey: Prefs.dockBounce) && !NSApp.isActive && !Prefs.inQuietHours() && !HailbackAPI.shared.phoneOpen {
+                NSApp.requestUserAttention(.informationalRequest)
+            }
+        }
         for s in sessions where s.archived != true {
             let before = lastState[s.id]
             let needs = s.needsYou && !(before == "approval" || before == "needs_you")
             let done = before == "working" && !s.working && !s.needsYou
+            if needs { bounce = true }
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
                 post(s, body: s.state == "approval" ? "Needs your approval" + (s.pending_tool?.brief.map { ": \($0)" } ?? "") : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
             } else if done && d.bool(forKey: Prefs.notifyDone) {
