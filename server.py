@@ -1599,9 +1599,33 @@ def notify_prefs(st):
 
 
 def away_after(st, p0=False):
-    """Seconds without keyboard or mouse before alerts go to the phone instead of the Mac's browser."""
-    sec = int(st.get("away_after", 120))
+    """Seconds without keyboard or mouse before you count as away (a locked screen counts at once)."""
+    sec = int(st.get("away_after", 300))
     return min(sec, 60) if p0 else sec
+
+
+# How long a chat must wait, while you're away, before it reaches your phone (Settings → Notify me when).
+# A plain question can wait; a blocked tool, a "needs your Mac" step or a P1 can't for long; a P0 hardly at all.
+PHONE_WAIT = {"p0": 60, "urgent": 300, "question": 900}
+PHONE_WAIT_CHOICES = (60, 300, 900, 1800, 3600, 0)  # 0 = never
+PHONE_CAP = 3  # phone pushes an hour at most (P0 not counted); the rest wait for the next hour
+
+
+def phone_wait(st):
+    w = st.get("phone_wait") or {}
+    return {k: int(w[k]) if w.get(k) in PHONE_WAIT_CHOICES else v for k, v in PHONE_WAIT.items()}
+
+
+def wait_kind(x):
+    """p0 | urgent | question, or None (never the phone): how much a waiting chat may interrupt you."""
+    if x.get("priority") == "P0":
+        return "p0"
+    if x.get("pending_escalation") and x.get("priority") in ("P2", "P3"):
+        return None  # the agent said it can wait for you
+    mf = x.get("needs_mac") or {}
+    if x["state"] == "approval" or (mf and not mf.get("auto")) or x.get("priority") == "P1":
+        return "urgent"
+    return "question"  # its last reply asked something
 
 
 def _log(line):
@@ -1767,6 +1791,8 @@ def add_event(x, kind):
 def push_watcher():
     pushed, first = {}, True  # sid -> {"desktop", "phone"}: where we've already told you about this wait
     mac_seen = {}  # sid -> since of the "needs your Mac" flag we last acted on
+    wait_start = {}  # sid -> when this wait began
+    phone_sent = []  # times of non-P0 phone pushes, for the hourly cap
     prev = {}  # sid -> (state, session snapshot) for the inbox
     while True:
         try:
@@ -1802,11 +1828,14 @@ def push_watcher():
             needing = {x["session_id"]: x for x in cur if x["state"] in ("approval", "needs_you")
                        and (prefs[x["state"]] or x.get("needs_mac"))}
             pushed = {sid: v for sid, v in pushed.items() if sid in needing}  # moved on: the next wait pushes again
+            wait_start = {sid: t for sid, t in wait_start.items() if sid in needing}
             for sid, x in needing.items():  # a new "needs your Mac" flag is a new wait, even on a chat already waiting
+                wait_start.setdefault(sid, time.time())
                 since = (x.get("needs_mac") or {}).get("since")
                 if since and mac_seen.get(sid) != since:
                     if sid in mac_seen or not first:
                         pushed[sid] = set()
+                        wait_start[sid] = time.time()
                     mac_seen[sid] = since
             if first:
                 for sid in needing:  # don't push for what was already waiting when the server started
@@ -1815,54 +1844,74 @@ def push_watcher():
             chans = channels(st)
             todo = [x for sid, x in needing.items() if pushed.get(sid) != {"desktop", "phone"}]
             if todo and chans:
-                idle, hour = _idle_seconds(), _local_hour()
+                idle, hour, locked = _idle_seconds(), _local_hour(), mac_locked()
+                waits, now, due = phone_wait(st), time.time(), []
                 for x in todo:
                     sid, p0 = x["session_id"], x["priority"] == "P0"
                     done = pushed.setdefault(sid, set())
-                    esc_watch = x["pending_escalation"] and x["priority"] in ("P0", "P1")  # escalate-watch.sh pushes the phone
-                    if x.get("muted") or (esc_watch and not x.get("needs_mac")):
-                        done |= {"desktop", "phone"}  # muted, or escalate-watch.sh already pushes it
-                        continue
-                    # Route to where you are: at the Mac -> the Mac's browser; away -> your phone.
-                    at_mac = idle < away_after(st, p0)
-                    target = "desktop" if at_mac else "phone"
-                    if target in done:
+                    if x.get("muted"):
+                        done |= {"desktop", "phone"}
                         continue
                     mf = x.get("needs_mac")
-                    if mf:
-                        proj = os.path.basename(x["cwd"].rstrip("/")) or "home"
-                        if not at_mac:
-                            done.add("phone")  # tell the phone once; the Mac reminder still comes when you're back
-                            if mf.get("remind") or esc_watch or (not p0 and not _push_hours_ok(hour, st)):
-                                continue
-                            res = deliver(f"Needs your {HOST_INFO['kind']}" + (f" ({x['priority']})" if x["priority"] else ""),
-                                          f"{proj} · {mf['reason'] or 'a step only you can do at the ' + HOST_INFO['kind']} · you can skip it from the app",
-                                          sid, urgent=p0, device="phone")
-                        else:
-                            done.add("desktop")
-                            res = mac_reminder(st, chans, x, proj, mf)
-                        _log(f"push needs-mac {target} {res} | {proj}")
-                        continue
-                    if at_mac:
-                        if "app" not in chans or not has_device(st, "desktop"):
-                            continue  # no browser notifications on the Mac; retried if you walk away
-                        only = {"app"}
-                    else:
-                        if not p0 and not _push_hours_ok(hour, st):
-                            continue  # quiet hours; retried on later ticks until 08:00
-                        only = None
                     proj = os.path.basename(x["cwd"].rstrip("/")) or "home"
-                    what = "approval" if x["state"] == "approval" else "your answer"
-                    who = x.get("agent_label") or "Claude"
-                    title = f"{who} needs {what}" + (f" ({x['priority']})" if x["priority"] else "")
-                    res = deliver(title, f"{proj} · tap to open the session", sid, urgent=p0, only=only, device=target)
-                    done.add(target)
-                    if target == "phone":
-                        done.add("desktop")  # you've left the Mac; don't follow up there
-                    _log(f"push {target} {res} | {x['state']} | {proj}")
+                    # At the computer (unlocked, recent keyboard or mouse): only the computer is told, never the phone.
+                    if not locked and idle < away_after(st, p0):
+                        if "desktop" in done:
+                            continue
+                        if mf:
+                            done.add("desktop")
+                            _log(f"push needs-mac desktop {mac_reminder(st, chans, x, proj, mf)} | {proj}")
+                        elif "app" in chans and has_device(st, "desktop"):  # a browser on this computer (not the Mac app)
+                            what = "approval" if x["state"] == "approval" else "your answer"
+                            res = deliver(f"{x.get('agent_label') or 'Claude'} needs {what}", f"{proj} · tap to open the session",
+                                          sid, urgent=p0, only={"app"}, device="desktop")
+                            done.add("desktop")
+                            _log(f"push desktop {res} | {x['state']} | {proj}")
+                        continue
+                    # Away: the phone, once the chat has waited long enough while you've been gone.
+                    if "phone" in done:
+                        continue
+                    kind = wait_kind(x)
+                    if kind is None or not waits[kind] or (mf and mf.get("remind")):
+                        done.add("phone")  # never for this one; a "remind me at the Mac" waits for you there
+                        continue
+                    if min(now - wait_start.get(sid, now), idle) < waits[kind]:
+                        continue  # not yet; checked again every few seconds, and dropped if you come back
+                    if not p0 and not _push_hours_ok(hour, st):
+                        continue  # quiet hours; retried until they end
+                    due.append(x)
+                phone_sent = [t for t in phone_sent if now - t < 3600]
+                if len(phone_sent) >= PHONE_CAP:
+                    due = [x for x in due if x["priority"] == "P0"]  # hourly cap reached: the rest wait
+                if due:
+                    res = phone_push(due)
+                    for x in due:
+                        pushed.setdefault(x["session_id"], set()).update({"phone", "desktop"})
+                    if any(x["priority"] != "P0" for x in due):
+                        phone_sent.append(now)
+                    projs = ", ".join(os.path.basename(x["cwd"].rstrip("/")) or "home" for x in due)
+                    _log(f"push phone {res} | {len(due)} waiting (idle {idle}s{', locked' if locked else ''}) | {projs}")
         except Exception as e:
             _log(f"push watcher error: {e!s:.120}")
         time.sleep(5)
+
+
+def phone_push(due):
+    """One push for everything due now: a single chat says what it needs; several become "3 chats need you"."""
+    p0 = any(x["priority"] == "P0" for x in due)
+    if len(due) == 1:
+        x = due[0]
+        proj, mf = os.path.basename(x["cwd"].rstrip("/")) or "home", x.get("needs_mac")
+        if mf:
+            return deliver(f"Needs your {HOST_INFO['kind']}" + (f" ({x['priority']})" if x["priority"] else ""),
+                           f"{proj} · {mf['reason'] or 'a step only you can do at the ' + HOST_INFO['kind']} · you can skip it from the app",
+                           x["session_id"], urgent=p0, device="phone")
+        what = "approval" if x["state"] == "approval" else "your answer"
+        title = f"{x.get('agent_label') or 'Claude'} needs {what}" + (f" ({x['priority']})" if x["priority"] else "")
+        return deliver(title, f"{proj} · tap to open the session", x["session_id"], urgent=p0, device="phone")
+    projs = [os.path.basename(x["cwd"].rstrip("/")) or "home" for x in due]
+    body = " · ".join(projs[:4]) + (f" +{len(projs) - 4}" if len(projs) > 4 else "") + " · tap to open"
+    return deliver(f"{len(due)} chats need you" + (" (P0)" if p0 else ""), body, None, urgent=p0, device="phone")
 
 
 def notify_finished(st, done_list):
@@ -1870,7 +1919,7 @@ def notify_finished(st, done_list):
     chans = channels(st)
     if not chans:
         return
-    at_mac = _idle_seconds() < away_after(st)
+    at_mac = not mac_locked() and _idle_seconds() < away_after(st)
     if not at_mac and not _push_hours_ok(_local_hour(), st):
         return
     for x in done_list:
@@ -1888,6 +1937,8 @@ def notify_finished(st, done_list):
 def mac_reminder(st, chans, x, proj, mf):
     """You're at the Mac and a chat needs something done here: browser notification, else a macOS one."""
     title, body = f"Needs you at the {HOST_INFO['kind']} · {proj}", mf["reason"] or "A step only you can do here."
+    if mac_app_running():
+        return {"skipped": "the Mac app shows its own alert"}  # one alert per event, not two
     if "app" in chans and has_device(st, "desktop"):
         return deliver(title, body, x["session_id"], only={"app"}, device="desktop")
     if sys.platform != "darwin":
@@ -3109,7 +3160,7 @@ def _push_info():
     st = load_state()
     return {"host": HOST_INFO, "unread": sum(1 for e in load_events() if not e.get("read")),"push": st["push"], "channel": st["channel"], "app_devices": len(active_subscriptions(st)),
             "app_push_available": bool(webpush), "active_channels": sorted(channels(st)), "terminal": TERMINAL,
-            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": int(st.get("away_after", 120)), "new_chat_in": new_chat_in(st), "tmux": bool(tmuxctl.tmux_bin()),
+            "notify": notify_prefs(st), "push_hours": st.get("push_hours", list(PUSH_HOURS)), "away_after": away_after(st), "phone_wait": phone_wait(st), "new_chat_in": new_chat_in(st), "tmux": bool(tmuxctl.tmux_bin()),
             "phone_open": app_open("phone")}  # the phone app is on screen: the Mac app stays quiet, like WhatsApp
 
 
@@ -3814,6 +3865,9 @@ class H(BaseHTTPRequestHandler):
                     st.pop("push_hours", None)
                 if body.get("away_after") in (60, 120, 300, 600):
                     st["away_after"] = body["away_after"]
+                if isinstance(body.get("phone_wait"), dict):
+                    st["phone_wait"] = {**phone_wait(st), **{k: v for k, v in body["phone_wait"].items()
+                                                             if k in PHONE_WAIT and v in PHONE_WAIT_CHOICES}}
                 if body.get("new_chat_in") in ("tab", "window", "tmux"):
                     st["new_chat_in"] = body["new_chat_in"]
                 save_state(st)

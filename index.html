@@ -2030,7 +2030,10 @@ const HOURS = { "always":"Any time", "8-23":"08:00–23:00", "7-22":"07:00–22:
 const hoursKey = ph => ph === "always" ? "always" : Array.isArray(ph) ? ph.join("-") : "8-23";
 const hoursName = ph => HOURS[hoursKey(ph)] || (Array.isArray(ph) ? `${String(ph[0]).padStart(2, "0")}:00–${String(ph[1]).padStart(2, "0")}:00` : "08:00–23:00");
 const AWAY = { 60:"1 minute", 120:"2 minutes", 300:"5 minutes", 600:"10 minutes" };
-const awayName = s => AWAY[s] || "2 minutes";
+const PHONE_WAIT = { 60:"1 minute", 300:"5 minutes", 900:"15 minutes", 1800:"30 minutes", 3600:"1 hour", 0:"Never" };
+const WAIT_ROWS = [["question", "A question for you"], ["urgent", "Approvals, “needs your Mac”, P1"], ["p0", "Urgent (P0)"]];
+const awayName = s => AWAY[s] || "5 minutes";
+const phoneWaitName = s => PHONE_WAIT[s] || "Never";
 async function saveSetting(patch) { await postJSON("/api/settings", patch); await tick(); lastSig = ""; render(); }
 async function openDevices() {
   const dialog = document.createElement("dialog");
@@ -2081,13 +2084,14 @@ function settingsHTML() {
       ${row("bell", "#e0a040", "Notify me via", CH_NAME[ch] + (ch === "auto" ? ` (${(d.active_channels || []).join(" + ") || "none"})` : ""), "channel")}
       ${row(DEVICE === "phone" ? "phone" : "mac", "#3aa76d", DEVICE === "phone" ? "Notifications on this phone" : "Notifications on this computer", thisPhone, "push")}
       ${row("send", "#4f86d9", "Send a test notification", null, "test")}
-    </div><div class="set-foot">Alerts go where you are: this browser on the ${HK()} while you're using it, your phone once you've been away for ${awayName(d.away_after)}.</div></section>
+    </div><div class="set-foot">Alerts go where you are: this ${HK()} while you're using it; your phone only once you've been away (screen locked, or ${awayName(d.away_after)} without keyboard or mouse) and a chat has waited as long as set below.</div></section>
     <section class="set-group"><h3>Notify me when</h3><div class="set-list">
       ${NOTIFY_ROWS.map(([k, label, sub]) => `<label class="set-row"><span class="ic" style="--icb:${k === "finished" ? "#3aa76d" : "#e0a040"}">${IC.bell}</span><span class="lbl">${label}<small>${sub}</small></span>
         <input type="checkbox" class="switch" data-notify="${k}" ${(d.notify || {})[k] ?? k !== "finished" ? "checked" : ""} aria-label="${label}"></label>`).join("")}
       ${row("bell", "#7a6ad8", "Phone pushes", hoursName(d.push_hours), "hours")}
-      ${row("phone", "#4f86d9", "Send to the phone after", awayName(d.away_after) + " away", "away")}
-    </div><div class="set-foot">Muted chats never notify. Urgent (P0) chats notify at any hour.</div></section>
+      ${row("phone", "#4f86d9", "Count me as away after", awayName(d.away_after) + " idle", "away")}
+      ${WAIT_ROWS.map(([k, label]) => row("phone", "#4f86d9", label, phoneWaitName((d.phone_wait || {})[k]), "wait-" + k)).join("")}
+    </div><div class="set-foot">The last three: how long a chat must wait, while you're away, before your phone hears about it. Several at once come as one push, and at most 3 an hour (P0 always). Muted chats never notify. Urgent (P0) chats notify at any hour.</div></section>
     <section class="set-group"><h3>Sounds</h3><div class="set-list">
       <label class="set-row"><span class="ic" style="--icb:#c25b8f">${IC.sound}</span><span class="lbl">In-app sounds<small>While this app is open on this device</small></span>
         <input type="checkbox" class="switch" id="set-sound" ${soundOn() ? "checked" : ""} aria-label="In-app sounds"></label>
@@ -2133,7 +2137,10 @@ function wireSettings(board) {
       await postJSON("/api/settings", k === "off" ? { push:false } : { push:true, channel:k }); await tick(); lastSig = ""; render(); }]));
     else if (a === "hours") sheet("Phone pushes", Object.entries(HOURS).map(([k, l]) => [l + (hoursKey(d.push_hours) === k ? "  ✓" : ""), () =>
       saveSetting({ push_hours:k === "always" ? "always" : k.split("-").map(Number) })]));
-    else if (a === "away") sheet("Send to the phone after", Object.entries(AWAY).map(([k, l]) => [l + " away" + (String(d.away_after || 120) === k ? "  ✓" : ""), () =>
+    else if (a.startsWith("wait-")) { const k = a.slice(5), cur = String((d.phone_wait || {})[k]);
+      sheet((WAIT_ROWS.find(r => r[0] === k) || [, ""])[1] + ": phone after", [60, 300, 900, 1800, 3600, 0].map(v => [String(v), PHONE_WAIT[v]]).map(([v, l]) => [l + (cur === v ? "  ✓" : ""), () =>
+        saveSetting({ phone_wait:{ [k]:Number(v) } })])); }
+    else if (a === "away") sheet("Count me as away after", Object.entries(AWAY).map(([k, l]) => [l + " idle" + (String(d.away_after || 300) === k ? "  ✓" : ""), () =>
       saveSetting({ away_after:Number(k) })]));
     else if (a === "newin") sheet("New chats open in", [
       (d.terminal || "macos-terminal") === "macos-terminal" && ["A new tab in the front window (like ⌘T)" + (!["window", "tmux"].includes(d.new_chat_in) ? "  ✓" : ""), () => saveSetting({ new_chat_in:"tab" })],
