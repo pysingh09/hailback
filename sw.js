@@ -1,5 +1,5 @@
 // Service worker: offline shell + push notifications that open the right session.
-const SHELL = "shell-v86";
+const SHELL = "shell-v87";
 const FILES = ["/", "/manifest.webmanifest", "/icons/icon-192.png", "/icons/icon-180.png"];
 // Cached when first fetched (the Terminal view loads them lazily), not at install.
 const RUNTIME = ["/vendor/xterm/xterm.js", "/vendor/xterm/xterm.css"];
