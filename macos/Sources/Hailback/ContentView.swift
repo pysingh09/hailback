@@ -57,7 +57,7 @@ struct ContentView: View {
                     .toolbar {
                         ToolbarItem {
                             ListenButton(id: sid, label: false) { try? await HailbackAPI.shared.lastReply(sid) }
-                                .help("Read Claude's latest reply aloud (⇧⌘S)")
+                                .help("Read Claude's latest reply aloud (⌘L)")
                                 .disabled(!s.isClaude)
                         }
                         ToolbarItem {
@@ -84,7 +84,7 @@ struct ContentView: View {
                     .toolbar {
                         ToolbarItem {
                             ListenButton(id: sid, label: false) { try? await HailbackAPI.shared.lastReply(sid) }
-                                .help("Read Claude's latest reply aloud (⇧⌘S)")
+                                .help("Read Claude's latest reply aloud (⌘L)")
                                 .disabled(!s.isClaude)
                         }
                         ToolbarItem {
