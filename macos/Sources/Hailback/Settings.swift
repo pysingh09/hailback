@@ -55,7 +55,7 @@ enum Prefs {
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
             speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "all", showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
             Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0, Theme.blinkKey: false,
-            Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false, Theme.contrastKey: 5.0])
+            Theme.fontNameKey: "", Theme.cursorShapeKey: "bar"])
     }
 
     /// macOS only reads the full-screen toolbar setting when a window enters full screen. So a window brought back
@@ -286,31 +286,23 @@ private struct AppearanceTab: View {
     @AppStorage(Theme.fontSizeKey) private var fontSize = 14.0
     @AppStorage(Theme.fontNameKey) private var fontName = ""
     @AppStorage(Theme.cursorShapeKey) private var cursor = "bar"
-    @AppStorage(Theme.contrastKey) private var contrast = 5.0
     @AppStorage(Theme.blinkKey) private var blink = false
-    @AppStorage(Theme.customColorsKey) private var custom = false
     @AppStorage(Prefs.fullScreenHideToolbar) private var hideToolbar = true
-    @State private var bg = Color(Theme.dark.bg)
-    @State private var fg = Color(Theme.dark.fg)
 
     var body: some View {
         Form {
             Section("Theme") {
-                Picker("Theme", selection: $appearance) {
-                    Text("Follow system").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
+                Picker("Colour mode", selection: $appearance) {
+                    Text("Auto").tag("system"); Text("Light").tag("light"); Text("Dark").tag("dark")
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: appearance) { _, _ in NSApp.appearance = Theme.nsAppearance; Prefs.notifyTheme() }
+                Text("Auto follows your Mac's light or dark setting. Both themes use soft, low-glare colours: no pure black or white.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Full screen") {
                 Toggle("Hide the toolbar in full screen (point at the top edge to show it)", isOn: $hideToolbar)
                     .onChange(of: hideToolbar) { _, _ in Prefs.refreshFullScreen() }
-                Toggle("Own terminal colours", isOn: $custom).onChange(of: custom) { _, _ in save() }
-                if custom {
-                    ColorPicker("Background", selection: $bg, supportsOpacity: false).onChange(of: bg) { _, _ in save() }
-                    ColorPicker("Text", selection: $fg, supportsOpacity: false).onChange(of: fg) { _, _ in save() }
-                    Button("Back to the soft defaults") { custom = false; save() }
-                } else {
-                    Text("Soft, low-glare colours in both themes: no pure black or white.").font(.caption).foregroundStyle(.secondary)
-                }
             }
             Section("Text and cursor") {
                 Picker("Font", selection: $fontName) {
@@ -324,25 +316,9 @@ private struct AppearanceTab: View {
                     .pickerStyle(.segmented)
                     .onChange(of: cursor) { _, _ in Prefs.notifyTheme() }
                 Toggle("Blinking cursor", isOn: $blink).onChange(of: blink) { _, _ in Prefs.notifyTheme() }
-                Picker("Minimum text contrast", selection: $contrast) {
-                    Text("Off").tag(1.0); Text("4.5:1").tag(4.5); Text("5:1 (default)").tag(5.0); Text("7:1 (strongest)").tag(7.0)
-                }
-                .onChange(of: contrast) { _, _ in Prefs.notifyTheme() }
-                .help("Faint text from any program is darkened (light mode) or lightened (dark mode) until it reads this clearly.")
             }
         }
         .formStyle(.grouped)
-        .onAppear {
-            let p = Theme.isDark ? Theme.dark : Theme.light
-            bg = Color(Theme.customColor(Theme.customBgKey) ?? p.bg)
-            fg = Color(Theme.customColor(Theme.customFgKey) ?? p.fg)
-        }
-    }
-
-    private func save() {
-        Theme.setCustomColor(Theme.customBgKey, NSColor(bg))
-        Theme.setCustomColor(Theme.customFgKey, NSColor(fg))
-        Prefs.notifyTheme()
     }
 }
 
