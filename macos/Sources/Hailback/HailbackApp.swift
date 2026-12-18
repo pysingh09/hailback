@@ -9,6 +9,7 @@ struct HailbackApp: App {
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.showTools) private var showTools = true
     @AppStorage(Prefs.showPlainTabs) private var showPlainTabs = false
+    @AppStorage(Prefs.autoRead) private var autoRead = false
 
     init() { Prefs.registerDefaults() }  // before the store reads any setting
 
@@ -38,6 +39,8 @@ struct HailbackApp: App {
                 Button("Search All Chats…") { store.showSearch = true }.keyboardShortcut("f")
                 Button("Listen / Stop Listening") { store.listen() }
                     .keyboardShortcut("l")
+                Toggle("Read Replies Aloud When Claude Finishes", isOn: $autoRead)
+                    .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
                 Toggle("Show Floating Buttons", isOn: $showTools)
                 Toggle("Show Chats Without a Live Terminal", isOn: $showPlainTabs)
