@@ -34,6 +34,19 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
         synth.delegate = self
     }
 
+    /// Replies read automatically: each waits for the one being read to finish.
+    private var queue: [(text: String, id: String)] = []
+
+    func enqueue(_ text: String, id: String) {
+        if speakingID == nil { speak(text, id: id) } else { queue.append((text, id)) }
+    }
+
+    /// Something finished playing by itself (not stopped): go on with the next queued reply.
+    private func finished() {
+        speakingID = nil
+        if !queue.isEmpty { let n = queue.removeFirst(); speak(n.text, id: n.id) }
+    }
+
     func toggle(_ text: String, id: String) {
         if speakingID == id { stop(); return }
         speak(text, id: id)
@@ -61,6 +74,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
     }
 
     func stop() {
+        queue.removeAll()
         halt()
         speakingID = nil
     }
@@ -90,7 +104,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
                         if i == 0 {  // the service isn't there: say it with the System Voice instead
                             note = "The natural voice service isn't running, so the Mac's System Voice was used. Run tools/kokoro_setup.sh."
                             speakWithSay(parts.joined(separator: " "), rate: rate, id: id)
-                        } else { speakingID = nil }
+                        } else { finished() }
                     }
                     return
                 }
@@ -106,7 +120,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
                 if Task.isCancelled { return }
             }
             player = nil
-            if speakingID == id { speakingID = nil }
+            if speakingID == id { finished() }
         }
     }
 
@@ -117,12 +131,32 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
         }
     }
 
+    /// The part of a reply worth hearing when it's read automatically: its opening (Claude leads with the outcome)
+    /// and, when it ends by asking something, that question.
+    static func brief(_ md: String) -> String {
+        // tables and section headings are noise in a short summary
+        let body = md.split(separator: "\n", omittingEmptySubsequences: false).filter { l in
+            let t = l.trimmingCharacters(in: .whitespaces)
+            return !t.hasPrefix("|") && !t.hasPrefix("#")
+                && !(t.hasPrefix("**") && (t.hasSuffix("**") || t.hasSuffix("**:")) && t.count < 60)
+        }.joined(separator: "\n")
+        let sentences = chunks(plain(body)).joined(separator: " ").sentences()
+        guard !sentences.isEmpty else { return "" }
+        var lead: [String] = [], n = 0
+        for s in sentences where lead.count < 3 && (n < 140 || lead.count < 1) {
+            if n + s.count > 380 && !lead.isEmpty { break }
+            lead.append(s); n += s.count
+        }
+        var out = lead.joined(separator: " ")
+        if let q = sentences.last(where: { $0.hasSuffix("?") }), !lead.contains(q), sentences.suffix(3).contains(q) {
+            out += " " + q
+        }
+        return out
+    }
+
     /// Text -> parts of whole sentences, short at first (so speech starts fast), then up to about 600 characters.
     static func chunks(_ text: String) -> [String] {
-        var sentences: [String] = []
-        text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .localized]) { s, _, _, _ in
-            if let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { sentences.append(s) }
-        }
+        var sentences = text.sentences()
         if sentences.isEmpty { sentences = [text] }
         var out: [String] = [], cur = ""
         for s in sentences {
@@ -145,7 +179,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
             Task { @MainActor in
                 guard let self, self.sayProc === done else { return }
                 self.sayProc = nil
-                self.speakingID = nil
+                self.finished()
             }
         }
         do { try p.run() } catch { NSSound.beep(); return }
@@ -154,7 +188,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
     }
 
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
-        Task { @MainActor in if !self.synth.isSpeaking { self.speakingID = nil } }
+        Task { @MainActor in if !self.synth.isSpeaking && self.speakingID != nil { self.finished() } }
     }
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didCancel u: AVSpeechUtterance) {
         Task { @MainActor in if !self.synth.isSpeaking { self.speakingID = nil } }
@@ -256,5 +290,15 @@ struct ListenButton: View {
         }
         .disabled(loading)
         .help(on ? "Stop reading" : "Read aloud")
+    }
+}
+
+extension String {
+    func sentences() -> [String] {
+        var out: [String] = []
+        enumerateSubstrings(in: startIndex..., options: [.bySentences, .localized]) { s, _, _, _ in
+            if let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { out.append(s) }
+        }
+        return out
     }
 }

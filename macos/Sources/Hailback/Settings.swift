@@ -42,6 +42,9 @@ enum Prefs {
     // voice (Listen)
     static let speechVoice = "speechVoice"      // voice identifier; "" = automatic (Australian female, natural)
     static let speechRate = "speechRate"        // 0...1, 0.5 = normal
+    static let autoRead = "autoRead"            // read a reply aloud when Claude finishes
+    static let autoReadLength = "autoReadLength"  // "short" (opening + any question) | "full"
+    static let autoReadWhich = "autoReadWhich"  // "open" (the chat you're viewing) | "all"
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -50,7 +53,7 @@ enum Prefs {
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8,
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
-            speechVoice: "", speechRate: 0.5, showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
+            speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "open", showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
             Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0, Theme.blinkKey: false,
             Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false, Theme.contrastKey: 5.0])
     }
@@ -413,6 +416,9 @@ private struct VoiceTab: View {
     @AppStorage(Prefs.speechRate) private var rate = 0.5
     @State private var voices = Speaker.choices()
     @State private var natural: [String] = []
+    @AppStorage(Prefs.autoRead) private var autoRead = false
+    @AppStorage(Prefs.autoReadLength) private var autoLength = "short"
+    @AppStorage(Prefs.autoReadWhich) private var autoWhich = "open"
     @ObservedObject private var speaker = Speaker.shared
 
     var body: some View {
@@ -446,6 +452,19 @@ private struct VoiceTab: View {
                         "Hi, I'm the voice that reads Claude's replies to you. The tests passed, and the change is ready for you to look at."
                     }
                 }
+            }
+            Section("Read replies aloud (⇧⌘L)") {
+                Toggle("When Claude finishes, read its reply", isOn: $autoRead)
+                Picker("What", selection: $autoLength) {
+                    Text("The opening and any question").tag("short")
+                    Text("The whole reply").tag("full")
+                }.disabled(!autoRead)
+                Picker("Chats", selection: $autoWhich) {
+                    Text("The chat you're viewing").tag("open")
+                    Text("All chats (says the chat's name first)").tag("all")
+                }.disabled(!autoRead)
+                Text("Replies that come in while one is being read wait their turn. Nothing is read while you dictate or in quiet hours.")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section {
                 Text("Listen (⌘L, or the speaker button) reads Claude's latest reply in the open chat. In search (⌘F), any message can be read aloud.")

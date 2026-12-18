@@ -6,7 +6,9 @@ import SwiftUI
 @MainActor
 final class Dictation: ObservableObject {
     enum Phase { case idle, recording, transcribing }
-    @Published var phase = Phase.idle
+    @Published var phase = Phase.idle { didSet { Self.busy = phase != .idle } }
+    /// Recording or transcribing somewhere: replies aren't read aloud meanwhile.
+    @MainActor static var busy = false
     private var recorder: AVAudioRecorder?
     private var file: URL?
 

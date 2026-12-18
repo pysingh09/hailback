@@ -106,6 +106,20 @@ final class Store: ObservableObject {
         if o != tabOrder { tabOrder = o }
     }
 
+    /// Claude finished a turn: read its reply (or the opening and any question) aloud, per Settings → Voice.
+    private func autoRead(_ s: Session) {
+        let d = UserDefaults.standard
+        guard d.bool(forKey: Prefs.autoRead), s.isClaude, !Prefs.inQuietHours(), !Dictation.busy else { return }
+        let all = d.string(forKey: Prefs.autoReadWhich) == "all"
+        guard all || s.id == selected else { return }
+        let full = d.string(forKey: Prefs.autoReadLength) == "full"
+        let name = s.id == selected ? "" : s.title + ". "
+        Task {
+            guard let t = try? await HailbackAPI.shared.lastReply(s.id), !t.isEmpty else { return }
+            Speaker.shared.enqueue(name + (full ? t : Speaker.brief(t)), id: s.id)
+        }
+    }
+
     /// Reads the open chat's latest Claude reply aloud, or stops reading (⌘L).
     func listen() {
         let sp = Speaker.shared
@@ -167,6 +181,7 @@ final class Store: ObservableObject {
             let needs = s.needsYou && !(before == "approval" || before == "needs_you")
             let done = before == "working" && !s.working && !s.needsYou
             if needs { bounce = true }
+            if before == "working" && !s.working && s.state != "approval" { autoRead(s) }
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
                 post(s, body: s.state == "approval" ? "Needs your approval" + (s.pending_tool?.brief.map { ": \($0)" } ?? "") : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
             } else if done && d.bool(forKey: Prefs.notifyDone) {
