@@ -34,8 +34,8 @@ struct HailbackApp: App {
             }
             CommandMenu("Chats") {
                 Button("Search All Chats…") { store.showSearch = true }.keyboardShortcut("f")
-                Button("Listen to Latest Reply / Stop") { store.listen() }
-                    .keyboardShortcut("s", modifiers: [.command, .shift])
+                Button("Listen / Stop Listening") { store.listen() }
+                    .keyboardShortcut("l")
             }
         }
 

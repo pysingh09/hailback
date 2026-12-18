@@ -417,7 +417,7 @@ private struct VoiceTab: View {
                 }
             }
             Section {
-                Text("Listen (⇧⌘S, or the speaker button) reads Claude's latest reply in the open chat. In search (⌘F), any message can be read aloud.")
+                Text("Listen (⌘L, or the speaker button) reads Claude's latest reply in the open chat. In search (⌘F), any message can be read aloud.")
                 Text("Voices are your Mac's own and free. Siri and premium voices sound most natural. To add more, open System Settings → Accessibility → Spoken Content → System voice → Manage Voices, download one (for example English (Australia) → Siri or Karen (Premium)), then reopen this window.")
                     .foregroundStyle(.secondary)
                 Button("Open Spoken Content Settings…") {

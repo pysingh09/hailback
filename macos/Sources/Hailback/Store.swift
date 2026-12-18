@@ -105,7 +105,7 @@ final class Store: ObservableObject {
         if o != tabOrder { tabOrder = o }
     }
 
-    /// Reads the open chat's latest Claude reply aloud, or stops reading (⇧⌘S).
+    /// Reads the open chat's latest Claude reply aloud, or stops reading (⌘L).
     func listen() {
         let sp = Speaker.shared
         if sp.speakingID != nil { sp.stop(); return }
