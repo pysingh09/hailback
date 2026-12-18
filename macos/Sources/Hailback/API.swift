@@ -155,6 +155,26 @@ final class HailbackAPI: @unchecked Sendable {
         return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
+    /// Speech for one piece of text from the natural-voice service (POST /api/tts): WAV audio.
+    func tts(_ text: String, voice: String, speed: Double) async throws -> Data {
+        var req = URLRequest(url: base.appendingPathComponent("api/tts"))
+        req.httpMethod = "POST"
+        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        guarded(&req)
+        req.timeoutInterval = 60
+        req.httpBody = try JSONSerialization.data(withJSONObject: ["text": text, "voice": voice, "speed": speed])
+        let (data, resp) = try await session.data(for: req)
+        try check(resp)
+        return data
+    }
+
+    /// The natural voices available (GET /api/tts/voices); empty when the voice service isn't set up.
+    func ttsVoices() async -> [String] {
+        guard let (data, _) = try? await session.data(from: base.appendingPathComponent("api/tts/voices")),
+              let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return [] }
+        return j["voices"] as? [String] ?? []
+    }
+
     @discardableResult
     func post(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {
         var req = URLRequest(url: base.appendingPathComponent(path))

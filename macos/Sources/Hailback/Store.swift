@@ -28,7 +28,8 @@ final class Store: ObservableObject {
 
     private static func listOptions() -> [String] {
         let d = UserDefaults.standard
-        return [d.string(forKey: Prefs.sortOrder) ?? "", String(d.bool(forKey: Prefs.showIdle)), String(d.bool(forKey: Prefs.dockBadge))]
+        return [d.string(forKey: Prefs.sortOrder) ?? "", String(d.bool(forKey: Prefs.showIdle)), String(d.bool(forKey: Prefs.dockBadge)),
+                String(d.bool(forKey: Prefs.showPlainTabs))]
     }
 
     init() {
@@ -49,7 +50,7 @@ final class Store: ObservableObject {
                 // every defaults write (the menu bar item writes its own setting on each update), and redrawing on
                 // each one looped forever at 100% CPU.
                 let opts = Self.listOptions()
-                if opts != self.lastListOptions { self.lastListOptions = opts; self.objectWillChange.send() }
+                if opts != self.lastListOptions { self.lastListOptions = opts; self.objectWillChange.send(); self.refresh() }
             }
         }
     }
@@ -118,7 +119,11 @@ final class Store: ObservableObject {
     func refresh() {
         Task {
             do {
-                let list = try await HailbackAPI.shared.sessions()
+                // chats without a live terminal (plain Terminal tabs, Claude desktop) only if you asked for them;
+                // one that's still starting (New Chat, no terminal yet) always shows
+                let all = try await HailbackAPI.shared.sessions()
+                let showPlain = UserDefaults.standard.bool(forKey: Prefs.showPlainTabs)
+                let list = all.filter { showPlain || $0.hasTerminal || $0.starting == true }
                 let selTTY = sessions.first { $0.id == selected }?.tty
                 if let sel = selected, !list.contains(where: { $0.id == sel }), let tty = selTTY,
                    let same = list.first(where: { $0.tty == tty }) {

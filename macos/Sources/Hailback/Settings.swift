@@ -15,6 +15,7 @@ enum Prefs {
     // chats
     static let showStrip = "showStrip"
     static let showIdle = "showIdle"
+    static let showPlainTabs = "showPlainTabs"  // chats without a live terminal: plain Terminal tabs, Claude desktop
     static let sortOrder = "sortOrder"          // "activity" | "name"
     static let confirmEnd = "confirmEnd"
     static let defaultAgent = "defaultAgent"
@@ -34,6 +35,10 @@ enum Prefs {
     static let wheelSpeed = "wheelSpeed"        // 1, 2 or 3
     static let plainRefresh = "plainRefresh"    // seconds
     static let fullScreenHideToolbar = "fullScreenHideToolbar"
+    static let showTools = "showTools"          // floating buttons over the terminal
+    static let toolsX = "toolsX"                // where you dragged them (from the top-right corner)
+    static let toolsY = "toolsY"
+    static let toolsFolded = "toolsFolded"
     // voice (Listen)
     static let speechVoice = "speechVoice"      // voice identifier; "" = automatic (Australian female, natural)
     static let speechRate = "speechRate"        // 0...1, 0.5 = normal
@@ -41,11 +46,11 @@ enum Prefs {
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
             serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
-            showStrip: true, showIdle: true, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
+            showStrip: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8,
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
-            speechVoice: "", speechRate: 0.5,
+            speechVoice: "", speechRate: 0.5, showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
             Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0, Theme.blinkKey: false,
             Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false, Theme.contrastKey: 5.0])
     }
@@ -178,6 +183,7 @@ private struct GeneralTab: View {
 private struct ChatsTab: View {
     @AppStorage(Prefs.showStrip) private var showStrip = true
     @AppStorage(Prefs.showIdle) private var showIdle = true
+    @AppStorage(Prefs.showPlainTabs) private var showPlainTabs = false
     @AppStorage(Prefs.sortOrder) private var sort = "activity"
     @AppStorage(Prefs.confirmEnd) private var confirmEnd = true
     @AppStorage(Prefs.defaultAgent) private var agent = "claude-code"
@@ -189,6 +195,8 @@ private struct ChatsTab: View {
             Section("List") {
                 Toggle("Show chat tabs across the top", isOn: $showStrip)
                 Toggle("Show idle chats", isOn: $showIdle)
+                Toggle("Show chats without a live terminal", isOn: $showPlainTabs)
+                    .help("Plain Terminal tabs and Claude desktop chats: Hailback can only show their text. Chats you start with New Chat always show.")
                 Picker("Sort", selection: $sort) { Text("Most recent first").tag("activity"); Text("By name").tag("name") }
                 Toggle("Ask before ending a chat", isOn: $confirmEnd)
             }
@@ -340,9 +348,20 @@ private struct TerminalTab: View {
     @AppStorage(Prefs.copyOnSelect) private var copyOnSelect = false
     @AppStorage(Prefs.wheelSpeed) private var wheelSpeed = 1
     @AppStorage(Prefs.plainRefresh) private var plainRefresh = 1.0
+    @AppStorage(Prefs.showTools) private var showTools = true
+    @AppStorage(Prefs.toolsX) private var toolsX = 0.0
+    @AppStorage(Prefs.toolsY) private var toolsY = 0.0
 
     var body: some View {
         Form {
+            Section("Floating buttons (dictate, paste, copy, listen)") {
+                Toggle("Show floating buttons over the terminal", isOn: $showTools)
+                HStack {
+                    Text("Drag the grip to move them; the chevron folds them to one button.").foregroundStyle(.secondary)
+                    Spacer()
+                    Button("Put Back") { toolsX = 0; toolsY = 0 }.disabled(toolsX == 0 && toolsY == 0)
+                }
+            }
             Section("Keys and mouse") {
                 Toggle("Option key works as Meta (Alt) in the terminal", isOn: $optionMeta).onChange(of: optionMeta) { _, _ in Prefs.notifyTheme() }
                 Toggle("Copy text when you select it", isOn: $copyOnSelect).onChange(of: copyOnSelect) { _, _ in Prefs.notifyTheme() }
@@ -393,15 +412,27 @@ private struct VoiceTab: View {
     @AppStorage(Prefs.speechVoice) private var voice = ""
     @AppStorage(Prefs.speechRate) private var rate = 0.5
     @State private var voices = Speaker.choices()
+    @State private var natural: [String] = []
     @ObservedObject private var speaker = Speaker.shared
 
     var body: some View {
         Form {
             Section("Voice") {
                 Picker("Voice", selection: $voice) {
-                    Text("Automatic: \(Speaker.voice().map(\.name) ?? "system") (Australian, female)").tag("")
-                    Divider()
-                    ForEach(voices, id: \.identifier) { Text(Speaker.label($0)).tag($0.identifier) }
+                    Section("Natural (Kokoro, on this Mac)") {
+                        ForEach(natural.isEmpty ? ["bf_emma"] : natural, id: \.self) { v in
+                            Text(Speaker.kokoroLabel(v) + (v == "bf_emma" ? " (default)" : "")).tag(v == "bf_emma" ? "" : "kokoro:" + v)
+                        }
+                    }
+                    Section("Mac voices") {
+                        Text("Mac's System Voice (can be Siri)").tag("system")
+                        ForEach(voices, id: \.identifier) { Text(Speaker.label($0)).tag($0.identifier) }
+                    }
+                }
+                if !speaker.note.isEmpty { Text(speaker.note).font(.caption).foregroundStyle(.orange) }
+                else if natural.isEmpty && (voice.isEmpty || voice.hasPrefix("kokoro:")) {
+                    Text("The natural voice service isn't running on the Hailback computer, so the System Voice is used. Set it up with tools/kokoro_setup.sh (free, about 110 MB).")
+                        .font(.caption).foregroundStyle(.orange)
                 }
                 HStack {
                     Text("Speed")
@@ -418,7 +449,7 @@ private struct VoiceTab: View {
             }
             Section {
                 Text("Listen (⌘L, or the speaker button) reads Claude's latest reply in the open chat. In search (⌘F), any message can be read aloud.")
-                Text("Voices are your Mac's own and free. Siri and premium voices sound most natural. To add more, open System Settings → Accessibility → Spoken Content → System voice → Manage Voices, download one (for example English (Australia) → Siri or Karen (Premium)), then reopen this window.")
+Text("All voices are free and run on your computer. Natural voices come from the Kokoro voice model (tools/kokoro_setup.sh). For a Siri voice, pick it in System Settings → Accessibility → Spoken Content → System voice, then choose “Mac's System Voice” here.")
                     .foregroundStyle(.secondary)
                 Button("Open Spoken Content Settings…") {
                     NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent")!)
@@ -428,5 +459,6 @@ private struct VoiceTab: View {
         }
         .formStyle(.grouped)
         .onAppear { voices = Speaker.choices() }
+        .task { natural = await HailbackAPI.shared.ttsVoices() }
     }
 }
