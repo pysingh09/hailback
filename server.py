@@ -18,6 +18,7 @@ import providers
 import tmuxctl
 import commands
 import complete
+import search
 from http.cookies import SimpleCookie
 from urllib.parse import parse_qs, urlsplit
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -440,6 +441,16 @@ def _tool_detail(block, res):
         if res is not None:
             d["out"], d["cut"] = _cap_lines(text, 30, 3000, tail=False)
     return d
+
+
+# Search across chats (GET /api/search): a small text-only index of every transcript, kept up to date as you search
+SEARCH = search.Index(PROJ_DIR, os.path.join(HOME, ".cache", "hailback", "search"),
+                      clean=lambda t: _clean_prompt(t), skip=SKIP_PREFIXES)
+
+
+def search_chats(q):
+    live = {x["session_id"]: x.get("tab_title") or x.get("name") or "" for x in sessions() if x.get("agent") == "claude-code"}
+    return SEARCH.search(q, live=live)
 
 
 def conversation(session_id, limit=80):
@@ -933,6 +944,7 @@ def _sessions_uncached():
             "needs_mac": mf,
             "background_job": s.get("status") == "shell",
             "kind": s.get("kind", ""),
+            "entrypoint": s.get("entrypoint", ""),  # "claude-desktop": a Code chat in the Claude desktop app (no terminal)
             "version": s.get("version", ""),
             **tr,
         })
@@ -3565,6 +3577,9 @@ class H(BaseHTTPRequestHandler):
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
+        if self.path == "/api/search":
+            q = parse_qs(url.query).get("q", [""])[0][:200]
+            return self._send(200, json.dumps({"results": search_chats(q)}), cache="no-store")
         if self.path == "/api/resolve":  # the id the page should open for an id it doesn't list (an old stand-in id)
             cur = _session_of(parse_qs(url.query).get("sid", [""])[0])
             if not cur:
@@ -3955,6 +3970,7 @@ if __name__ == "__main__":
         __import__("threading").Thread(target=push_watcher, daemon=True).start()
         __import__("threading").Thread(target=queue_worker, daemon=True).start()
         term_startup_cleanup()
+        __import__("threading").Thread(target=SEARCH.update, daemon=True).start()  # first build reads every transcript once
     print(f"Claude dashboard on http://127.0.0.1:{PORT}")
     # Optional HTTPS listener, e.g. so a phone on the same Wi-Fi can connect directly (docs/ACCESS.md):
     #   "https": {"port": 7789, "cert": "~/.config/hailback/tls/fullchain.pem", "key": "~/.config/hailback/tls/key.pem"}

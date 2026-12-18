@@ -17,12 +17,16 @@ struct Session: Decodable, Identifiable, Hashable {
     let archived: Bool?
     let starting: Bool?
     let pending_tool: PendingTool?
+    let entrypoint: String?
 
     // the name you gave the chat (or the tab's title) first, like the web app
     var title: String { [tab_title, name, agent_label].compactMap { $0 }.first { !$0.isEmpty } ?? "Chat" }
     var needsYou: Bool { state == "approval" || state == "needs_you" }
     var working: Bool { state == "working" }
     var hasTerminal: Bool { term == true }
+    /// A Code chat in the Claude desktop app: Hailback sees its status and messages, but it has no terminal.
+    var isDesktop: Bool { entrypoint == "claude-desktop" }
+    var isClaude: Bool { agent == "claude-code" }
     var folder: String {
         guard let cwd else { return "" }
         #if os(macOS)
@@ -46,6 +50,29 @@ struct PendingTool: Decodable, Hashable {
     let screen_menu: ScreenMenu?
     let questions: [Question]?
 }
+
+/// A chat with messages that match a search (GET /api/search), and the matching messages, newest first.
+struct SearchChat: Decodable, Identifiable, Hashable {
+    struct Hit: Decodable, Hashable {
+        let role: String  // "you" or "claude"
+        let ts: String
+        let snippet: String
+        let text: String
+    }
+    let session_id: String
+    var id: String { session_id }
+    let title: String
+    let cwd: String
+    let open: Bool    // running now, so it can be opened as a tab
+    let ts: String
+    let count: Int
+    let hits: [Hit]
+}
+private struct SearchResponse: Decodable { let results: [SearchChat] }
+
+/// One entry of a chat's conversation (GET /api/conversation): "you", "claude", "tool" or "event".
+struct Turn: Decodable { let role: String; let text: String }
+private struct ConversationResponse: Decodable { let turns: [Turn] }
 
 private struct SessionsResponse: Decodable { let sessions: [Session]; let phone_open: Bool? }
 
@@ -103,6 +130,29 @@ final class HailbackAPI: @unchecked Sendable {
         let r = try JSONDecoder().decode(SessionsResponse.self, from: data)
         phoneOpen = r.phone_open ?? false
         return r.sessions
+    }
+
+    /// Your messages and Claude's replies, in every chat (running or not), that contain `q`.
+    func search(_ q: String) async throws -> [SearchChat] {
+        var c = URLComponents(url: base.appendingPathComponent("api/search"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [.init(name: "q", value: q)]
+        let (data, resp) = try await session.data(from: c.url!)
+        try check(resp)
+        return try JSONDecoder().decode(SearchResponse.self, from: data).results
+    }
+
+    /// Claude's latest answer in a chat: its last message, with the messages just before it that came without a
+    /// tool call in between (one answer written in parts). nil when it hasn't answered yet.
+    func lastReply(_ sid: String) async throws -> String? {
+        var c = URLComponents(url: base.appendingPathComponent("api/conversation"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [.init(name: "sid", value: sid), .init(name: "limit", value: "40")]
+        let (data, resp) = try await session.data(from: c.url!)
+        try check(resp)
+        var parts: [String] = []
+        for t in try JSONDecoder().decode(ConversationResponse.self, from: data).turns.reversed() {
+            if t.role == "claude" { parts.insert(t.text, at: 0) } else if !parts.isEmpty || t.role == "you" { break }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "\n\n")
     }
 
     @discardableResult

@@ -19,6 +19,10 @@ struct ContentView: View {
                 ToolbarItem {
                     NewChatButton()
                 }
+                ToolbarItem {
+                    Button { store.showSearch = true } label: { Label("Search Chats", systemImage: "magnifyingglass") }
+                        .help("Search all chats (⌘F)")
+                }
             }
             .safeAreaInset(edge: .bottom) {
                 if let e = store.error { Text(e).font(.caption).foregroundStyle(.red).padding(8) }
@@ -52,6 +56,11 @@ struct ContentView: View {
                     .navigationSubtitle(s.folder)
                     .toolbar {
                         ToolbarItem {
+                            ListenButton(id: sid, label: false) { try? await HailbackAPI.shared.lastReply(sid) }
+                                .help("Read Claude's latest reply aloud (⇧⌘S)")
+                                .disabled(!s.isClaude)
+                        }
+                        ToolbarItem {
                             Button { store.rename(sid) } label: { Label("Rename", systemImage: "pencil") }
                                 .help("Rename this chat (⌘R)")
                                 .keyboardShortcut("r")
@@ -69,9 +78,15 @@ struct ContentView: View {
                 } else {
                     VStack(spacing: 0) {
                         ApprovalBar(session: s)
-                        ScreenPane(controller: store.screen, session: s)
+                        if s.isDesktop { DesktopChatPane(session: s) }
+                        else { ScreenPane(controller: store.screen, session: s) }
                     }
                     .toolbar {
+                        ToolbarItem {
+                            ListenButton(id: sid, label: false) { try? await HailbackAPI.shared.lastReply(sid) }
+                                .help("Read Claude's latest reply aloud (⇧⌘S)")
+                                .disabled(!s.isClaude)
+                        }
                         ToolbarItem {
                             Button { store.rename(sid) } label: { Label("Rename", systemImage: "pencil") }
                                 .help("Rename this chat (⌘R)")
@@ -101,6 +116,7 @@ struct ContentView: View {
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)  // the strip stays at the top
           .toolbarBackground(.visible, for: .windowToolbar)  // solid when it slides down over the tabs in full screen
         }
+        .sheet(isPresented: $store.showSearch) { SearchView().environmentObject(store) }
     }
 
     @ViewBuilder private func section(_ title: String, _ list: [Session]) -> some View {
@@ -112,7 +128,7 @@ struct ContentView: View {
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(s.title).lineLimit(1)
-                            Text(s.hasTerminal ? s.folder : "Terminal tab · " + s.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            Text(s.hasTerminal ? s.folder : (s.isDesktop ? "Claude desktop · " : "Terminal tab · ") + s.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
                     .tag(s.id)
@@ -122,6 +138,49 @@ struct ContentView: View {
                     }
                 }
             }
+        }
+    }
+}
+
+/// A Code chat in the Claude desktop app. It has no terminal Hailback can show or type into, so this shows its
+/// latest reply (to read or listen to) and a way to switch to the Claude app.
+struct DesktopChatPane: View {
+    let session: Session
+    @State private var reply: String?
+    @State private var loaded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Image(systemName: "macwindow").foregroundStyle(.secondary)
+                Text("This chat runs in the Claude desktop app. Hailback shows its status and latest reply; answer it in Claude.")
+                    .font(.callout).foregroundStyle(.secondary)
+                Spacer()
+                ListenButton(id: session.id) { reply }
+                    .disabled(reply == nil)
+                Button("Open Claude") {
+                    if let u = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.anthropic.claudefordesktop") {
+                        NSWorkspace.shared.openApplication(at: u, configuration: .init())
+                    }
+                }
+            }
+            .padding(10)
+            Divider()
+            ScrollView {
+                Group {
+                    if let reply {
+                        Text((try? AttributedString(markdown: reply, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(reply))
+                    } else {
+                        Text(loaded ? "No reply yet." : "Loading…").foregroundStyle(.secondary)
+                    }
+                }
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading).padding(14)
+            }
+        }
+        .task(id: "\(session.id)|\(session.last_activity ?? 0)") {  // refreshes when the chat moves on
+            reply = try? await HailbackAPI.shared.lastReply(session.id)
+            loaded = true
         }
     }
 }

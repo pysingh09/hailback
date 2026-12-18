@@ -34,6 +34,9 @@ enum Prefs {
     static let wheelSpeed = "wheelSpeed"        // 1, 2 or 3
     static let plainRefresh = "plainRefresh"    // seconds
     static let fullScreenHideToolbar = "fullScreenHideToolbar"
+    // voice (Listen)
+    static let speechVoice = "speechVoice"      // voice identifier; "" = automatic (Australian female, natural)
+    static let speechRate = "speechRate"        // 0...1, 0.5 = normal
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
@@ -42,6 +45,7 @@ enum Prefs {
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8,
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
+            speechVoice: "", speechRate: 0.5,
             Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0, Theme.blinkKey: false,
             Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false, Theme.contrastKey: 5.0])
     }
@@ -107,6 +111,7 @@ struct SettingsView: View {
             NotificationsTab().tabItem { Label("Notifications", systemImage: "bell.badge") }
             AppearanceTab().tabItem { Label("Appearance", systemImage: "paintpalette") }
             TerminalTab().tabItem { Label("Terminal", systemImage: "terminal") }
+            VoiceTab().tabItem { Label("Voice", systemImage: "speaker.wave.2") }
         }
         .frame(width: 560, height: 600)
         .padding(.vertical, 4)
@@ -379,5 +384,49 @@ final class HotKey {
     func unregister() {
         if let ref { UnregisterEventHotKey(ref) }
         ref = nil
+    }
+}
+
+// MARK: - Voice (Listen: reads Claude's replies aloud)
+
+private struct VoiceTab: View {
+    @AppStorage(Prefs.speechVoice) private var voice = ""
+    @AppStorage(Prefs.speechRate) private var rate = 0.5
+    @State private var voices = Speaker.choices()
+    @ObservedObject private var speaker = Speaker.shared
+
+    var body: some View {
+        Form {
+            Section("Voice") {
+                Picker("Voice", selection: $voice) {
+                    Text("Automatic: \(Speaker.voice().map(\.name) ?? "system") (Australian, female)").tag("")
+                    Divider()
+                    ForEach(voices, id: \.identifier) { Text(Speaker.label($0)).tag($0.identifier) }
+                }
+                HStack {
+                    Text("Speed")
+                    Slider(value: $rate, in: 0.3...0.65) { Text("Speed") } minimumValueLabel: { Text("Slower") } maximumValueLabel: { Text("Faster") }
+                        .labelsHidden()
+                    Button("Normal") { rate = 0.5 }.disabled(abs(rate - 0.5) < 0.001)
+                }
+                HStack {
+                    Spacer()
+                    ListenButton(id: "voice-preview") {
+                        "Hi, I'm the voice that reads Claude's replies to you. The tests passed, and the change is ready for you to look at."
+                    }
+                }
+            }
+            Section {
+                Text("Listen (⇧⌘S, or the speaker button) reads Claude's latest reply in the open chat. In search (⌘F), any message can be read aloud.")
+                Text("Voices are your Mac's own and free. Siri and premium voices sound most natural. To add more, open System Settings → Accessibility → Spoken Content → System voice → Manage Voices, download one (for example English (Australia) → Siri or Karen (Premium)), then reopen this window.")
+                    .foregroundStyle(.secondary)
+                Button("Open Spoken Content Settings…") {
+                    NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.preference.universalaccess?SpokenContent")!)
+                }
+            }
+            .font(.callout)
+        }
+        .formStyle(.grouped)
+        .onAppear { voices = Speaker.choices() }
     }
 }
