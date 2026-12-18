@@ -7,19 +7,9 @@ import SwiftUI
 enum Theme {
     static let appearanceKey = "appearance"   // "system" | "light" | "dark"
     static let fontSizeKey = "fontSize"
-    static let blinkKey = "cursorBlink"
-    static let fontNameKey = "fontName"          // "" = system monospaced
-    static let cursorShapeKey = "cursorShape"    // bar | block | underline
-
-    /// Fixed-width fonts installed on this Mac.
-    static let monospacedFonts: [String] = NSFontManager.shared.availableFontFamilies.filter { f in
-        NSFont(name: f, size: 12)?.isFixedPitch == true
-    }.sorted()
 
     static func font(size: CGFloat) -> NSFont {
-        let name = UserDefaults.standard.string(forKey: fontNameKey) ?? ""
-        if !name.isEmpty, let f = NSFont(name: name, size: size) { return f }
-        return NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        NSFont.monospacedSystemFont(ofSize: size, weight: .regular)
     }
 
     struct Palette {
@@ -74,15 +64,7 @@ enum Theme {
         if view.font.fontName != f.fontName || abs(view.font.pointSize - f.pointSize) > 0.01 { view.font = f }
         view.optionAsMetaKey = d.object(forKey: "optionAsMeta") as? Bool ?? true
         view.copyOnSelect = d.bool(forKey: "copyOnSelect") ? .clipboard : .off
-        // cursor shape (DECSCUSR applied locally; nothing is sent to the pane): 1/2 block, 3/4 underline, 5/6 bar
-        let blink = d.bool(forKey: blinkKey)
-        let code: Int
-        switch d.string(forKey: cursorShapeKey) ?? "bar" {
-        case "block": code = blink ? 1 : 2
-        case "underline": code = blink ? 3 : 4
-        default: code = blink ? 5 : 6
-        }
-        view.feed(text: "\u{1B}[\(code) q")
+        view.feed(text: "\u{1B}[6 q")  // steady bar cursor (applied locally; nothing is sent to the pane)
         view.needsDisplay = true
     }
 
