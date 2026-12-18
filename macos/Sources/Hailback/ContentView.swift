@@ -125,7 +125,8 @@ struct ContentView: View {
             Section(title) {
                 ForEach(list) { s in
                     HStack(spacing: 8) {
-                        Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green : Color.secondary.opacity(0.4))
+                        Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green
+                                      : store.finishedUnseen(s) ? Color.blue : Color.secondary.opacity(0.4))
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 1) {
                             Text(s.title).lineLimit(1)
