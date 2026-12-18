@@ -131,6 +131,21 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
         }
     }
 
+    private static let voiceRE = try! NSRegularExpression(pattern: "^[ \\t>*_-]*\\**Voice:\\**[ \\t]*(.+?)[ \\t*_]*$", options: [.anchorsMatchLines, .caseInsensitive])
+
+    /// The `Voice: …` line Claude ends a reply with while replies are read aloud (tools/voice_hook.py), if any.
+    static func voiceLine(_ md: String) -> String? {
+        let ns = md as NSString
+        guard let m = voiceRE.matches(in: md, range: NSRange(location: 0, length: ns.length)).last else { return nil }
+        let t = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+        return t.isEmpty ? nil : t
+    }
+
+    /// The reply without its `Voice:` line (so reading the whole reply doesn't say it twice).
+    static func withoutVoiceLine(_ md: String) -> String {
+        voiceRE.stringByReplacingMatches(in: md, range: NSRange(location: 0, length: (md as NSString).length), withTemplate: "")
+    }
+
     /// The part of a reply worth hearing when it's read automatically: its opening (Claude leads with the outcome)
     /// and, when it ends by asking something, that question.
     static func brief(_ md: String) -> String {

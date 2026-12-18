@@ -38,6 +38,7 @@ final class Store: ObservableObject {
         UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { ok, err in
             Self.log("notifications allowed=\(ok) error=\(err.map { String(describing: $0) } ?? "none")")
         }
+        Self.syncVoiceFlag()
         refresh()
         startTimer()
         Task { await loadAgents() }
@@ -49,6 +50,7 @@ final class Store: ObservableObject {
                 // List options (idle, sort) apply at once. Only when one of them changed: this notification fires for
                 // every defaults write (the menu bar item writes its own setting on each update), and redrawing on
                 // each one looped forever at 100% CPU.
+                Self.syncVoiceFlag()
                 let opts = Self.listOptions()
                 if opts != self.lastListOptions { self.lastListOptions = opts; self.objectWillChange.send(); self.refresh() }
             }
@@ -106,6 +108,20 @@ final class Store: ObservableObject {
         if o != tabOrder { tabOrder = o }
     }
 
+    /// While replies are read aloud, ~/.config/hailback/voice-summary-on tells the Claude Code hook
+    /// (tools/voice_hook.py) to ask Claude for a `Voice:` line at the end of each reply; off, the file goes.
+    static func syncVoiceFlag() {
+        let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hailback/voice-summary-on")
+        let on = UserDefaults.standard.bool(forKey: Prefs.autoRead)
+        let there = FileManager.default.fileExists(atPath: f.path)
+        if on && !there {
+            try? FileManager.default.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
+            FileManager.default.createFile(atPath: f.path, contents: Data("Hailback: read replies aloud\n".utf8))
+        } else if !on && there {
+            try? FileManager.default.removeItem(at: f)
+        }
+    }
+
     /// Claude finished a turn: read its reply (or the opening and any question) aloud, per Settings → Voice.
     private func autoRead(_ s: Session) {
         let d = UserDefaults.standard
@@ -116,7 +132,9 @@ final class Store: ObservableObject {
         let name = s.id == selected ? "" : s.title + ". "
         Task {
             guard let t = try? await HailbackAPI.shared.lastReply(s.id), !t.isEmpty else { return }
-            Speaker.shared.enqueue(name + (full ? t : Speaker.brief(t)), id: s.id)
+            // Claude's own line for listening (asked for by the hook) wins; else the opening and any question
+            let spoken = full ? Speaker.withoutVoiceLine(t) : (Speaker.voiceLine(t) ?? Speaker.brief(t))
+            Speaker.shared.enqueue(name + spoken, id: s.id)
         }
     }
 
@@ -126,7 +144,7 @@ final class Store: ObservableObject {
         if sp.speakingID != nil { sp.stop(); return }
         guard let sid = selected, sessions.first(where: { $0.id == sid })?.isClaude == true else { NSSound.beep(); return }
         Task {
-            if let t = try? await HailbackAPI.shared.lastReply(sid), !t.isEmpty { sp.speak(t, id: sid) } else { NSSound.beep() }
+            if let t = try? await HailbackAPI.shared.lastReply(sid), !t.isEmpty { sp.speak(Speaker.withoutVoiceLine(t), id: sid) } else { NSSound.beep() }
         }
     }
 
