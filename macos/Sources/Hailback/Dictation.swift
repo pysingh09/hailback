@@ -53,30 +53,54 @@ final class Dictation: ObservableObject {
     }
 }
 
-/// Floating buttons over the terminal: dictate, paste, copy the selection.
+/// Floating buttons over the terminal: dictate, paste, copy the selection, listen. Drag the grip to move them (the
+/// place is kept; double-click the grip to put them back), the chevron folds them to one button, and Settings →
+/// Terminal (or Chats → Show Floating Buttons) hides them.
 struct TerminalTools: View {
     @EnvironmentObject var store: Store
     @StateObject private var dictation = Dictation()
+    @ObservedObject private var speaker = Speaker.shared
     @State private var hover = false
+    @State private var drag = CGSize.zero
+    @AppStorage(Prefs.toolsX) private var x = 0.0
+    @AppStorage(Prefs.toolsY) private var y = 0.0
+    @AppStorage(Prefs.toolsFolded) private var folded = false
 
     var body: some View {
         HStack(spacing: 2) {
-            tool(dictation.phase == .recording ? "stop.circle.fill" : dictation.phase == .transcribing ? "ellipsis.circle" : "mic.fill",
-                 help: "Dictate into this chat (⇧⌘D); the text is typed in, you press Enter",
-                 tint: dictation.phase == .recording ? .red : nil) { dictation.toggle(store) }
-                .keyboardShortcut("d", modifiers: [.command, .shift])
-            tool("doc.on.clipboard", help: "Paste (⌘V)") { store.terminal.view.paste(self) }
-            tool("doc.on.doc", help: "Copy the selected text (⌘C); drag over text to select it") {
-                if store.terminal.view.getSelection()?.isEmpty == false { store.terminal.view.copy(self); store.status = "Copied" }
-                else { store.status = "Select text first (drag over it), then Copy" }
+            Image(systemName: "line.3.horizontal")
+                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
+                .frame(width: 16, height: 26).contentShape(Rectangle())
+                .help("Drag to move these buttons; double-click to put them back")
+                .gesture(DragGesture(minimumDistance: 2)
+                    .onChanged { drag = $0.translation }
+                    .onEnded { v in x += v.translation.width; y += v.translation.height; drag = .zero })
+                .onTapGesture(count: 2) { x = 0; y = 0 }
+            if folded {
+                tool("ellipsis.circle", help: "Show the buttons") { folded = false }
+            } else {
+                tool(dictation.phase == .recording ? "stop.circle.fill" : dictation.phase == .transcribing ? "ellipsis.circle" : "mic.fill",
+                     help: "Dictate into this chat (⇧⌘D); the text is typed in, you press Enter",
+                     tint: dictation.phase == .recording ? .red : nil) { dictation.toggle(store) }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                tool("doc.on.clipboard", help: "Paste (⌘V)") { store.terminal.view.paste(self) }
+                tool("doc.on.doc", help: "Copy the selected text (⌘C); drag over text to select it") {
+                    if store.terminal.view.getSelection()?.isEmpty == false { store.terminal.view.copy(self); store.status = "Copied" }
+                    else { store.status = "Select text first (drag over it), then Copy" }
+                }
+                tool(speaker.speakingID == nil ? "speaker.wave.2" : "stop.fill",
+                     help: speaker.speakingID == nil ? "Listen to Claude's latest reply (⌘L)" : "Stop reading (⌘L)",
+                     tint: speaker.speakingID == nil ? nil : .accentColor) { store.listen() }
+                tool("chevron.right", help: "Fold these buttons into one") { folded = true }
             }
         }
         .padding(4)
         .background(.regularMaterial, in: Capsule())
         .overlay(Capsule().strokeBorder(.separator))
-        .opacity(hover || dictation.phase != .idle ? 1 : 0.55)
+        .opacity(hover || dictation.phase != .idle || speaker.speakingID != nil ? 1 : 0.55)
         .onHover { hover = $0 }
         .padding(12)
+        .offset(x: x + drag.width, y: y + drag.height)
     }
 
     private func tool(_ icon: String, help: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {

@@ -1,15 +1,33 @@
 import AVFoundation
 import SwiftUI
 
-/// Reads Claude's replies aloud with the Mac's own voices (no service, no cost). The voice and speed are in
-/// Settings → Voice; by default the most natural Australian female voice installed, else the best English one.
+/// Reads Claude's replies aloud, free and on this computer. The voice and speed are in Settings → Voice:
+/// - a natural Kokoro voice ("kokoro:bf_emma", the default) from the local voice service (tools/kokoro_setup.sh),
+///   fetched a few sentences at a time so the first ones play while the next are made;
+/// - the Mac's System Voice ("system", can be Siri) through `say`: macOS keeps Siri voices to its own speech
+///   service, so that's the only way an app can use one;
+/// - any other Mac voice, played in the app.
+/// When the Kokoro service doesn't answer, it falls back to the System Voice.
 @MainActor
-final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
+final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AVAudioPlayerDelegate {
     static let shared = Speaker()
 
     /// What's being read now (a chat id or a search hit), so its button shows Stop.
     @Published private(set) var speakingID: String?
     private let synth = AVSpeechSynthesizer()
+    private var sayProc: Process?
+    private var kokoroTask: Task<Void, Never>?
+    private var player: AVAudioPlayer?
+    private var playDone: CheckedContinuation<Void, Never>?
+    /// Last status of the natural voices, shown in Settings: "" when fine.
+    @Published var note = ""
+
+    static let defaultVoice = "kokoro:bf_emma"
+    /// "kokoro:<voice>", "system" or a Mac voice identifier.
+    static var choice: String {
+        let v = UserDefaults.standard.string(forKey: Prefs.speechVoice) ?? ""
+        return v.isEmpty ? defaultVoice : v
+    }
 
     override init() {
         super.init()
@@ -22,12 +40,20 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     func speak(_ text: String, id: String) {
-        synth.stopSpeaking(at: .immediate)
+        halt()
         let plain = Self.plain(text)
         guard !plain.isEmpty else { return }
+        let r = UserDefaults.standard.double(forKey: Prefs.speechRate)
+        if Self.choice.hasPrefix("kokoro:") {
+            speakKokoro(plain, voice: String(Self.choice.dropFirst(7)), rate: r > 0 ? r : 0.5, id: id)
+            return
+        }
+        if Self.choice == "system" || Self.voice() == nil {
+            speakWithSay(plain, rate: r > 0 ? r : 0.5, id: id)
+            return
+        }
         let u = AVSpeechUtterance(string: plain)
         u.voice = Self.voice()
-        let r = UserDefaults.standard.double(forKey: Prefs.speechRate)
         u.rate = Float(r > 0 ? r : Double(AVSpeechUtteranceDefaultSpeechRate))  // 0...1, 0.5 = normal
         u.postUtteranceDelay = 0
         speakingID = id
@@ -35,8 +61,96 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     }
 
     func stop() {
-        synth.stopSpeaking(at: .immediate)
+        halt()
         speakingID = nil
+    }
+
+    private func halt() {
+        kokoroTask?.cancel(); kokoroTask = nil
+        player?.stop(); player = nil
+        playDone?.resume(); playDone = nil
+        synth.stopSpeaking(at: .immediate)
+        if let p = sayProc { sayProc = nil; if p.isRunning { p.terminate() } }
+    }
+
+    /// Kokoro: a few sentences per request; the next part is made while this one plays. 0.5 speed = normal.
+    private func speakKokoro(_ text: String, voice: String, rate: Double, id: String) {
+        let parts = Self.chunks(text)
+        guard !parts.isEmpty else { return }
+        let speed = rate * 2
+        speakingID = id
+        kokoroTask = Task { @MainActor in
+            func fetch(_ i: Int) -> Task<Data?, Never> {
+                Task { try? await HailbackAPI.shared.tts(parts[i], voice: voice, speed: speed) }
+            }
+            var next: Task<Data?, Never>? = fetch(0)
+            for i in parts.indices {
+                guard let data = await next?.value, !Task.isCancelled else {
+                    if !Task.isCancelled {
+                        if i == 0 {  // the service isn't there: say it with the System Voice instead
+                            note = "The natural voice service isn't running, so the Mac's System Voice was used. Run tools/kokoro_setup.sh."
+                            speakWithSay(parts.joined(separator: " "), rate: rate, id: id)
+                        } else { speakingID = nil }
+                    }
+                    return
+                }
+                if i == 0 { note = "" }
+                next = i + 1 < parts.count ? fetch(i + 1) : nil
+                guard let p = try? AVAudioPlayer(data: data) else { continue }
+                p.delegate = self
+                player = p
+                await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+                    playDone = c
+                    if !p.play() { playDone = nil; c.resume() }
+                }
+                if Task.isCancelled { return }
+            }
+            player = nil
+            if speakingID == id { speakingID = nil }
+        }
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ p: AVAudioPlayer, successfully ok: Bool) {
+        Task { @MainActor in
+            guard p === self.player else { return }
+            self.playDone?.resume(); self.playDone = nil
+        }
+    }
+
+    /// Text -> parts of whole sentences, short at first (so speech starts fast), then up to about 600 characters.
+    static func chunks(_ text: String) -> [String] {
+        var sentences: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: [.bySentences, .localized]) { s, _, _, _ in
+            if let s = s?.trimmingCharacters(in: .whitespacesAndNewlines), !s.isEmpty { sentences.append(s) }
+        }
+        if sentences.isEmpty { sentences = [text] }
+        var out: [String] = [], cur = ""
+        for s in sentences {
+            let limit = out.isEmpty ? 160 : 600
+            if !cur.isEmpty && cur.count + s.count + 1 > limit { out.append(cur); cur = "" }
+            cur += (cur.isEmpty ? "" : " ") + s
+        }
+        if !cur.isEmpty { out.append(cur) }
+        return out
+    }
+
+    /// `say` reads a temp file (no length limit on arguments) with the System Voice; 0.5 speed = 180 words a minute.
+    private func speakWithSay(_ text: String, rate: Double, id: String) {
+        let f = FileManager.default.temporaryDirectory.appendingPathComponent("hailback-listen.txt")
+        do { try text.write(to: f, atomically: true, encoding: .utf8) } catch { NSSound.beep(); return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/say")
+        p.arguments = ["-r", String(Int(rate * 360)), "-f", f.path]
+        p.terminationHandler = { [weak self] done in
+            Task { @MainActor in
+                guard let self, self.sayProc === done else { return }
+                self.sayProc = nil
+                self.speakingID = nil
+            }
+        }
+        do { try p.run() } catch { NSSound.beep(); return }
+        sayProc = p
+        speakingID = id
     }
 
     nonisolated func speechSynthesizer(_ s: AVSpeechSynthesizer, didFinish u: AVSpeechUtterance) {
@@ -48,9 +162,8 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
 
     // MARK: voices
 
-    /// Siri voices are the most natural; then premium, then enhanced.
+    /// Premium voices are the most natural an app can play itself; then enhanced.
     static func rank(_ v: AVSpeechSynthesisVoice) -> Int {
-        if v.identifier.contains(".siri.") { return 3 }
         switch v.quality { case .premium: return 2; case .enhanced: return 1; default: return 0 }
     }
 
@@ -61,25 +174,27 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate {
     /// English voices worth picking, most natural first (no novelty voices such as Bells or Zarvox).
     static func choices() -> [AVSpeechSynthesisVoice] {
         AVSpeechSynthesisVoice.speechVoices()
-            .filter { $0.language.hasPrefix("en") && !isNovelty($0) }
+            .filter { $0.language.hasPrefix("en") && !isNovelty($0) && !$0.identifier.contains(".siri.") }
             .sorted { (rank($0), $0.language == "en-AU" ? 1 : 0, $0.name) > (rank($1), $1.language == "en-AU" ? 1 : 0, $1.name) }
     }
 
-    /// Your pick, or "automatic": the most natural Australian female voice, then any Australian, then the most
-    /// natural English voice.
+    /// The Mac voice you picked in Settings → Voice; nil for the System Voice, a Kokoro voice or a voice that's gone.
     static func voice() -> AVSpeechSynthesisVoice? {
-        let id = UserDefaults.standard.string(forKey: Prefs.speechVoice) ?? ""
-        if !id.isEmpty, let v = AVSpeechSynthesisVoice(identifier: id) { return v }
-        let all = choices()
-        return all.first { $0.language == "en-AU" && $0.gender == .female && rank($0) > 0 }
-            ?? all.first { $0.language == "en-AU" && $0.gender == .female }
-            ?? all.first { rank($0) > 0 }
-            ?? AVSpeechSynthesisVoice(language: "en-AU")
+        choice == "system" || choice.hasPrefix("kokoro:") ? nil : AVSpeechSynthesisVoice(identifier: choice)
+    }
+
+    /// "bf_emma" -> "Emma · British, female"
+    static func kokoroLabel(_ v: String) -> String {
+        let parts = v.split(separator: "_", maxSplits: 1)
+        guard parts.count == 2, parts[0].count == 2 else { return v }
+        let accent = parts[0].first == "b" ? "British" : "American"
+        let g = parts[0].last == "f" ? "female" : "male"
+        return "\(parts[1].prefix(1).uppercased() + parts[1].dropFirst()) · \(accent), \(g)"
     }
 
     static func label(_ v: AVSpeechSynthesisVoice) -> String {
         let lang = Locale.current.localizedString(forIdentifier: v.language) ?? v.language
-        let kind = v.identifier.contains(".siri.") ? "Siri, natural" : v.quality == .premium ? "premium" : v.quality == .enhanced ? "enhanced" : "basic"
+        let kind = v.quality == .premium ? "premium" : v.quality == .enhanced ? "enhanced" : "basic"
         let g = v.gender == .female ? "female" : v.gender == .male ? "male" : ""
         return "\(v.name) · \(lang) · \([kind, g].filter { !$0.isEmpty }.joined(separator: ", "))"
     }

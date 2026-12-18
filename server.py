@@ -453,6 +453,41 @@ def search_chats(q):
     return SEARCH.search(q, live=live)
 
 
+# Listen with natural voices: the local Kokoro service (tools/kokoro_server.py, set up by tools/kokoro_setup.sh)
+TTS_VOICE_RE = re.compile(r"^[a-z]{2}_[a-z]{2,20}$")
+
+
+def tts_url(path):
+    return CONFIG.get("tts_url", "http://127.0.0.1:8179").rstrip("/") + path
+
+
+def tts_voices():
+    import urllib.request
+    try:
+        return json.load(urllib.request.urlopen(tts_url("/voices"), timeout=3)).get("voices", [])
+    except Exception:
+        return []
+
+
+def tts(text, voice, speed):
+    """(wav bytes, "") or (None, why)."""
+    import urllib.request
+    text = (text or "").strip()[:4000]
+    if not text:
+        return None, "no text"
+    body = {"text": text, "voice": voice if TTS_VOICE_RE.match(voice or "") else "bf_emma"}
+    try:
+        body["speed"] = min(2.0, max(0.5, float(speed or 1.0)))
+    except (TypeError, ValueError):
+        body["speed"] = 1.0
+    req = urllib.request.Request(tts_url("/tts"), data=json.dumps(body).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    try:
+        return urllib.request.urlopen(req, timeout=60).read(), ""
+    except Exception:
+        return None, f"the voice service on the {HOST_INFO['kind']} isn't running (tools/kokoro_setup.sh)"
+
+
 def conversation(session_id, limit=80):
     paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl") if SID_RE.match(session_id or "") else []
     if paths:
@@ -3577,6 +3612,8 @@ class H(BaseHTTPRequestHandler):
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
+        if self.path == "/api/tts/voices":
+            return self._send(200, json.dumps({"voices": tts_voices()}), cache="no-store")
         if self.path == "/api/search":
             q = parse_qs(url.query).get("q", [""])[0][:200]
             return self._send(200, json.dumps({"results": search_chats(q)}), cache="no-store")
@@ -3778,6 +3815,9 @@ class H(BaseHTTPRequestHandler):
             return self._send(400, '{"error":"Expected a JSON object."}')
         if self.path == "/api/pair/redeem":
             return self._redeem_pairing(body, origin)
+        if self.path == "/api/tts":
+            audio, why = tts(body.get("text"), body.get("voice"), body.get("speed"))
+            return self._send(200, audio, "audio/wav") if audio else self._send(503, json.dumps({"ok": False, "error": why}))
         if self.path in ("/api/pair/create", "/api/devices/revoke"):
             if not local or not same_origin:
                 return self._send(403, "forbidden", "text/plain")

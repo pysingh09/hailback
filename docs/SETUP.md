@@ -78,6 +78,7 @@ Settings live in a private config file, `~/.config/hailback/config.json` (or the
 | **Push to the installed web app** | `pip install cryptography` for the server's Python, plus HTTPS access | none (turn it on in Settings) |
 | **Push via ntfy** | the [ntfy](https://ntfy.sh) app on your phone | `ntfy_topic` (long and random), `ntfy_server`, `push_hours` |
 | **Voice messages** | `brew install ffmpeg whisper-cpp`, a Whisper model, and `whisper-server` running | `whisper_url`, `ffmpeg`, `voice_vocabulary` |
+| **Listen with natural voices** (Mac app) | `./tools/kokoro_setup.sh` (free Kokoro voice model, ~110 MB, runs on this Mac at login) | `tts_url` (default `http://127.0.0.1:8179`) |
 | **New chat's agents** | the agent CLIs installed on the computer (up to 4, recently used first) + Terminal (PowerShell on Windows) | `agents`: `[{"name": "...", "command": "..."}]` sets a launch command (e.g. a wrapper) or adds an agent of your own |
 | **List idle shell tabs** | none | `show_idle_shells` |
 
