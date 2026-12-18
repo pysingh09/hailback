@@ -9,6 +9,7 @@ final class Store: ObservableObject {
     @Published var selected: String?
     @Published var error: String?
     @Published var status = ""
+    @Published var showSearch = false   // search across chats (⌘F)
     @Published var starting: String?  // folder of a New chat that isn't listed yet
     @Published var waitingSince: [String: Date] = [:]  // chat -> since when it has been waiting for you
     @Published var today = WaitStats.load()
@@ -102,6 +103,16 @@ final class Store: ObservableObject {
         let fresh = list.filter { !o.contains($0.id) }.sorted { ($0.last_activity ?? 0) < ($1.last_activity ?? 0) }
         o += fresh.map(\.id)
         if o != tabOrder { tabOrder = o }
+    }
+
+    /// Reads the open chat's latest Claude reply aloud, or stops reading (⇧⌘S).
+    func listen() {
+        let sp = Speaker.shared
+        if sp.speakingID != nil { sp.stop(); return }
+        guard let sid = selected, sessions.first(where: { $0.id == sid })?.isClaude == true else { NSSound.beep(); return }
+        Task {
+            if let t = try? await HailbackAPI.shared.lastReply(sid), !t.isEmpty { sp.speak(t, id: sid) } else { NSSound.beep() }
+        }
     }
 
     func refresh() {
