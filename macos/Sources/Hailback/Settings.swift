@@ -54,8 +54,7 @@ enum Prefs {
             quietOn: false, quietFrom: 23, quietTo: 8,
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
             speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "all", showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
-            Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0, Theme.blinkKey: false,
-            Theme.fontNameKey: "", Theme.cursorShapeKey: "bar"])
+            Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0])
     }
 
     /// macOS only reads the full-screen toolbar setting when a window enters full screen. So a window brought back
@@ -284,9 +283,6 @@ private struct NotificationsTab: View {
 private struct AppearanceTab: View {
     @AppStorage(Theme.appearanceKey) private var appearance = "system"
     @AppStorage(Theme.fontSizeKey) private var fontSize = 14.0
-    @AppStorage(Theme.fontNameKey) private var fontName = ""
-    @AppStorage(Theme.cursorShapeKey) private var cursor = "bar"
-    @AppStorage(Theme.blinkKey) private var blink = false
     @AppStorage(Prefs.fullScreenHideToolbar) private var hideToolbar = true
 
     var body: some View {
@@ -304,18 +300,9 @@ private struct AppearanceTab: View {
                 Toggle("Hide the toolbar in full screen (point at the top edge to show it)", isOn: $hideToolbar)
                     .onChange(of: hideToolbar) { _, _ in Prefs.refreshFullScreen() }
             }
-            Section("Text and cursor") {
-                Picker("Font", selection: $fontName) {
-                    Text("System monospaced").tag("")
-                    ForEach(Theme.monospacedFonts, id: \.self) { Text($0).tag($0) }
-                }
-                .onChange(of: fontName) { _, _ in Prefs.notifyTheme() }
+            Section("Text") {
                 Stepper("Size: \(Int(fontSize)) pt", value: $fontSize, in: 9...24, step: 1)
                     .onChange(of: fontSize) { _, _ in Prefs.notifyTheme() }
-                Picker("Cursor", selection: $cursor) { Text("Bar").tag("bar"); Text("Block").tag("block"); Text("Underline").tag("underline") }
-                    .pickerStyle(.segmented)
-                    .onChange(of: cursor) { _, _ in Prefs.notifyTheme() }
-                Toggle("Blinking cursor", isOn: $blink).onChange(of: blink) { _, _ in Prefs.notifyTheme() }
             }
         }
         .formStyle(.grouped)

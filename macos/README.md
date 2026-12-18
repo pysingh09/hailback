@@ -30,7 +30,7 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 - **End Chat** (⇧⌘W, toolbar ⓧ, or right-click a chat in the list or a tab, or a tab's ✕) asks first, then stops the agent
   and closes its tab; works for plain Terminal tab chats too.
 - Appearance (Settings): colour mode Auto, Light or Dark (nothing else to tune); soft low-glare colours (no pure black/white), terminal text
-  size, steady or blinking cursor. Short fades when switching; none with Reduce Motion.
+  size. Short fades when switching; none with Reduce Motion.
 - Full screen (⌃⌘F): the toolbar hides and slides down with the menu bar when the pointer reaches the top edge
   (switch off in Settings → Appearance). The tabs stay visible.
 - Notifications when a chat needs you (sound: Glass) or finishes (sound: Hero), each switchable, with quiet hours
@@ -47,8 +47,7 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   (or ask each time).
 - **Notifications:** needs-you and finished on/off, a sound for each (any macOS system sound, with preview), also while
   Hailback is in front, quiet hours.
-- **Appearance:** colour mode Auto / Light / Dark, hide the toolbar in full screen, any installed
-  monospaced font, text size, cursor bar / block / underline, blinking.
+- **Appearance:** colour mode Auto / Light / Dark, hide the toolbar in full screen, text size.
 - **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps, refresh rate for plain Terminal tabs.
 
 ## How it works
