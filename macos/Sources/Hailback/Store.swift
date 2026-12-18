@@ -108,6 +108,15 @@ final class Store: ObservableObject {
         if o != tabOrder { tabOrder = o }
     }
 
+    /// The one switch for reading replies aloud (floating button, ⇧⌘L): on reads every chat's replies; off also
+    /// stops whatever is playing.
+    static func setAutoRead(_ on: Bool) {
+        let d = UserDefaults.standard
+        d.set(on, forKey: Prefs.autoRead)
+        if on { d.set("all", forKey: Prefs.autoReadWhich) } else { Speaker.shared.stop() }
+        syncVoiceFlag()
+    }
+
     /// While replies are read aloud, ~/.config/hailback/voice-summary-on tells the Claude Code hook
     /// (tools/voice_hook.py) to ask Claude for a `Voice:` line at the end of each reply; off, the file goes.
     static func syncVoiceFlag() {

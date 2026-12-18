@@ -39,7 +39,7 @@ struct HailbackApp: App {
                 Button("Search All Chats…") { store.showSearch = true }.keyboardShortcut("f")
                 Button("Listen / Stop Listening") { store.listen() }
                     .keyboardShortcut("l")
-                Toggle("Read Replies Aloud When Claude Finishes", isOn: $autoRead)
+                Toggle("Read Replies Aloud When Claude Finishes", isOn: Binding(get: { autoRead }, set: { Store.setAutoRead($0) }))
                     .keyboardShortcut("l", modifiers: [.command, .shift])
                 Divider()
                 Toggle("Show Floating Buttons", isOn: $showTools)
