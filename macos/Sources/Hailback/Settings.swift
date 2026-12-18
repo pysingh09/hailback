@@ -53,7 +53,7 @@ enum Prefs {
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8,
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
-            speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "open", showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
+            speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "all", showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
             Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0, Theme.blinkKey: false,
             Theme.fontNameKey: "", Theme.cursorShapeKey: "bar", Theme.customColorsKey: false, Theme.contrastKey: 5.0])
     }
@@ -454,7 +454,7 @@ private struct VoiceTab: View {
                 }
             }
             Section("Read replies aloud (⇧⌘L)") {
-                Toggle("When Claude finishes, read its reply", isOn: $autoRead)
+                Toggle("When Claude finishes, read its reply", isOn: Binding(get: { autoRead }, set: { Store.setAutoRead($0) }))
                 Picker("What", selection: $autoLength) {
                     Text("The opening and any question").tag("short")
                     Text("The whole reply").tag("full")

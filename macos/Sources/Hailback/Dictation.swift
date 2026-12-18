@@ -67,6 +67,7 @@ struct TerminalTools: View {
     @AppStorage(Prefs.toolsX) private var x = 0.0
     @AppStorage(Prefs.toolsY) private var y = 0.0
     @AppStorage(Prefs.toolsFolded) private var folded = false
+    @AppStorage(Prefs.autoRead) private var autoRead = false
 
     var body: some View {
         HStack(spacing: 2) {
@@ -93,6 +94,9 @@ struct TerminalTools: View {
                 tool(speaker.speakingID == nil ? "speaker.wave.2" : "stop.fill",
                      help: speaker.speakingID == nil ? "Listen to Claude's latest reply (⌘L)" : "Stop reading (⌘L)",
                      tint: speaker.speakingID == nil ? nil : .accentColor) { store.listen() }
+                tool(autoRead ? "waveform.circle.fill" : "waveform.slash",
+                     help: autoRead ? "Reading replies aloud from every chat: click to stop (⇧⌘L)" : "Read replies aloud when Claude finishes, every chat (⇧⌘L)",
+                     tint: autoRead ? .accentColor : nil) { Store.setAutoRead(!autoRead) }
                 tool("chevron.right", help: "Fold these buttons into one") { folded = true }
             }
         }
