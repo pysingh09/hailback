@@ -80,10 +80,12 @@ private struct ChatTab: View {
     @State private var pings = 0  // bumped when this chat starts needing you
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var unseen: Bool { store.finishedUnseen(session) }
+
     var body: some View {
         let s = session
         HStack(spacing: compact ? 4 : 6) {
-            Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green : Color.secondary.opacity(0.45))
+            Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green : unseen ? Color.blue : Color.secondary.opacity(0.45))
                 .frame(width: 7, height: 7)
                 .keyframeAnimator(initialValue: 1.0, trigger: pings) { dot, t in  // 3 halo pings, then still (no idle CPU)
                     dot.overlay(Circle().stroke(Color.orange, lineWidth: 1.5).scaleEffect(1 + 1.6 * t).opacity(1 - t))
@@ -105,6 +107,13 @@ private struct ChatTab: View {
                             .help("Waiting for you since \(t.formatted(date: .omitted, time: .shortened))")
                     }
                 }.fixedSize()
+            }
+            if unseen && !compact {
+                Text("new").font(.caption2.weight(.semibold))
+                    .padding(.horizontal, 5).padding(.vertical, 1)
+                    .background(Capsule().fill(Color.blue)).foregroundStyle(.white)
+                    .fixedSize()
+                    .help("Finished while you were elsewhere; opening it marks it seen")
             }
             if s.needsYou && !compact {
                 Text(s.state == "approval" ? "approve" : "you").font(.caption2.weight(.semibold))
@@ -131,7 +140,7 @@ private struct ChatTab: View {
         .background(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .fill(selected ? Color.primary.opacity(0.11) : hover ? Color.primary.opacity(0.05)
-                      : s.needsYou ? Color.orange.opacity(0.13) : .clear)
+                      : s.needsYou ? Color.orange.opacity(0.13) : unseen ? Color.blue.opacity(0.10) : .clear)
                 .shadow(color: .black.opacity(selected ? 0.12 : 0), radius: 1, y: 0.5)
         )
         .overlay(alignment: .trailing) {

@@ -11,7 +11,15 @@ final class Store: ObservableObject {
     @Published var status = ""
     @Published var showSearch = false   // search across chats (⌘F)
     @Published var starting: String?  // folder of a New chat that isn't listed yet
-    @Published var waitingSince: [String: Date] = [:]  // chat -> since when it has been waiting for you
+    /// chat -> since when it has been waiting for you (asked, or finished and you haven't opened it). Kept across
+    /// launches, so a finished chat you haven't seen stays marked.
+    @Published var waitingSince: [String: Date] = (UserDefaults.standard.dictionary(forKey: "waitingSince") as? [String: Double] ?? [:])
+        .mapValues { Date(timeIntervalSince1970: $0) } {
+        didSet { if waitingSince != oldValue { UserDefaults.standard.set(waitingSince.mapValues(\.timeIntervalSince1970), forKey: "waitingSince") } }
+    }
+
+    /// Finished while you were elsewhere and you haven't opened it since (blue "new" in the tabs and list).
+    func finishedUnseen(_ s: Session) -> Bool { !s.needsYou && !s.working && waitingSince[s.id] != nil }
     @Published var today = WaitStats.load()
     /// The tabs' order: yours (drag to move), not by status or activity. New chats go at the end. Kept across launches.
     @Published var tabOrder: [String] = UserDefaults.standard.stringArray(forKey: "tabOrder") ?? [] {
@@ -260,7 +268,8 @@ final class Store: ObservableObject {
 
     private func endWait(_ s: Session, since t: Date, now: Date) {
         waitingSince[s.id] = nil
-        let secs = now.timeIntervalSince(t)
+        // only today's part: a mark kept overnight (or across a restart) doesn't count the whole night
+        let secs = now.timeIntervalSince(max(t, Calendar.current.startOfDay(for: now)))
         guard secs >= 5 else { return }
         today.add(secs, title: s.title)
         today.save()
