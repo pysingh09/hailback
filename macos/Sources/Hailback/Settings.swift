@@ -18,6 +18,7 @@ enum Prefs {
     static let showPlainTabs = "showPlainTabs"  // chats without a live terminal: plain Terminal tabs, Claude desktop
     static let sortOrder = "sortOrder"          // "activity" | "name"
     static let confirmEnd = "confirmEnd"
+    static let nextBar = "nextBar"              // the Next bar: the next chat waiting on you, answer it without switching
     static let defaultAgent = "defaultAgent"
     static let defaultFolder = "defaultFolder"  // "" = ask each time
     // notifications
@@ -50,7 +51,7 @@ enum Prefs {
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
             serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
-            showStrip: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
+            showStrip: true, nextBar: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8, healthAlerts: "critical",
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
@@ -185,6 +186,7 @@ private struct ChatsTab: View {
     @AppStorage(Prefs.showPlainTabs) private var showPlainTabs = false
     @AppStorage(Prefs.sortOrder) private var sort = "activity"
     @AppStorage(Prefs.confirmEnd) private var confirmEnd = true
+    @AppStorage(Prefs.nextBar) private var nextBar = true
     @AppStorage(Prefs.defaultAgent) private var agent = "claude-code"
     @AppStorage(Prefs.defaultFolder) private var folder = ""
     @State private var agents: [(id: String, name: String)] = [("claude-code", "Claude Code")]
@@ -193,6 +195,8 @@ private struct ChatsTab: View {
         Form {
             Section("List") {
                 Toggle("Show chat tabs across the top", isOn: $showStrip)
+                Toggle("Show the next chat waiting on you, under the tabs", isOn: $nextBar)
+                    .help("A slim bar with the chat ⌘J goes to next. Answer its permission prompt there (Yes / No) without leaving the chat you're in.")
                 Toggle("Show idle chats", isOn: $showIdle)
                 Toggle("Show chats without a live terminal", isOn: $showPlainTabs)
                     .help("Plain Terminal tabs and Claude desktop chats: Hailback can only show their text. Chats you start with New Chat always show.")

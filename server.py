@@ -2596,33 +2596,58 @@ def _tmux_interrupt(sid):
     return {"ok": ok, "error": None if ok else "couldn't press Ctrl-C"}
 
 
+def _claudes_on(tty):
+    """Claude processes on a tab or pane, plus a launcher wrapper above each (its parent, unless that's a shell)."""
+    out = subprocess.run(["ps", "-o", "pid=,ppid=,comm=", "-t", tty.replace("/dev/", "")], capture_output=True, text=True).stdout
+    procs = {int(r.split()[0]): (int(r.split()[1]), os.path.basename(r.split(None, 2)[2].strip())) for r in out.splitlines() if len(r.split()) >= 3}
+    found = []
+    for p_, (pp, comm) in procs.items():
+        if comm == "claude":
+            found.append(p_)
+            if pp in procs and procs[pp][1] not in SHELLS and procs[pp][1] not in ("claude", "tmux"):
+                found.append(pp)
+    return list(dict.fromkeys(found))
+
+
+def _stop(targets, rescan_tty=None):
+    """SIGTERM the targets and wait until they're gone (False after 10 s). With rescan_tty, a Claude that comes back
+    on that tab (a launch command with a fallback, `wrapper claude || claude`, starts it again when the wrapper
+    stops) is stopped too: up to 3 rounds, watching 2 s after each."""
+    targets = list(dict.fromkeys(targets))
+    for _round in range(3):
+        for t in targets:
+            try:
+                os.kill(t, signal.SIGTERM)
+            except ProcessLookupError:
+                pass
+        for _ in range(50):
+            if not any(alive(t) for t in targets):
+                break
+            time.sleep(0.2)
+        else:
+            return False
+        if not rescan_tty:
+            return True
+        targets = []
+        for _ in range(4):
+            time.sleep(0.5)
+            targets = [t for t in _claudes_on(rescan_tty) if alive(t)]
+            if targets:
+                break
+        if not targets:
+            return True
+    return True
+
+
 @tmux_action("end_session")
 def _tmux_end_session(sid):
     s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "That session is no longer running."}
     tty, who = s["tty"], s.get("repl") or s.get("agent_label") or "Claude"
-    targets = []
-    if s.get("agent") == "claude-code":
-        out = subprocess.run(["ps", "-o", "pid=,ppid=,comm=", "-t", tty.replace("/dev/", "")], capture_output=True, text=True).stdout
-        procs = {int(r.split()[0]): (int(r.split()[1]), os.path.basename(r.split(None, 2)[2].strip())) for r in out.splitlines() if len(r.split()) >= 3}
-        for p_, (pp, comm) in procs.items():
-            if comm == "claude":
-                targets.append(p_)
-                if pp in procs and procs[pp][1] not in SHELLS and procs[pp][1] not in ("claude", "tmux"):
-                    targets.append(pp)  # a launcher wrapper that would restart it
-    elif s.get("agent") != "shell" or s.get("repl"):
-        targets = [s["pid"]]
-    for t in dict.fromkeys(targets):
-        try:
-            os.kill(t, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    for _ in range(50):
-        if not any(alive(t) for t in targets):
-            break
-        time.sleep(0.2)
-    else:
+    claude = s.get("agent") == "claude-code"
+    targets = _claudes_on(tty) if claude else ([s["pid"]] if s.get("agent") != "shell" or s.get("repl") else [])
+    if not _stop(targets, tty if claude else None):
         return {"ok": False, "error": f"{who} didn't stop within 10 seconds. The pane is unchanged."}
     for _ in range(30):
         rest = _foreground_non_shell(tty)
@@ -3115,28 +3140,11 @@ def end_session(sid):
     # wrapper first, then Claude. Wrapper = Claude's parent, if it isn't the shell itself.
     # Resolve by tab, not by the recorded pid: a session can change ID/pid early on, and launchers
     # (e.g. `headroom wrap`) may restart Claude, so stop every Claude in the tab plus any non-shell parent.
-    targets = [pid] if pid else []
-    if TTY_RE.match(tty or "") and s.get("agent") == "claude-code":
-        out = subprocess.run(["ps", "-o", "pid=,ppid=,comm=", "-t", tty.replace("/dev/", "")], capture_output=True, text=True).stdout
-        procs = {int(r.split()[0]): (int(r.split()[1]), os.path.basename(r.split(None, 2)[2].strip())) for r in out.splitlines() if len(r.split()) >= 3}
-        for p_, (pp, comm) in procs.items():
-            if comm == "claude":
-                targets.append(p_)
-                if pp in procs and procs[pp][1] not in SHELLS and procs[pp][1] != "claude":
-                    targets.append(pp)
-    targets = list(dict.fromkeys(targets))
+    claude_tab = bool(TTY_RE.match(tty or "")) and s.get("agent") == "claude-code"
+    targets = ([pid] if pid else []) + (_claudes_on(tty) if claude_tab else [])
     if s.get("agent") not in ("claude-code", "shell"):
         targets = targets or [s["pid"]]
-    for t in targets:
-        try:
-            os.kill(t, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-    for _ in range(50):
-        if not any(alive(t) for t in targets):
-            break
-        time.sleep(0.2)
-    else:
+    if not _stop(targets, tty if claude_tab else None):
         return {"ok": False, "error": f"{who} didn't stop within 10 seconds. The tab is unchanged."}
     if not TTY_RE.match(tty or ""):
         return {"ok": True, "closed": False, "detail": f"{who} ended. Its tab couldn't be found."}
