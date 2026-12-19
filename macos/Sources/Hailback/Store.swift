@@ -95,12 +95,18 @@ final class Store: ObservableObject {
         return approvals + questions + unread.sorted { since($0) < since($1) }
     }
 
+    /// The chat ⌘J goes to next (shown in the Next bar): after the open one in the queue, else the first.
+    var nextUp: Session? {
+        let q = waitingQueue
+        guard !q.isEmpty else { return nil }
+        let n = selected.flatMap { cur in q.firstIndex { $0.id == cur } }.map { q[($0 + 1) % q.count] } ?? q[0]
+        return n.id == selected ? nil : n
+    }
+
     /// ⌘J (and ⌥Space): the next chat waiting on you; pressing again moves on through the queue.
     func nextWaiting() {
-        let q = waitingQueue
-        guard !q.isEmpty else { status = "Nothing is waiting on you"; return }
-        if let cur = selected, let i = q.firstIndex(where: { $0.id == cur }) { selected = q[(i + 1) % q.count].id }
-        else { selected = q[0].id }
+        if let n = nextUp { selected = n.id }
+        else { status = waitingQueue.isEmpty ? "Nothing is waiting on you" : "This is the only chat waiting on you" }
     }
 
     /// ⇧⌘] / ⇧⌘[: the next or previous tab, wrapping around.
