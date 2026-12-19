@@ -132,7 +132,6 @@ private struct GeneralTab: View {
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.dockBadge) private var dockBadge = true
     @AppStorage(Prefs.dockBounce) private var dockBounce = true
-    @AppStorage(Prefs.refreshSec) private var refresh = 2.0
     @State private var atLogin = SMAppService.mainApp.status == .enabled
     @State private var note = ""
 
@@ -144,9 +143,6 @@ private struct GeneralTab: View {
                     Button("Test connection") { test() }
                     Button("Use this computer") { server = "http://127.0.0.1:7788" }
                     Text(note).font(.caption).foregroundStyle(note.hasPrefix("OK") ? .green : .red)
-                }
-                Picker("Refresh the chat list every", selection: $refresh) {
-                    Text("1 second").tag(1.0); Text("2 seconds").tag(2.0); Text("5 seconds").tag(5.0)
                 }
             }
             Section("Startup and access") {
@@ -322,7 +318,6 @@ private struct TerminalTab: View {
     @AppStorage(Prefs.optionMeta) private var optionMeta = true
     @AppStorage(Prefs.copyOnSelect) private var copyOnSelect = false
     @AppStorage(Prefs.wheelSpeed) private var wheelSpeed = 1
-    @AppStorage(Prefs.plainRefresh) private var plainRefresh = 1.0
     @AppStorage(Prefs.showTools) private var showTools = true
     @AppStorage(Prefs.toolsX) private var toolsX = 0.0
     @AppStorage(Prefs.toolsY) private var toolsY = 0.0
@@ -342,11 +337,6 @@ private struct TerminalTab: View {
                 Toggle("Copy text when you select it", isOn: $copyOnSelect).onChange(of: copyOnSelect) { _, _ in Prefs.notifyTheme() }
                 Picker("Scroll speed in full-screen apps (Claude Code)", selection: $wheelSpeed) {
                     Text("Normal").tag(1); Text("Fast").tag(2); Text("Faster").tag(3)
-                }
-            }
-            Section("Plain Terminal tab chats") {
-                Picker("Refresh their screen every", selection: $plainRefresh) {
-                    Text("½ second").tag(0.5); Text("1 second").tag(1.0); Text("2 seconds").tag(2.0)
                 }
             }
         }
@@ -390,7 +380,6 @@ private struct VoiceTab: View {
     @State private var natural: [String] = []
     @AppStorage(Prefs.autoRead) private var autoRead = false
     @AppStorage(Prefs.autoReadLength) private var autoLength = "short"
-    @AppStorage(Prefs.autoReadWhich) private var autoWhich = "open"
     @ObservedObject private var speaker = Speaker.shared
 
     var body: some View {
@@ -431,11 +420,7 @@ private struct VoiceTab: View {
                     Text("The opening and any question").tag("short")
                     Text("The whole reply").tag("full")
                 }.disabled(!autoRead)
-                Picker("Chats", selection: $autoWhich) {
-                    Text("The chat you're viewing").tag("open")
-                    Text("All chats (says the chat's name first)").tag("all")
-                }.disabled(!autoRead)
-                Text("Replies that come in while one is being read wait their turn. Nothing is read while you dictate or in quiet hours.")
+                Text("Every chat's replies are read; another chat's name is said first. Replies that come in while one is being read wait their turn. Nothing is read while you dictate or in quiet hours.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section {

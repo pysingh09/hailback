@@ -86,11 +86,6 @@ struct TerminalTools: View {
                      help: "Dictate into this chat (⇧⌘D); the text is typed in, you press Enter",
                      tint: dictation.phase == .recording ? .red : nil) { dictation.toggle(store) }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
-                tool("doc.on.clipboard", help: "Paste (⌘V)") { store.terminal.view.paste(self) }
-                tool("doc.on.doc", help: "Copy the selected text (⌘C); drag over text to select it") {
-                    if store.terminal.view.getSelection()?.isEmpty == false { store.terminal.view.copy(self); store.status = "Copied" }
-                    else { store.status = "Select text first (drag over it), then Copy" }
-                }
                 tool(speaker.speakingID == nil ? "speaker.wave.2" : "stop.fill",
                      help: speaker.speakingID == nil ? "Listen to Claude's latest reply (⌘L)" : "Stop reading (⌘L)",
                      tint: speaker.speakingID == nil ? nil : .accentColor) { store.listen() }

@@ -36,12 +36,19 @@ struct HailbackApp: App {
                     .disabled(store.selected == nil)
             }
             CommandMenu("Chats") {
+                Button("Next Waiting Chat") { store.nextWaiting() }.keyboardShortcut("j")
+                Button("Next Tab") { store.selectTab(1) }.keyboardShortcut("]", modifiers: [.command, .shift])
+                Button("Previous Tab") { store.selectTab(-1) }.keyboardShortcut("[", modifiers: [.command, .shift])
+                Divider()
+                Button("Rename Chat…") { if let sid = store.selected { store.rename(sid) } }
+                    .keyboardShortcut("r").disabled(store.selected == nil)
                 Button("Search All Chats…") { store.showSearch = true }.keyboardShortcut("f")
                 Button("Listen / Stop Listening") { store.listen() }
                     .keyboardShortcut("l")
                 Toggle("Read Replies Aloud When Claude Finishes", isOn: Binding(get: { autoRead }, set: { Store.setAutoRead($0) }))
                     .keyboardShortcut("l", modifiers: [.command, .shift])
-                Divider()
+            }
+            CommandGroup(after: .sidebar) {
                 Toggle("Show Floating Buttons", isOn: $showTools)
                 Toggle("Show Chats Without a Live Terminal", isOn: $showPlainTabs)
             }
