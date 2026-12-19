@@ -47,6 +47,11 @@ struct HailbackApp: App {
             }
         }
 
+        Window("Mac Health", id: "health") { HealthView() }
+            .defaultSize(width: 640, height: 720)
+            .commandsRemoved()  // our own menu item below has the shortcut
+            .commands { CommandGroup(after: .windowArrangement) { HealthMenuButton() } }
+
         Settings { SettingsView() }
 
         MenuBarExtra(isInserted: $menuBar) {
@@ -74,6 +79,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
         if UserDefaults.standard.bool(forKey: Prefs.hotkeyOn) { HotKey.shared.register() }
         Prefs.watchFullScreen()
+        Health.shared.start()
     }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }  // stays in the menu bar
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
@@ -108,6 +114,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             }
             return
         }
+        if info["health"] as? Bool == true {
+            NSApp.activate(ignoringOtherApps: true)
+            NotificationCenter.default.post(name: .openHealth, object: nil)
+            done()
+            return
+        }
         if let sid = info["sid"] as? String {
             NSApp.activate(ignoringOtherApps: true)
             NotificationCenter.default.post(name: .openChat, object: sid)
@@ -123,6 +135,7 @@ struct MenuBarLabel: View {
     @Environment(\.openWindow) private var openWindow
     var body: some View {
         Label(count == 0 ? "Hailback" : "\(count)", systemImage: count == 0 ? "terminal" : "exclamationmark.bubble.fill")
+            .onReceive(NotificationCenter.default.publisher(for: .openHealth)) { _ in openWindow(id: "health") }
             .onAppear {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {
@@ -146,6 +159,7 @@ struct MenuBarList: View {
         Divider()
         Button("Open Hailback") { open(nil) }.keyboardShortcut("o")
         Button("New Chat…") { NSApp.activate(ignoringOtherApps: true); store.newChat() }
+        MenuBarHealth()
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Divider()
         Button("Quit Hailback") { NSApp.terminate(nil) }.keyboardShortcut("q")
@@ -166,6 +180,17 @@ struct FullScreenToolbar: ViewModifier {
             content.windowToolbarFullScreenVisibility(hide ? .onHover : .automatic)
         } else {
             content
+        }
+    }
+}
+
+/// "Mac Health" in the menu bar menu, with what needs attention.
+struct MenuBarHealth: View {
+    @ObservedObject var h = Health.shared
+    @Environment(\.openWindow) private var openWindow
+    var body: some View {
+        Button(h.problems.first.map { "Mac Health — \($0.title)" } ?? "Mac Health") {
+            openWindow(id: "health"); NSApp.activate(ignoringOtherApps: true)
         }
     }
 }

@@ -29,6 +29,7 @@ enum Prefs {
     static let quietOn = "quietOn"
     static let quietFrom = "quietFrom"          // hour 0-23
     static let quietTo = "quietTo"
+    static let healthAlerts = "healthAlerts"    // "critical" | "all" | "off"
     // terminal
     static let optionMeta = "optionAsMeta"
     static let copyOnSelect = "copyOnSelect"
@@ -51,7 +52,7 @@ enum Prefs {
             serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
             showStrip: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
-            quietOn: false, quietFrom: 23, quietTo: 8,
+            quietOn: false, quietFrom: 23, quietTo: 8, healthAlerts: "critical",
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
             speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "all", showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
             Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0])
@@ -244,6 +245,7 @@ private struct NotificationsTab: View {
     @AppStorage(Prefs.quietOn) private var quietOn = false
     @AppStorage(Prefs.quietFrom) private var quietFrom = 23
     @AppStorage(Prefs.quietTo) private var quietTo = 8
+    @AppStorage(Prefs.healthAlerts) private var healthAlerts = "critical"
 
     var body: some View {
         Form {
@@ -253,6 +255,13 @@ private struct NotificationsTab: View {
                 Toggle("A chat finishes", isOn: $done)
                 soundRow("Sound", $doneSound).disabled(!done)
                 Toggle("Also while Hailback is in front (not for the chat you're looking at)", isOn: $front)
+            }
+            Section("Mac health") {
+                Picker("Alert me", selection: $healthAlerts) {
+                    Text("Critical only").tag("critical"); Text("Critical and warnings").tag("all"); Text("Never").tag("off")
+                }
+                Text("Critical: disk almost full, memory critically low, Mac too hot, battery at 10%. Warnings: low disk, tight memory, an app busy for 5 minutes, battery needs service. Details in Window → Mac Health (⇧⌘H).")
+                    .font(.caption).foregroundStyle(.secondary)
             }
             Section("Quiet hours") {
                 Toggle("Banner without sound during quiet hours", isOn: $quietOn)
