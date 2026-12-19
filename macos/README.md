@@ -31,6 +31,10 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   and closes its tab; works for plain Terminal tab chats too.
 - Appearance (Settings): colour mode Auto, Light or Dark (nothing else to tune); soft low-glare colours (no pure black/white), terminal text
   size. Short fades when switching; none with Reduce Motion.
+- **Mac Health** (⇧⌘H, Window menu, or the note under the chat list): CPU, memory and pressure, swap, disk, battery,
+  heat and uptime; what to do about each problem (free up space, quit the biggest app, plug in); the apps using the
+  most memory or CPU, helpers counted in, with Quit. Checks every 30 s (every 3 s while open). Critical problems send a
+  notification (disk almost full, memory critically low, too hot, battery at 10%); warnings too if you choose.
 - Full screen (⌃⌘F): the toolbar hides and slides down with the menu bar when the pointer reaches the top edge
   (switch off in Settings → Appearance). The tabs stay visible.
 - Notifications when a chat needs you (sound: Glass) or finishes (sound: Hero), each switchable, with quiet hours
@@ -45,7 +49,7 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   Dock badge.
 - **Chats:** chat tabs on/off, show idle chats, sort by recent or name, ask before ending, New Chat's agent and folder
   (or ask each time).
-- **Notifications:** needs-you and finished on/off, a sound for each (any macOS system sound, with preview), also while
+- **Notifications:** needs-you and finished on/off, Mac health alerts (critical only / with warnings / never), a sound for each (any macOS system sound, with preview), also while
   Hailback is in front, quiet hours.
 - **Appearance:** colour mode Auto / Light / Dark, hide the toolbar in full screen, text size.
 - **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps, refresh rate for plain Terminal tabs.

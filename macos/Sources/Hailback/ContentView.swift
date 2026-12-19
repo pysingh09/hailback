@@ -26,6 +26,8 @@ struct ContentView: View {
                 }
             }
             .safeAreaInset(edge: .bottom) {
+              VStack(spacing: 0) {
+                HealthNote()
                 if let e = store.error { Text(e).font(.caption).foregroundStyle(.red).padding(8) }
                 else if store.today.count > 0 {
                     VStack(alignment: .leading, spacing: 2) {
@@ -36,6 +38,7 @@ struct ContentView: View {
                     .frame(maxWidth: .infinity, alignment: .leading).padding(8)
                     .help("How long chats sat waiting for you after asking or finishing, until you opened them")
                 }
+              }
             }
         } detail: {
           VStack(spacing: 0) {
