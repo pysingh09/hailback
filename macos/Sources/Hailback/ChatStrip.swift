@@ -81,6 +81,15 @@ private struct ChatTab: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var unseen: Bool { store.finishedUnseen(session) }
+    /// The project folder's name ("social-studio"), so same-named chats in different repos tell apart.
+    private var project: String { (session.folder as NSString).lastPathComponent }
+
+    private var label: Text {
+        let title = Text(session.title).foregroundColor(selected ? Color.primary : Color.secondary)
+        if compact || project.isEmpty { return title }
+        let prefix = Text(project + " · ").foregroundColor(Color.secondary.opacity(selected ? 1 : 0.75))
+        return prefix + title
+    }
 
     var body: some View {
         let s = session
@@ -96,18 +105,10 @@ private struct ChatTab: View {
                         LinearKeyframe(0.0, duration: 0.001); LinearKeyframe(1.0, duration: 0.8)
                     }
                 }
-            Text(s.title).lineLimit(1).truncationMode(.tail)
-                .foregroundStyle(selected ? .primary : .secondary)
+            label
+                .lineLimit(1).truncationMode(.tail)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            if !compact, let t = store.waitingSince[s.id] {
-                TimelineView(.periodic(from: t, by: 60)) { ctx in  // ticks once a minute, only while waiting
-                    if ctx.date.timeIntervalSince(t) >= 60 {
-                        Text(WaitStats.short(ctx.date.timeIntervalSince(t))).font(.caption2.monospacedDigit())
-                            .foregroundStyle(.secondary).fixedSize()
-                            .help("Waiting for you since \(t.formatted(date: .omitted, time: .shortened))")
-                    }
-                }.fixedSize()
-            }
+            if !compact { WaitTime(since: store.waitingSince[s.id]) }
             if unseen && !compact {
                 Text("new").font(.caption2.weight(.semibold))
                     .padding(.horizontal, 5).padding(.vertical, 1)
@@ -121,7 +122,7 @@ private struct ChatTab: View {
                     .background(Capsule().fill(Color.orange)).foregroundStyle(.white)
                     .fixedSize()
             }
-            if !compact || hover {
+            if hover {  // end-chat ✕ only under the pointer, so it isn't taken for "close tab"
             Button { store.confirmEnd(s.id) } label: {
                 Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
                     .frame(width: 16, height: 16)
@@ -129,7 +130,6 @@ private struct ChatTab: View {
                     .contentShape(Circle())
             }
             .buttonStyle(.plain).foregroundStyle(.secondary)
-            .opacity(hover || selected ? 1 : 0)
             .onHover { hoverClose = $0 }
             .help("End chat")
             }

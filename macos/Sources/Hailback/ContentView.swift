@@ -11,15 +11,14 @@ struct ContentView: View {
         return NavigationSplitView {
             List(selection: $store.selected) {
                 section("Needs you", store.needsYou)
+                section("Finished", store.unread)
                 section("Working", store.working)
                 section("Idle", store.idle)
             }
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") })
             .toolbar {
-                ToolbarItem {
-                    NewChatButton()
-                }
+                if !showStrip { ToolbarItem { NewChatButton() } }  // the tab row has its own +
                 ToolbarItem {
                     Button { store.showSearch = true } label: { Label("Search Chats", systemImage: "magnifyingglass") }
                         .help("Search all chats (⌘F)")
@@ -29,15 +28,6 @@ struct ContentView: View {
               VStack(spacing: 0) {
                 HealthNote()
                 if let e = store.error { Text(e).font(.caption).foregroundStyle(.red).padding(8) }
-                else if store.today.count > 0 {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Waited for you today: \(WaitStats.short(store.today.total)) · \(store.today.count)×")
-                        Text("Longest \(WaitStats.short(store.today.longest)) · \(store.today.longestTitle)").lineLimit(1)
-                    }
-                    .font(.caption).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity, alignment: .leading).padding(8)
-                    .help("How long chats sat waiting for you after asking or finishing, until you opened them")
-                }
               }
             }
         } detail: {
@@ -60,23 +50,9 @@ struct ContentView: View {
                     .navigationSubtitle(s.folder)
                     .toolbar {
                         ToolbarItem {
-                            ListenButton(id: sid, label: false) { try? await HailbackAPI.shared.lastReply(sid) }
-                                .help("Read Claude's latest reply aloud (⌘L)")
-                                .disabled(!s.isClaude)
-                        }
-                        ToolbarItem {
-                            Button { store.rename(sid) } label: { Label("Rename", systemImage: "pencil") }
-                                .help("Rename this chat (⌘R)")
-                                .keyboardShortcut("r")
-                        }
-                        ToolbarItem {
                             Button { store.attach() } label: { Label("Attach File", systemImage: "paperclip") }
                                 .help("Upload a file and type its path into the chat (⌘O)")
                                 .keyboardShortcut("o")
-                        }
-                        ToolbarItem {
-                            Button(role: .destructive) { store.confirmEnd(sid) } label: { Label("End Chat", systemImage: "xmark.circle") }
-                                .help("End this chat and close its tab (⇧⌘W)")
                         }
                     }
                 } else {
@@ -84,22 +60,6 @@ struct ContentView: View {
                         ApprovalBar(session: s)
                         if s.isDesktop { DesktopChatPane(session: s) }
                         else { ScreenPane(controller: store.screen, session: s) }
-                    }
-                    .toolbar {
-                        ToolbarItem {
-                            ListenButton(id: sid, label: false) { try? await HailbackAPI.shared.lastReply(sid) }
-                                .help("Read Claude's latest reply aloud (⌘L)")
-                                .disabled(!s.isClaude)
-                        }
-                        ToolbarItem {
-                            Button { store.rename(sid) } label: { Label("Rename", systemImage: "pencil") }
-                                .help("Rename this chat (⌘R)")
-                                .keyboardShortcut("r")
-                        }
-                        ToolbarItem {
-                            Button(role: .destructive) { store.confirmEnd(sid) } label: { Label("End Chat", systemImage: "xmark.circle") }
-                                .help("End this chat and close its tab (⇧⌘W)")
-                        }
                     }
                         .navigationTitle(s.title)
                         .navigationSubtitle(s.folder)
@@ -132,7 +92,11 @@ struct ContentView: View {
                                       : store.finishedUnseen(s) ? Color.blue : Color.secondary.opacity(0.4))
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 1) {
-                            Text(s.title).lineLimit(1)
+                            HStack(spacing: 4) {
+                                Text(s.title).lineLimit(1)
+                                Spacer(minLength: 0)
+                                WaitTime(since: store.waitingSince[s.id])
+                            }
                             Text(s.hasTerminal ? s.folder : (s.isDesktop ? "Claude desktop · " : "Terminal tab · ") + s.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
                     }
@@ -186,6 +150,22 @@ struct DesktopChatPane: View {
         .task(id: "\(session.id)|\(session.last_activity ?? 0)") {  // refreshes when the chat moves on
             reply = try? await HailbackAPI.shared.lastReply(session.id)
             loaded = true
+        }
+    }
+}
+
+/// How long a chat has waited for you ("4m"), shown from one minute on; ticks once a minute.
+struct WaitTime: View {
+    let since: Date?
+    var body: some View {
+        if let t = since {
+            TimelineView(.periodic(from: t, by: 60)) { ctx in
+                if ctx.date.timeIntervalSince(t) >= 60 {
+                    Text(WaitStats.short(ctx.date.timeIntervalSince(t))).font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary).fixedSize()
+                        .help("Waiting for you since \(t.formatted(date: .omitted, time: .shortened))")
+                }
+            }.fixedSize()
         }
     }
 }

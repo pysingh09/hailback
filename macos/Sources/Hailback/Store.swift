@@ -79,14 +79,41 @@ final class Store: ObservableObject {
     }
     var needsYou: [Session] { ordered(sessions.filter { $0.needsYou && $0.archived != true }) }
     var working: [Session] { ordered(sessions.filter { $0.working && $0.archived != true }) }
+    /// Finished while you were elsewhere and not opened yet: always shown, even with idle chats hidden.
+    var unread: [Session] { ordered(sessions.filter { !$0.needsYou && !$0.working && $0.archived != true && finishedUnseen($0) }) }
     var idle: [Session] {
         UserDefaults.standard.bool(forKey: Prefs.showIdle)
-            ? ordered(sessions.filter { !$0.needsYou && !$0.working && $0.archived != true }) : []
+            ? ordered(sessions.filter { !$0.needsYou && !$0.working && $0.archived != true && !finishedUnseen($0) }) : []
+    }
+
+    /// Chats waiting on you, in the order to deal with them: approvals, then questions, then finished-unread;
+    /// longest wait first within each.
+    var waitingQueue: [Session] {
+        func since(_ s: Session) -> Date { waitingSince[s.id] ?? .distantFuture }
+        let approvals = needsYou.filter { $0.state == "approval" }.sorted { since($0) < since($1) }
+        let questions = needsYou.filter { $0.state != "approval" }.sorted { since($0) < since($1) }
+        return approvals + questions + unread.sorted { since($0) < since($1) }
+    }
+
+    /// ⌘J (and ⌥Space): the next chat waiting on you; pressing again moves on through the queue.
+    func nextWaiting() {
+        let q = waitingQueue
+        guard !q.isEmpty else { status = "Nothing is waiting on you"; return }
+        if let cur = selected, let i = q.firstIndex(where: { $0.id == cur }) { selected = q[(i + 1) % q.count].id }
+        else { selected = q[0].id }
+    }
+
+    /// ⇧⌘] / ⇧⌘[: the next or previous tab, wrapping around.
+    func selectTab(_ step: Int) {
+        let t = tabs
+        guard !t.isEmpty else { return }
+        let i = t.firstIndex { $0.id == selected } ?? (step > 0 ? -1 : 0)
+        selected = t[((i + step) % t.count + t.count) % t.count].id
     }
 
     /// The chats shown as tabs (the same ones as the list), in your order.
     var tabs: [Session] {
-        let shown = Dictionary((needsYou + working + idle).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let shown = Dictionary((needsYou + unread + working + idle).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         return tabOrder.compactMap { shown[$0] }
     }
 
@@ -220,7 +247,8 @@ final class Store: ObservableObject {
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
                 post(s, body: s.state == "approval" ? "Needs your approval" + (s.pending_tool?.brief.map { ": \($0)" } ?? "") : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
             } else if done && d.bool(forKey: Prefs.notifyDone) {
-                post(s, body: "Finished", sound: Prefs.soundFile(d.string(forKey: Prefs.doneSoundName) ?? "Hero"))
+                // while replies are read aloud, the voice is the signal: no sound on top
+                post(s, body: "Finished", sound: d.bool(forKey: Prefs.autoRead) ? "" : Prefs.soundFile(d.string(forKey: Prefs.doneSoundName) ?? "Hero"))
             }
         }
     }
@@ -242,7 +270,7 @@ final class Store: ObservableObject {
         c.title = s.title
         c.subtitle = s.folder
         c.body = body
-        c.sound = quiet ? nil : UNNotificationSound(named: UNNotificationSoundName(sound))
+        c.sound = quiet || sound.isEmpty ? nil : UNNotificationSound(named: UNNotificationSoundName(sound))
         c.interruptionLevel = quiet ? .passive : .active
         c.userInfo = ["sid": s.id, "tty": s.tty ?? ""]
         c.categoryIdentifier = category(for: s)
@@ -308,7 +336,7 @@ final class Store: ObservableObject {
 
     /// Brings the app forward on the chat that needs you most (global shortcut).
     func jumpToNeedsYou() {
-        if let s = needsYou.first { selected = s.id }
+        if let s = waitingQueue.first { selected = s.id }
     }
 
     /// What New chat can start (GET /api/agents): Claude Code, Codex, ..., and a plain shell ("Shell").

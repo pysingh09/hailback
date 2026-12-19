@@ -31,6 +31,10 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   and closes its tab; works for plain Terminal tab chats too.
 - Appearance (Settings): colour mode Auto, Light or Dark (nothing else to tune); soft low-glare colours (no pure black/white), terminal text
   size. Short fades when switching; none with Reduce Motion.
+- **Moving between chats:** ⌘J jumps to the next chat waiting on you (approvals, then questions, then finished-unread; longest
+  wait first; press again to move on; ⌥Space uses the same order). ⇧⌘] / ⇧⌘[ next / previous tab, ⌘R rename. Tabs show the
+  project folder before the name; the end-chat ✕ shows on hover. The list has a Finished section for chats that finished
+  while you were elsewhere, shown even with idle chats hidden.
 - **Mac Health** (⇧⌘H, Window menu, or the note under the chat list): CPU, memory and pressure, swap, disk, battery,
   heat and uptime; what to do about each problem (free up space, quit the biggest app, plug in); the apps using the
   most memory or CPU, helpers counted in, with Quit. Checks every 30 s (every 3 s while open). Critical problems send a
