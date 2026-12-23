@@ -9,6 +9,8 @@ enum Prefs {
     static let serverURL = "serverURL"
     static let hotkeyOn = "hotkeyOn"
     static let menuBar = "showMenuBar"
+    static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
+    static let avatarOrigin = "avatarOrigin"    // where you dragged it
     static let dockBadge = "dockBadge"
     static let dockBounce = "dockBounce"
     static let refreshSec = "refreshSec"
@@ -50,7 +52,7 @@ enum Prefs {
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
-            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
+            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, showAvatar: false, dockBadge: true, dockBounce: true, refreshSec: 2.0,
             showStrip: true, nextBar: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8, healthAlerts: "critical",
@@ -131,6 +133,7 @@ private struct GeneralTab: View {
     @AppStorage(Prefs.serverURL) private var server = "http://127.0.0.1:7788"
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
     @AppStorage(Prefs.menuBar) private var menuBar = true
+    @AppStorage(Prefs.showAvatar) private var showAvatar = false
     @AppStorage(Prefs.dockBadge) private var dockBadge = true
     @AppStorage(Prefs.dockBounce) private var dockBounce = true
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -151,6 +154,8 @@ private struct GeneralTab: View {
                 Toggle("⌥Space brings Hailback forward (on the chat that needs you)", isOn: $hotkeyOn)
                     .onChange(of: hotkeyOn) { _, on in on ? HotKey.shared.register() : HotKey.shared.unregister() }
                 Toggle("Show in the menu bar", isOn: $menuBar)
+                Toggle("Show the avatar", isOn: $showAvatar)
+                    .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Drag it anywhere; click it to open the chat it's reacting to.")
                 Toggle("Dock icon shows how many chats need you", isOn: $dockBadge)
                 Toggle("Dock icon bounces once when a chat starts needing you", isOn: $dockBounce)
             }

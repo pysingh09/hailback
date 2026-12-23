@@ -49,6 +49,19 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   Developer ID) certificate when there is one; an ad-hoc signed build runs but macOS refuses its notifications.
   Problems are logged to `~/Library/Logs/Hailback.log`.
 
+## Avatar
+
+A small floating figure that shows what all your Claude chats are doing and how it feels: one figure, no text, no sound.
+Turn it on with **Show Avatar** in the menu bar menu or in Settings.
+
+- **Body:** resting, thinking, reading, working, juggling several chats (one strand of light each, up to five), a step
+  that failed, a chat that finished, a chat that needs you.
+- **Face and colour:** a feeling Claude sets itself with `tools/feel.py`. The newest one from any chat shows and fades
+  over 4 minutes. This needs the hook from `tools/voice_hook.py`; it asks Claude only while the avatar is on screen.
+- Drag to move it, click to open the chat it's reacting to, ✕ or right-click to hide it.
+- Easy on the eyes: it settles within 10 s, is dimmer 20:00-07:00, follows Reduce Motion and stops drawing when covered.
+  `tools/test_avatar_mac.sh` checks this.
+
 ## Settings (⌘,)
 
 - **General:** server address (with a connection test), chat list refresh rate, open at login, ⌥Space, menu bar item,

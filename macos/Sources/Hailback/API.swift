@@ -18,6 +18,9 @@ struct Session: Decodable, Identifiable, Hashable {
     let starting: Bool?
     let pending_tool: PendingTool?
     let entrypoint: String?
+    let tool_failed_at: Double?   // the newest tool result is an error: when
+    let feeling: Feeling?         // set by the agent, for the avatar
+    struct Feeling: Decodable, Hashable { let name: String; let strength: Double; let at: Double }
 
     // the name you gave the chat (or the tab's title) first, like the web app
     var title: String { [tab_title, name, agent_label].compactMap { $0 }.first { !$0.isEmpty } ?? "Chat" }

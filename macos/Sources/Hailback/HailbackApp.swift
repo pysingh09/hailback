@@ -88,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         Prefs.watchFullScreen()
         Health.shared.start()
     }
+    func applicationWillTerminate(_ n: Notification) { AvatarPanel.setFlag(false) }
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { false }  // stays in the menu bar
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification,
                                 withCompletionHandler done: @escaping (UNNotificationPresentationOptions) -> Void) {
@@ -157,6 +158,7 @@ struct MenuBarLabel: View {
 struct MenuBarList: View {
     @EnvironmentObject var store: Store
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(Prefs.showAvatar) private var showAvatar = false
 
     var body: some View {
         if store.needsYou.isEmpty { Text("Nothing needs you") }
@@ -166,6 +168,7 @@ struct MenuBarList: View {
         Divider()
         Button("Open Hailback") { open(nil) }.keyboardShortcut("o")
         Button("New Chat…") { NSApp.activate(ignoringOtherApps: true); store.newChat() }
+        Toggle("Show Avatar", isOn: $showAvatar)
         MenuBarHealth()
         SettingsLink { Text("Settings…") }.keyboardShortcut(",")
         Divider()

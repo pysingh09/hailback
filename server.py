@@ -14,6 +14,7 @@ Stdlib only. Binds to 127.0.0.1.
 import glob, json, os, re, secrets, signal, subprocess, sys, time
 from hashlib import sha256
 from ssl import SSLSocket
+import feelings
 import providers
 import tmuxctl
 import commands
@@ -312,6 +313,25 @@ def _tool_brief(block):
     return f"{name}: {str(detail)[:90]}" if detail else name
 
 
+def tool_failed_at(lines):
+    """When the newest tool result is an error: its time (epoch). None if it worked or you declined it."""
+    from datetime import datetime
+    for line in reversed(lines):
+        if '"tool_result"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+            r = [b for b in e["message"]["content"] if isinstance(b, dict) and b.get("type") == "tool_result"]
+            if not r:
+                continue
+            if not r[-1].get("is_error") or "user doesn't want to" in str(r[-1].get("content")):
+                return None
+            return datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
 def transcript_info(session_id):
     paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl")
     if not paths:
@@ -332,6 +352,7 @@ def transcript_info(session_id):
         if info["last_prompt"] or window >= st.st_size:
             break
     info["claude_ts"] = _claude_times(lines)
+    info["tool_failed_at"] = tool_failed_at(lines)
     _tr_cache[path] = (st.st_mtime, st.st_size, info)
     return info
 
@@ -981,6 +1002,7 @@ def _sessions_uncached():
             "kind": s.get("kind", ""),
             "entrypoint": s.get("entrypoint", ""),  # "claude-desktop": a Code chat in the Claude desktop app (no terminal)
             "version": s.get("version", ""),
+            "feeling": feelings.read(sid),  # for the Mac app's avatar
             **tr,
         })
         if screen_m:
