@@ -332,6 +332,37 @@ def tool_failed_at(lines):
     return None
 
 
+def tool_running(lines):
+    """The tool running right now, or None: every tool of the newest step has its result (the agent is thinking or
+    writing). `pending_tool` can't tell: it keeps the last tool until the next message."""
+    finished, step = set(), None
+    for line in reversed(lines):
+        if '"assistant"' not in line and '"user"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+            msg = e.get("message") or {}
+            blocks = msg.get("content")
+        except (ValueError, AttributeError):
+            continue
+        blocks = [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+        if e.get("isSidechain") or e.get("isMeta"):
+            continue
+        if e.get("type") == "user":
+            results = {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"}
+            if not results or step:
+                return None  # your message, or the step before
+            finished |= results
+        elif e.get("type") == "assistant":
+            if step and msg.get("id") != step:
+                return None
+            step = msg.get("id") or "?"
+            for b in reversed(blocks):
+                if b.get("type") == "tool_use" and b.get("id") not in finished:
+                    return b.get("name") or None
+    return None
+
+
 def transcript_info(session_id):
     paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl")
     if not paths:
@@ -353,6 +384,7 @@ def transcript_info(session_id):
             break
     info["claude_ts"] = _claude_times(lines)
     info["tool_failed_at"] = tool_failed_at(lines)
+    info["tool_running"] = tool_running(lines)
     _tr_cache[path] = (st.st_mtime, st.st_size, info)
     return info
 
@@ -929,6 +961,32 @@ def invalidate_sessions():
     _sess_cache["t"] = 0.0
 
 
+def avatar_chats():
+    """What the Mac app's avatar needs, once a second: from Claude Code's own files only. sessions() also asks the
+    Terminal app about its tabs, which can take seconds."""
+    st = load_state()
+    out = []
+    for f in glob.glob(f"{SESS_DIR}/*.json"):
+        try:
+            s = json.load(open(f))
+        except Exception:
+            continue
+        sid = s.get("sessionId")
+        if not s.get("pid") or not sid or not alive(s["pid"]):
+            continue
+        tr = transcript_info(sid)
+        state = classify(s.get("status"), marker(sid) is not None, tr.get("last_reply", ""))
+        mine = st["sessions"].get(sid, {})
+        if state not in ("working", "approval"):
+            if mine.get("archived") and state != "needs_you":
+                continue
+            if mine.get("parked"):
+                state = "waiting_others"
+        out.append({"id": sid, "state": state, "tool": tr.get("tool_running"), "tool_failed_at": tr.get("tool_failed_at"),
+                    "last_activity": tr.get("last_activity") or 0, "feeling": feelings.read(sid)})
+    return out
+
+
 def _sessions_uncached():
     st = load_state()
     ttys = pid_ttys()
@@ -1002,7 +1060,6 @@ def _sessions_uncached():
             "kind": s.get("kind", ""),
             "entrypoint": s.get("entrypoint", ""),  # "claude-desktop": a Code chat in the Claude desktop app (no terminal)
             "version": s.get("version", ""),
-            "feeling": feelings.read(sid),  # for the Mac app's avatar
             **tr,
         })
         if screen_m:
@@ -3642,6 +3699,8 @@ class H(BaseHTTPRequestHandler):
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
+        if self.path == "/api/avatar":
+            return self._send(200, json.dumps({"chats": avatar_chats()}), cache="no-store")
         if self.path == "/api/tts/voices":
             return self._send(200, json.dumps({"voices": tts_voices()}), cache="no-store")
         if self.path == "/api/search":

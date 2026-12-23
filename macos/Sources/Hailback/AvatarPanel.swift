@@ -13,6 +13,8 @@ final class AvatarPanel: NSObject {
     private(set) var state = AvatarState()
     private var failed = false
     private var flagAt = 0.0
+    private var timer: Timer?
+    private var asking = false
 
     /// Shows or hides it, per the Show Avatar switch.
     func sync() {
@@ -32,11 +34,18 @@ final class AvatarPanel: NSObject {
         } else { try? fm.removeItem(at: f) }
     }
 
-    func update(_ sessions: [Session]) {
-        let chats = sessions.filter { $0.isClaude && $0.archived != true }.map {
-            AvatarChat(id: $0.id, state: $0.state ?? "", tool: $0.pending_tool?.name, toolFailedAt: $0.tool_failed_at, lastActivity: $0.last_activity ?? 0,
-                       feeling: $0.feeling?.name, strength: $0.feeling?.strength ?? 0, feltAt: $0.feeling?.at ?? 0)
+    /// Asks the server what every Claude chat is doing, once a second while the avatar shows.
+    private func poll() {
+        guard !asking, view?.isPaused == false else { return }
+        asking = true
+        Task {
+            let chats = (try? await HailbackAPI.shared.avatarChats()) ?? []  // server not answering: it rests
+            asking = false
+            update(chats)
         }
+    }
+
+    func update(_ chats: [AvatarChat]) {
         state = mind.update(chats, now: Date().timeIntervalSince1970)
         guard let renderer else { return }
         let now = Date().timeIntervalSince1970
@@ -87,10 +96,12 @@ final class AvatarPanel: NSObject {
         NotificationCenter.default.addObserver(self, selector: #selector(occlusion), name: NSWindow.didChangeOcclusionStateNotification, object: p)
         r.state = state
         panel = p; view = v; renderer = r
+        timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.poll() } }
     }
 
     private func hide() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: panel)
+        timer?.invalidate(); timer = nil
         view?.isPaused = true; view?.delegate = nil; panel?.orderOut(nil)
         panel = nil; view = nil; renderer = nil
     }

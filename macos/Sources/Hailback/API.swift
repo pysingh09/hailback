@@ -18,9 +18,6 @@ struct Session: Decodable, Identifiable, Hashable {
     let starting: Bool?
     let pending_tool: PendingTool?
     let entrypoint: String?
-    let tool_failed_at: Double?   // the newest tool result is an error: when
-    let feeling: Feeling?         // set by the agent, for the avatar
-    struct Feeling: Decodable, Hashable { let name: String; let strength: Double; let at: Double }
 
     // the name you gave the chat (or the tab's title) first, like the web app
     var title: String { [tab_title, name, agent_label].compactMap { $0 }.first { !$0.isEmpty } ?? "Chat" }
@@ -134,6 +131,23 @@ final class HailbackAPI: @unchecked Sendable {
         phoneOpen = r.phone_open ?? false
         return r.sessions
     }
+
+    #if os(macOS)
+    /// Every Claude chat, for the avatar: quick to answer, so it can be asked every second.
+    func avatarChats() async throws -> [AvatarChat] {
+        struct Feeling: Decodable { let name: String; let strength, at: Double }
+        struct Chat: Decodable { let id: String; let state: String; let tool: String?; let tool_failed_at: Double?; let last_activity: Double; let feeling: Feeling? }
+        struct Response: Decodable { let chats: [Chat] }
+        var req = URLRequest(url: base.appendingPathComponent("api/avatar"))
+        req.timeoutInterval = 5
+        let (data, resp) = try await session.data(for: req)
+        try check(resp)
+        return try JSONDecoder().decode(Response.self, from: data).chats.map {
+            AvatarChat(id: $0.id, state: $0.state, tool: $0.tool, toolFailedAt: $0.tool_failed_at, lastActivity: $0.last_activity,
+                       feeling: $0.feeling?.name, strength: $0.feeling?.strength ?? 0, feltAt: $0.feeling?.at ?? 0)
+        }
+    }
+    #endif
 
     /// Your messages and Claude's replies, in every chat (running or not), that contain `q`.
     func search(_ q: String) async throws -> [SearchChat] {

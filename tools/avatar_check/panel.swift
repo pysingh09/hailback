@@ -2,9 +2,8 @@
 // The few app types it uses are stood in for here, so it runs without Hailback, its settings or its server.
 import AppKit
 
-struct Session { struct Tool { let name: String? }; struct Feeling { let name: String; let strength, at: Double }
-    let id: String; let state: String?; var isClaude = true; var archived: Bool? = nil; var pending_tool: Tool? = nil
-    var tool_failed_at: Double? = nil; var last_activity: Double? = nil; var feeling: Feeling? = nil }
+final class HailbackAPI { static let shared = HailbackAPI(); func avatarChats() async throws -> [AvatarChat] { fed } }
+nonisolated(unsafe) var fed: [AvatarChat] = []
 enum Prefs { static let showAvatar = "showAvatar", avatarOrigin = "avatarOrigin" }
 enum Store { static func log(_ s: String) { print(s) } }
 extension Notification.Name { static let openChat = Notification.Name("hailback.openChat") }
@@ -37,8 +36,8 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
         send(.leftMouseUp, NSPoint(x: c.x - 200, y: c.y + 100)); wait(0.2)
         check(p.frame.origin == NSPoint(x: o.x - 200, y: o.y + 100), "drag: moved to \(p.frame.origin) from \(o)")
         check(opened == nil, "a drag doesn't open a chat")
-        a.update([Session(id: "one", state: "done"), Session(id: "two", state: "approval"), Session(id: "sh", state: "working", isClaude: false)])
-        check(a.state.mood == .need && a.state.jobs == 0, "shells don't count")
+        fed = [AvatarChat(id: "one", state: "done"), AvatarChat(id: "two", state: "approval")]; wait(1.5)
+        check(a.state.mood == .need, "follows the server within a second or so")
         let m = NSPoint(x: p.frame.midX, y: p.frame.midY); send(.leftMouseDown, m); send(.leftMouseUp, m); wait(0.2)
         check(opened == "two", "click opens the chat that needs you, got \(opened ?? "none")")
         check(a.menu.items.map(\.title) == ["Open Chat", "Hide Avatar"], "menu")

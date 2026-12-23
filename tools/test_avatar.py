@@ -48,6 +48,23 @@ assert server.tool_failed_at([result(True, "The user doesn't want to proceed wit
 assert server.tool_failed_at([result(True, ts="?")]) is None
 
 
+# the tool running now
+def use(i, name, step="m1"):
+    return json.dumps({"type": "assistant", "message": {"id": step, "content": [{"type": "tool_use", "id": i, "name": name}]}})
+
+
+def done(i):
+    return json.dumps({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": i}]}})
+
+
+say = json.dumps({"type": "assistant", "message": {"id": "m2", "content": [{"type": "text", "text": "hm"}]}})
+you = json.dumps({"type": "user", "message": {"content": "hello"}})
+for want, lines in (("Bash", [use("a", "Bash")]), (None, [use("a", "Bash"), done("a")]), (None, [use("a", "Bash"), done("a"), say]),
+                    ("Bash", [use("a", "Bash"), use("b", "Read"), done("b")]), (None, [use("a", "Bash"), use("b", "Read"), done("b"), done("a")]),
+                    ("Edit", [use("a", "Bash"), done("a"), use("c", "Edit", "m3")]), (None, [use("a", "Bash"), you]), (None, []), (None, ["{"]),
+                    ("Bash", [use("a", "Bash"), '{"type": "system"}'])):
+    assert server.tool_running(lines) == want, (want, lines)
+
 # hook note
 def hook(stdin=json.dumps({"prompt": "hi", "session_id": SID})):
     r = subprocess.run([sys.executable, os.path.join(here, "voice_hook.py")], input=stdin, capture_output=True, text=True, env=env, timeout=30)

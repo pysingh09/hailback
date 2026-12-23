@@ -206,7 +206,6 @@ final class Store: ObservableObject {
                 // chats without a live terminal (plain Terminal tabs, Claude desktop) only if you asked for them;
                 // one that's still starting (New Chat, no terminal yet) always shows
                 let all = try await HailbackAPI.shared.sessions()
-                AvatarPanel.shared.update(all)  // every Claude chat, also ones the list hides
                 let showPlain = UserDefaults.standard.bool(forKey: Prefs.showPlainTabs)
                 let list = all.filter { showPlain || $0.hasTerminal || $0.starting == true }
                 let selTTY = sessions.first { $0.id == selected }?.tty
@@ -229,7 +228,6 @@ final class Store: ObservableObject {
                 let badge = needsYou.isEmpty || !UserDefaults.standard.bool(forKey: Prefs.dockBadge) ? nil : String(needsYou.count)
                 if NSApp.dockTile.badgeLabel != badge { NSApp.dockTile.badgeLabel = badge }
             } catch {
-                AvatarPanel.shared.update([])
                 self.error = "Can't reach Hailback at \(HailbackAPI.shared.base.absoluteString). Is it running?"
             }
         }

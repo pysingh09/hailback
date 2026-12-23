@@ -46,12 +46,13 @@ Feelings: curious, delighted, proud, amused, warm, unsure, concerned, determined
 and fades over 4 minutes.
 
 ## How it works
-- **Mac app:** new `Avatar.swift` (Metal view, moods, settling) and `AvatarPanel.swift` (floating panel). It reads the
-  existing `Store`, so there is no second poll.
+- **Mac app:** new `Avatar.swift` (Metal view, moods, settling) and `AvatarPanel.swift` (floating panel). It asks
+  `/api/avatar` once a second while it shows.
   - Click opens the chat behind the current mood. Drag moves it, and the place is remembered. ✕ on hover hides it.
   - "Show Avatar" goes in the menu bar menu and in Settings; the choice survives a restart. Off by default.
-- **Server:** `/api/sessions` gets two optional fields per Claude chat: `tool_failed_at` and
-  `feeling {name, strength, at}`. Unknown names are dropped. Older apps ignore both fields.
+- **Server:** `/api/avatar` gives each Claude chat's state, running tool, last failure and feeling. It's separate from
+  `/api/sessions` because that also asks the Terminal app about its tabs and can take seconds. (Changed after the first
+  live check: the avatar lagged, and showed "reading" while the agent was thinking.)
 - **Feelings:** `tools/feel.py <session> <feeling> [strength]` writes one small file per chat under
   `~/.config/hailback/feelings/`. Files older than a day are removed.
 - **Asking for feelings:** `tools/voice_hook.py` already adds a note only while read-aloud is on. It gets a second note,
