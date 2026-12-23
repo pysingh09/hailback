@@ -39,6 +39,7 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - 2026-12-08: the iPhone app's Terminal view retried a lost stream every second without end (each retry reset its 5-try limit), and kept streaming after the app left the screen. Fixed 2026-12-08: retries count up and stop after 5 with a message, the stream pauses in the background and resumes on return, and the 2 s poll leaves the list alone when nothing changed. Re-test: open a New chat's Terminal view on the phone, go to the Home Screen; within seconds `lsof -nP -iTCP:7788 -sTCP:ESTABLISHED` shows no stream from the phone, and coming back shows the screen again.
 - 2026-12-23 (avatar, before release): if the Mac app crashed, its `avatar-on` flag stayed and chats kept getting the avatar note. Fixed: the flag expires (automated: `tools/test_avatar.py`). The Mac avatar has its own check: `tools/test_avatar_mac.sh`.
 - 2026-12-23 (live check): the avatar showed the last tool while Claude was thinking, and lagged by seconds. Fixed: `/api/avatar` with the tool running now (automated: `tools/test_avatar.py`). By hand: watch it during a long reply; it looks up, thinking.
+- 2026-12-23 (reported by the user): the avatar covered things on screen, and a click meant for a button under it opened Hailback. Fixed: clicks go through it, it moves out of the pointer's way, ⌥ grabs it (automated: `tools/test_avatar_mac.sh`).
 
 ## Known gaps (not bugs fixed)
 

@@ -15,6 +15,9 @@ final class AvatarPanel: NSObject {
     private var flagAt = 0.0
     private var timer: Timer?
     private var asking = false
+    private(set) var dodge = AvatarDodge(home: .zero)
+    /// Where the pointer is, and whether ⌥ is down (the checks put their own here).
+    var pointer: () -> (NSPoint, Bool) = { (NSEvent.mouseLocation, NSEvent.modifierFlags.contains(.option)) }
 
     /// Shows or hides it, per the Show Avatar switch.
     func sync() {
@@ -59,7 +62,35 @@ final class AvatarPanel: NSObject {
         renderer.dim = h >= 20 || h < 7 ? 0.7 : 1
     }
 
-    /// A click: Hailback, on the chat the avatar is reacting to.
+    /// Every frame: keep out of the pointer's way. Clicks go through to what's behind, unless you hold ⌥ to grab it.
+    private func frame(_ dt: Double) {
+        guard let panel, let view, let renderer else { return }
+        let (m, option) = pointer(), held = view.pressed || (option && panel.frame.contains(m)), half = Self.side / 2
+        if panel.ignoresMouseEvents == held { panel.ignoresMouseEvents = !held; view.showClose(held) }
+        if view.pressed { return }  // you're dragging it
+        guard let area = NSScreen.screens.first(where: { $0.frame.contains(dodge.home) })?.visibleFrame else {  // that screen is gone
+            let o = origin(); dodge.settle(at: NSPoint(x: o.x + half, y: o.y + half)); return
+        }
+        // ⌥ anywhere keeps it from running away while you reach for it
+        dodge.step(dt, pointer: m, held: option, area: area, still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                   on: UserDefaults.standard.object(forKey: Prefs.avatarDodges) as? Bool ?? true)
+        let o = NSPoint(x: dodge.pos.x - half, y: dodge.pos.y - half)
+        if o != panel.frame.origin { panel.setFrameOrigin(o) }
+        if abs(panel.alphaValue - dodge.alpha) > 0.004 { panel.alphaValue = dodge.alpha }
+        renderer.pop = dodge.pop
+        if dodge.moving { renderer.swing = max(-0.3, min(0.3, dodge.vel.x * 0.0003)) }  // leans into it
+        let fps = dodge.moving ? 60 : 30
+        if view.preferredFramesPerSecond != fps { view.preferredFramesPerSecond = fps }
+    }
+
+    /// You dropped it here: remember the place.
+    func dropped() {
+        guard let f = panel?.frame else { return }
+        dodge.settle(at: NSPoint(x: f.midX, y: f.midY))
+        UserDefaults.standard.set(NSStringFromPoint(f.origin), forKey: Prefs.avatarOrigin)
+    }
+
+    /// A double-click: Hailback, on the chat the avatar is reacting to.
     func open() {
         let chat = state.chat, hasWindow = NSApp.windows.contains { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
         NSApp.activate(ignoringOtherApps: true)
@@ -92,9 +123,11 @@ final class AvatarPanel: NSObject {
         (v.layer as? CAMetalLayer)?.colorspace = CGColorSpace(name: CGColorSpace.sRGB)
         v.delegate = r; v.preferredFramesPerSecond = 30; v.renderer = r
         p.contentView = v
-        p.setFrameOrigin(origin()); p.orderFrontRegardless()
+        p.ignoresMouseEvents = true
+        p.setFrameOrigin(origin()); dodge = AvatarDodge(home: NSPoint(x: p.frame.midX, y: p.frame.midY)); p.orderFrontRegardless()
         NotificationCenter.default.addObserver(self, selector: #selector(occlusion), name: NSWindow.didChangeOcclusionStateNotification, object: p)
         r.state = state
+        r.onFrame = { [weak self] dt in MainActor.assumeIsolated { self?.frame(dt) } }
         panel = p; view = v; renderer = r
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.poll() } }
     }
@@ -120,10 +153,11 @@ final class AvatarPanel: NSObject {
     }
 }
 
-/// Drag to move, click to open, right-click for the menu, ✕ while the pointer is over it.
+/// While you hold ⌥: drag to move, double-click to open, right-click for the menu, ✕ to hide.
 final class AvatarView: MTKView {
     weak var renderer: AvatarRenderer?
     private var from = NSPoint.zero, origin = NSPoint.zero, moved = false
+    private(set) var pressed = false
     private lazy var closeButton: NSButton = {
         let b = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Hide avatar") ?? NSImage(), target: AvatarPanel.shared, action: #selector(AvatarPanel.close))
         b.isBordered = false; b.contentTintColor = .secondaryLabelColor; b.isHidden = true
@@ -134,7 +168,7 @@ final class AvatarView: MTKView {
 
     private func screenPoint(_ e: NSEvent) -> NSPoint { window?.convertPoint(toScreen: e.locationInWindow) ?? .zero }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
-    override func mouseDown(with e: NSEvent) { from = screenPoint(e); origin = window?.frame.origin ?? .zero; moved = false }
+    override func mouseDown(with e: NSEvent) { from = screenPoint(e); origin = window?.frame.origin ?? .zero; moved = false; pressed = true }
     override func mouseDragged(with e: NSEvent) {
         let p = screenPoint(e)
         if hypot(p.x - from.x, p.y - from.y) > 3 { moved = true }
@@ -143,15 +177,9 @@ final class AvatarView: MTKView {
         if let r = renderer { r.swing = max(-0.5, min(0.5, r.swing - e.deltaX * 0.02)) }
     }
     override func mouseUp(with e: NSEvent) {
-        if moved, let o = window?.frame.origin { UserDefaults.standard.set(NSStringFromPoint(o), forKey: Prefs.avatarOrigin) }
-        else { AvatarPanel.shared.open() }
+        pressed = false
+        if moved { AvatarPanel.shared.dropped() } else if e.clickCount == 2 { AvatarPanel.shared.open() }
     }
     override func menu(for e: NSEvent) -> NSMenu? { AvatarPanel.shared.menu }
-    override func updateTrackingAreas() {
-        super.updateTrackingAreas()
-        trackingAreas.forEach(removeTrackingArea)
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
-    }
-    override func mouseEntered(with e: NSEvent) { closeButton.isHidden = false }
-    override func mouseExited(with e: NSEvent) { closeButton.isHidden = true }
+    func showClose(_ on: Bool) { closeButton.isHidden = !on }
 }

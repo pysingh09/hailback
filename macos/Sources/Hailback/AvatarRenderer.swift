@@ -106,7 +106,8 @@ enum AvatarLook {
 final class AvatarRenderer: NSObject, MTKViewDelegate {
     let dev: MTLDevice, q: MTLCommandQueue, back, line, eye, front: MTLRenderPipelineState
     var cur = AvatarLook.base, state = AvatarState(), jobsNow = 0.0, tint = AvatarLook.amber, look = CGPoint.zero, lookNow = CGPoint.zero
-    var swing = 0.0, swingNow = 0.0, phase = 0.0, blinkAt = -9.0, nextBlink = 2.0, sac = CGPoint.zero, sacNow = CGPoint.zero, nextSac = 1.0, lively = 1.0, seen = "", dim = 1.0, t = 0.0, last = 0.0
+    var swing = 0.0, swingNow = 0.0, phase = 0.0, blinkAt = -9.0, nextBlink = 2.0, sac = CGPoint.zero, sacNow = CGPoint.zero, nextSac = 1.0, lively = 1.0, seen = "", dim = 1.0, pop = 1.0, t = 0.0, last = 0.0
+    var onFrame: ((Double) -> Void)?  // before each picture: the panel moves the window
     /// nil when this Mac can't draw it (no Metal, or the shader doesn't compile): no avatar, and the app carries on.
     override init() { fatalError("use make()") }
     static func make() -> AvatarRenderer? {
@@ -138,14 +139,14 @@ final class AvatarRenderer: NSObject, MTKViewDelegate {
         let bd = abs(t-blinkAt-0.09), bl = bd < 0.09 ? 0.06+0.94*bd/0.09 : 1, lk = g("look"), hop = g("hop")*mv*abs(sin(t*2.6)), j = g("jit")*mv
         let gx = g("gx")+sacNow.x+lookNow.x*0.24*lk+g("scan")*asin(sin(t*2.4))*0.085+j*sin(t*2.7)*0.10, gy = g("gy")+sacNow.y+lookNow.y*0.18*lk+j*sin(t*1.9)*0.04
         let wv = g("wv")+(0.5-0.5*cos(t*0.75)-g("wv"))*g("knit"), br = sin(t*1.1)*g("br")
-        let a: [Double] = [t,g("eo"),g("ew"),g("lt"),g("la"),g("cr"),gx,gy,g("ti")+sin(t*0.7)*0.025+swingNow+g("hop")*mv*sin(t*2.6)*0.05,g("sc")*(1+br),g("en")*(0.80+0.20*mv)*dim*(1+0.05*sin(t*1.1)),wv,g("re"),g("ri")*mv,g("fl"),g("ha")*0.62*(0.7+0.3*mv)*dim*(1+0.10*sin(t*1.1)),g("pu"),g("as"),jobsNow,phase,sin(t*0.6)*0.015+lookNow.x*0.02*lk,sin(t*1.1)*0.018+hop*0.09-0.02,g("sq")+hop*0.05-br*0.4,tint.0,tint.1,tint.2,bl,gx*0.9,lookNow.x,lookNow.y]
+        let a: [Double] = [t,g("eo"),g("ew"),g("lt"),g("la"),g("cr"),gx,gy,g("ti")+sin(t*0.7)*0.025+swingNow+g("hop")*mv*sin(t*2.6)*0.05,g("sc")*(1+br)*pop,g("en")*(0.80+0.20*mv)*dim*(1+0.05*sin(t*1.1)),wv,g("re"),g("ri")*mv,g("fl"),g("ha")*0.62*(0.7+0.3*mv)*dim*(1+0.10*sin(t*1.1)),g("pu"),g("as"),jobsNow,phase,sin(t*0.6)*0.015+lookNow.x*0.02*lk,sin(t*1.1)*0.018+hop*0.09-0.02,g("sq")+hop*0.05-br*0.4,tint.0,tint.1,tint.2,bl,gx*0.9,lookNow.x,lookNow.y]
         return a.map { Float($0) } }
     func encode(_ pass: MTLRenderPassDescriptor,_ cb: MTLCommandBuffer,_ u: [Float]) {
         let e = cb.makeRenderCommandEncoder(descriptor: pass)!; e.setVertexBytes(u, length: u.count*4, index: 0); e.setFragmentBytes(u, length: u.count*4, index: 0)
         func quad(_ p: MTLRenderPipelineState) { e.setRenderPipelineState(p); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 4) }
         quad(back); e.setRenderPipelineState(line); e.drawPrimitives(type: .triangleStrip, vertexStart: 0, vertexCount: 322, instanceCount: 40); quad(eye); quad(front); e.endEncoding() }
     func mtkView(_ v: MTKView, drawableSizeWillChange s: CGSize) {}
-    func draw(in v: MTKView) { let now = CACurrentMediaTime(), dt = last == 0 ? 0.03 : min(0.1,now-last); last = now
+    func draw(in v: MTKView) { let now = CACurrentMediaTime(), dt = last == 0 ? 0.03 : min(0.1,now-last); last = now; onFrame?(dt)
         if let f = v.window?.frame { let m = NSEvent.mouseLocation; look = CGPoint(x: max(-1,min(1,(m.x-f.midX)/500)), y: max(-1,min(1,(m.y-f.midY)/400))) }
         let u = step(dt)
         guard let p = v.currentRenderPassDescriptor, let d = v.currentDrawable, let cb = q.makeCommandBuffer() else { return }; encode(p,cb,u); cb.present(d); cb.commit() }

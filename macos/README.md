@@ -58,7 +58,10 @@ Turn it on with **Show Avatar** in the menu bar menu or in Settings.
   that failed, a chat that finished, a chat that needs you.
 - **Face and colour:** a feeling Claude sets itself with `tools/feel.py`. The newest one from any chat shows and fades
   over 4 minutes. This needs the hook from `tools/voice_hook.py`; it asks Claude only while the avatar is on screen.
-- Drag to move it, click to open the chat it's reacting to, ✕ or right-click to hide it.
+- **Keeps out of your way:** clicks go through it. The pointer passing by makes it fade; the pointer staying makes it
+  slide to a clear spot, and it comes back about a second after you leave.
+  Turn the moving off in Settings (**Avatar moves out of the pointer's way**); clicks still go through.
+- **Hold ⌥ to grab it:** drag to move it, double-click to open the chat it's reacting to, ✕ or right-click to hide it.
 - Easy on the eyes: it settles within 10 s, is dimmer 20:00-07:00, follows Reduce Motion and stops drawing when covered.
   `tools/test_avatar_mac.sh` checks this.
 

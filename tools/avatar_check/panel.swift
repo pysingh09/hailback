@@ -4,7 +4,7 @@ import AppKit
 
 final class HailbackAPI { static let shared = HailbackAPI(); func avatarChats() async throws -> [AvatarChat] { fed } }
 nonisolated(unsafe) var fed: [AvatarChat] = []
-enum Prefs { static let showAvatar = "showAvatar", avatarOrigin = "avatarOrigin" }
+enum Prefs { static let showAvatar = "showAvatar", avatarOrigin = "avatarOrigin", avatarDodges = "avatarDodges" }
 enum Store { static func log(_ s: String) { print(s) } }
 extension Notification.Name { static let openChat = Notification.Name("hailback.openChat") }
 
@@ -17,6 +17,7 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
         func check(_ ok: Bool, _ what: String) { if !ok { failed += 1; print("FAIL \(what)") } }
         func wait(_ s: Double) { RunLoop.main.run(until: Date() + s) }
         func panel() -> NSPanel? { NSApp.windows.compactMap { $0 as? NSPanel }.first { $0.isVisible && $0.contentView is AvatarView } }
+        var mouse = NSPoint(x: -5000, y: -5000), option = false; a.pointer = { (mouse, option) }
         d.removeObject(forKey: Prefs.avatarOrigin)
         d.set(false, forKey: Prefs.showAvatar); a.sync(); check(panel() == nil, "off: no avatar")
         d.set(true, forKey: Prefs.showAvatar); a.sync(); a.sync(); wait(0.3)
@@ -26,25 +27,38 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
         let main = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 50, height: 50), styleMask: [.titled], backing: .buffered, defer: false); main.orderBack(nil)
         var opened: String?
         NotificationCenter.default.addObserver(forName: .openChat, object: nil, queue: .main) { opened = $0.object as? String }
-        func send(_ t: NSEvent.EventType, _ s: NSPoint) {
+        func send(_ t: NSEvent.EventType, _ s: NSPoint, clicks: Int = 1) {
             p.sendEvent(NSEvent.mouseEvent(with: t, location: p.convertPoint(fromScreen: s), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                                           windowNumber: p.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!)
+                                           windowNumber: p.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!)
         }
         let o = p.frame.origin, c = NSPoint(x: o.x + 100, y: o.y + 100)
-        send(.leftMouseDown, c)
+        check(p.ignoresMouseEvents, "clicks go through it")
+        mouse = c; wait(1.5)
+        check(hypot(p.frame.midX - c.x, p.frame.midY - c.y) >= 150 && p.ignoresMouseEvents, "slides out of the pointer's way: \(p.frame.origin)")
+        check(d.string(forKey: Prefs.avatarOrigin) == nil, "sliding away isn't remembered as its place")
+        mouse = NSPoint(x: -5000, y: -5000); wait(2.5); check(p.frame.origin == o && p.alphaValue > 0.95, "comes back: \(p.frame.origin)")
+        d.set(false, forKey: Prefs.avatarDodges); mouse = c; wait(1)
+        check(p.frame.origin == o && p.alphaValue > 0.95 && p.ignoresMouseEvents, "switched off: stays put, solid, clicks still go through")
+        d.removeObject(forKey: Prefs.avatarDodges)
+        option = true; mouse = c; wait(0.8)
+        check(p.frame.origin == o && !p.ignoresMouseEvents && p.alphaValue > 0.95, "⌥: stays put and can be grabbed")
+        send(.leftMouseDown, c); option = false; wait(0.2); check(!p.ignoresMouseEvents, "still yours if ⌥ goes up mid-drag"); option = true
         for i in 1...10 { send(.leftMouseDragged, NSPoint(x: c.x - 20 * Double(i), y: c.y + 10 * Double(i))) }
         send(.leftMouseUp, NSPoint(x: c.x - 200, y: c.y + 100)); wait(0.2)
         check(p.frame.origin == NSPoint(x: o.x - 200, y: o.y + 100), "drag: moved to \(p.frame.origin) from \(o)")
         check(opened == nil, "a drag doesn't open a chat")
         fed = [AvatarChat(id: "one", state: "done"), AvatarChat(id: "two", state: "approval")]; wait(1.5)
         check(a.state.mood == .need, "follows the server within a second or so")
-        let m = NSPoint(x: p.frame.midX, y: p.frame.midY); send(.leftMouseDown, m); send(.leftMouseUp, m); wait(0.2)
-        check(opened == "two", "click opens the chat that needs you, got \(opened ?? "none")")
+        let m = NSPoint(x: p.frame.midX, y: p.frame.midY); mouse = m; send(.leftMouseDown, m); send(.leftMouseUp, m); wait(0.2)
+        check(opened == nil, "a single click opens nothing")
+        send(.leftMouseDown, m, clicks: 2); send(.leftMouseUp, m, clicks: 2); wait(0.2)
+        check(opened == "two", "double-click opens the chat that needs you, got \(opened ?? "none")")
         check(a.menu.items.map(\.title) == ["Open Chat", "Hide Avatar"], "menu")
         let v = p.contentView!
-        v.mouseEntered(with: NSEvent()); let b = v.subviews.compactMap { $0 as? NSButton }.first
-        check(b != nil && b?.isHidden == false && v.hitTest(NSPoint(x: b!.frame.midX, y: b!.frame.midY)) === b, "✕ shows under the pointer")
+        let b = v.subviews.compactMap { $0 as? NSButton }.first
+        check(b != nil && b?.isHidden == false && v.hitTest(NSPoint(x: b!.frame.midX, y: b!.frame.midY)) === b, "✕ shows while ⌥ is held")
         b?.performClick(nil); wait(0.2)
+        option = false; mouse = NSPoint(x: -5000, y: -5000)
         check(panel() == nil && !d.bool(forKey: Prefs.showAvatar), "✕ hides it and turns the switch off")
         d.set(true, forKey: Prefs.showAvatar); a.sync(); wait(0.2)
         check(panel()?.frame.origin == NSPoint(x: o.x - 200, y: o.y + 100), "comes back where you left it")

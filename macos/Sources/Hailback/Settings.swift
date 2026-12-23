@@ -11,6 +11,7 @@ enum Prefs {
     static let menuBar = "showMenuBar"
     static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
     static let avatarOrigin = "avatarOrigin"    // where you dragged it
+    static let avatarDodges = "avatarDodges"    // it keeps out of the pointer's way
     static let dockBadge = "dockBadge"
     static let dockBounce = "dockBounce"
     static let refreshSec = "refreshSec"
@@ -52,7 +53,7 @@ enum Prefs {
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
-            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, showAvatar: false, dockBadge: true, dockBounce: true, refreshSec: 2.0,
+            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, showAvatar: false, avatarDodges: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
             showStrip: true, nextBar: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8, healthAlerts: "critical",
@@ -134,6 +135,7 @@ private struct GeneralTab: View {
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.showAvatar) private var showAvatar = false
+    @AppStorage(Prefs.avatarDodges) private var avatarDodges = true
     @AppStorage(Prefs.dockBadge) private var dockBadge = true
     @AppStorage(Prefs.dockBounce) private var dockBounce = true
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -155,7 +157,9 @@ private struct GeneralTab: View {
                     .onChange(of: hotkeyOn) { _, on in on ? HotKey.shared.register() : HotKey.shared.unregister() }
                 Toggle("Show in the menu bar", isOn: $menuBar)
                 Toggle("Show the avatar", isOn: $showAvatar)
-                    .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Drag it anywhere; click it to open the chat it's reacting to.")
+                    .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Clicks go through it. Hold ⌥ to grab it: drag it anywhere, double-click to open the chat it's reacting to.")
+                Toggle("Avatar moves out of the pointer's way", isOn: $avatarDodges).disabled(!showAvatar)
+                    .help("It fades as the pointer passes and slides aside if you stay. Off: it stays where you put it; clicks still go through it.")
                 Toggle("Dock icon shows how many chats need you", isOn: $dockBadge)
                 Toggle("Dock icon bounces once when a chat starts needing you", isOn: $dockBounce)
             }
