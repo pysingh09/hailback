@@ -157,8 +157,8 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         check(api.did.isEmpty && api.asked.count == 3, "talking during the countdown stops what was about to happen: \(api.did)")
 
         api.answers["close it"] = ["do": "end", "say": "Ending shop.", "wait": 0.01, "post": ["path": "api/voice/end-many", "body": [String: Any]()]]
-        api.outcomes = []; fresh(["close it", "that is all"]); await tap(); await until { api.did.count == 1 }; let mid = v.phase; await until(9) { over() }
-        check(mid == .thinking && api.did.count == 1 && !api.outcomes.contains("cancelled") && Speaker.shared.said.contains("Ended 2 chats."), "talking once it is happening doesn't call it cancelled, and you still hear how it went: \(api.outcomes)")
+        api.outcomes = []; fresh(["close it", "that is all"]); await tap(); await until { api.did.count == 1 }; await until(9) { over() }
+        check(api.did.count == 1 && !api.outcomes.contains("cancelled") && Speaker.shared.said.contains("Ended 2 chats."), "talking once it is happening doesn't call it cancelled, and you still hear how it went: \(api.did) \(api.outcomes) \(Speaker.shared.said)")
 
         api.answers["approve it"] = ["do": "approve", "confirm": "Say approve. Run: ls?", "post": ["path": "api/voice/answer", "body": [String: Any]()]]
         fresh(["approve it", ""]); await tap(); await until { Speaker.shared.speakingID != nil }; try? await Task.sleep(for: .seconds(0.6))

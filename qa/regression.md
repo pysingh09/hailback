@@ -72,3 +72,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - Talking over an answer (natural voice, speakers on): it goes quiet at once, hears the whole sentence and acts on it, and never answers itself. A cough only makes it pause. Talking during a countdown cancels it. While it reads out an approval it does not listen.
 - Voice: after "tell <chat> to <long job>" or "tell me when <working chat> is done", stay silent: the panel shrinks to "Waiting for <chat>", the microphone closes, and the result is read out when it is there, however long that takes; then it listens again.
 - Voice: "no worries, I'll continue later, for now close this chat" closes it at once; "I already answered" or an annoyed reply makes it do what you asked before; "open <chat> and see what is pending" opens it and answers aloud.
+- Read aloud: tables, headings and quoted blocks (lines starting with ">") are left out of the short version.

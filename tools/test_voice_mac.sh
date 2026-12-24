@@ -9,4 +9,4 @@ for n in 1 2 3 4; do
   mkdir "$out/home$n"; (CFFIXED_USER_HOME="$out/home$n" "$out/talk" $n > "$out/$n" 2>&1; echo $? > "$out/$n.rc") &
 done
 wait; cat "$out/1" "$out/2" "$out/3" "$out/4"
-[ "$(cat "$out"/*.rc | sort -u)" = 0 ]
+if [ "$(cat "$out"/*.rc | sort -u)" = 0 ]; then exit 0; else exit 1; fi  # said outright: the old sh of macOS loses it to the trap

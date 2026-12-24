@@ -163,7 +163,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
         // tables and section headings are noise in a short summary
         let body = md.split(separator: "\n", omittingEmptySubsequences: false).filter { l in
             let t = l.trimmingCharacters(in: .whitespaces)
-            return !t.hasPrefix("|") && !t.hasPrefix("#")
+            return !t.hasPrefix("|") && !t.hasPrefix("#") && !t.hasPrefix(">")  // nor quoted notes above the answer
                 && !(t.hasPrefix("**") && (t.hasSuffix("**") || t.hasSuffix("**:")) && t.count < 60)
         }.joined(separator: "\n")
         let sentences = chunks(plain(body)).joined(separator: " ").sentences()
