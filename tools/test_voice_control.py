@@ -201,8 +201,7 @@ if os.name != "nt":
     ok = fake("print(json.dumps({'type': 'result', 'result': 'hi', 'usage': {'output_tokens': 3}}), flush=True)")
     assert ok("x") == "hi" and ok("y") == "hi" and ok.turns == 2 and ok.tokens == 6
     ok.stop()
-    v.TIMEOUT = 0.6
-    for body, words in (("time.sleep(5)", "too long"), ("sys.exit(1)", "stopped")):
+    for body, words, v.TIMEOUT in (("time.sleep(30)", "too long", 0.6), ("sys.exit(1)", "stopped", 20)):  # 20: a busy computer starts it slowly
         c = fake(body)
         try:
             c("x")
@@ -296,13 +295,16 @@ with tempfile.TemporaryDirectory() as d:
              ([you, say(text("This deletes all orders.")), say(tool), result, say(text("Go on?"))], False),
              ([you, say(text("This deletes all orders.")), say(text("Go on?"))], False),
              ([you, say(text("This keeps all orders.")), say(text("Go on?"))], False),
+             ([you, say(text("This deletes\u2028all orders.")), say(text("Go on?"))], False),
+             ([you, say(text("<system-reminder> This deletes all orders."), text("Go on?"))], False),
+             ([you, "{broken", say(text("Go on?"))], False),
              ([say(text("Go on?"))], False), ([say(text("Go on?")), you], False)]
     for i, (entries, whole) in enumerate(cases):
         sid = f"{i:08x}-2222-3333-4444-555555555555"
-        with open(os.path.join(d, "p", sid + ".jsonl"), "w") as f:
-            f.write("".join(json.dumps(e) + "\n" for e in entries))
+        with open(os.path.join(d, "p", sid + ".jsonl"), "w", encoding="utf-8") as f:
+            f.write("".join((e if isinstance(e, str) else json.dumps(e, ensure_ascii=False)) + "\n" for e in entries))
         got = server.transcript_info(sid)
         assert got["reply_whole"] is whole, entries
         ids.add(v.view({"session_id": A, "last_reply": got["last_reply"], "reply_whole": whole, "reply_id": got["reply_id"]}))
-    assert len(ids) == 8, len(ids)  # same last line, other text before it: another fingerprint
+    assert len(ids) == 11, len(ids)  # same last line, other text before it: another fingerprint
 print("whole or partial reply: ok")

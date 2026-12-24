@@ -379,7 +379,7 @@ def transcript_info(session_id):
         info.update(last_prompt="", last_reply="", last_tool="", choices=[], pending_tool=None)
         with open(path, "rb") as f:
             f.seek(max(0, st.st_size - window))
-            lines = f.read().decode("utf-8", "ignore").splitlines()
+            lines = f.read().decode("utf-8", "replace").split("\n")  # not splitlines(): a reply can hold U+2028
         _scan(lines, info)
         if info["last_prompt"] or window >= st.st_size:
             break
@@ -694,6 +694,8 @@ def _scan(lines, info):
         try:
             e = json.loads(line)
         except Exception:
+            if line.strip() and not info["last_prompt"]:
+                said.append(line)  # unreadable: then last_reply isn't known to be all of it
             continue
         msg = e.get("message") or {}
         if e.get("type") == "assistant":
@@ -711,8 +713,10 @@ def _scan(lines, info):
                                 for q in (b.get("input") or {}).get("questions") or []]
                         info["pending_tool"] = pt
                         break
-            if not info["last_prompt"] and (t := _text_of(content).strip()):
-                said.append(t)
+            # every text block, also the ones _text_of leaves out
+            t = content if isinstance(content, str) else " ".join(str(b.get("text")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+            if t.strip() and not info["last_prompt"]:
+                said.append(t.strip())
             if not info["last_tool"] and not info["last_reply"]:
                 for b in reversed(content if isinstance(content, list) else []):
                     if isinstance(b, dict) and b.get("type") == "tool_use":
