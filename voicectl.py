@@ -120,8 +120,28 @@ def _say(do, text, sid=None):
 
 
 # Claude also reads text from the chats, so for these two your own words have to sound like it; otherwise it asks first.
-MEANT = {"approve": r"approv|allow|accept|yes|yeah|yep|ok|sure|go ahead|go for it|do it|run|let it|proceed|confirm|permit|grant",
-         "end": r"\bend|clos|terminat|kill|finish|remov|delet|shut|exit|quit|get rid|clear|clean|done with"}
+MEANT = {"approve that": r"\b(?:approved?|allow|accept|permit|grant)\b",  # a chat that isn't open: a loose "yes" or "run" could be about anything
+         "approve": r"\b(?:approved?|allow|accept|yes|yeah|yep|ok|okay|sure|go ahead|go for it|do it|run|let it|proceed|confirm|permit|grant)\b",
+         "end": r"\b(?:end|close|terminate|terminator|kill|finish|remove|delete|shut|exit|quit|get rid|clear|clean|done with)\b"}
+UNSURE = r"\b(?:not|no|never|stop|wait|hold on|cancel)\b|^\W*(?:what|why|when|who|which|how|is|are|was|does|did|should|shall|would)\b"
+NUMBERS = ("one first 1", "two second 2", "three third 3", "four fourth 4", "five fifth 5", "six sixth 6", "seven seventh 7", "eight eighth 8", "nine ninth 9")
+
+
+def meant(kind, heard):
+    """Your own words say approve / end, as whole words, and aren't a "don't", a "wait" or a question."""
+    h = _plain(heard)
+    return bool(re.search(MEANT[kind], h)) and not re.search(UNSURE, h)
+
+
+def picked(option, labels, heard):
+    """You named this option yourself: by its number, or by its words and no other option's."""
+    said, h = re.findall(r"[^\W_]+", _plain(heard)), _plain(heard)
+    if re.search(UNSURE, h) or not 1 <= option <= len(labels):
+        return False
+    numbers = {n for n, words in enumerate(NUMBERS, 1) if set(words.split()) & set(said)}
+    if len(numbers) > 1 and "1" not in said and "first" not in said:
+        numbers.discard(1)  # "the second one"
+    return numbers == {option} if numbers else named(labels, heard) == option - 1
 
 
 LIMITS = r"\b(?:not|never|except|only|without|unless|until)\b"
@@ -221,12 +241,16 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
                 "post": {"path": "api/new", "body": {"path": path, "prompt": text, "agent": "claude-code", "terminal_tab": False}}}
         tails = [re.split(r"[\\/]", p.rstrip("\\/"))[-1].replace("~", "home") for p in folders]
         i = named(tails, heard)
-        meant = not d.get("folder") or (i is not None and folders[i] == path)  # you said that folder, or none at all
-        return trust and meant and _go({**out, "text": text}, f"Starting a new chat in {_place(path)}.", text, heard, warn) or out
-    sounds = lambda k: trust and re.search(MEANT[k], heard, re.I)
+        yours = not d.get("folder") or (i is not None and folders[i] == path)  # you said that folder, or none at all
+        return trust and yours and _go({**out, "text": text}, f"Starting a new chat in {_place(path)}.", text, heard, warn) or out
+    sounds = lambda k: trust and meant(k, heard)
     if do == "end" and isinstance(d.get("chats"), list) and len(d["chats"]) > 1:
         out = _end_many([ids[c] for c in dict.fromkeys(x for x in d["chats"] if isinstance(x, str)) if c in ids])
-        return _go(out, out["confirm"].replace("End ", "Ending ", 1).replace("?", ".", 1)) if out["confirm"] and sounds("end") else out
+        ends = {c["sid"] for c in out["post"]["body"]["chats"]} if out["post"] else set()
+        # all of them, in your words: "all", "both", "the finished ones", or each by its name
+        covers = re.search(r"\b(?:all|both|every|everything|finished|completed|done)\b", heard, re.I) or all(
+            named([title(c)], heard) == 0 for c in ss if c["session_id"] in ends)
+        return _go(out, out["confirm"].replace("End ", "Ending ", 1).replace("?", ".", 1)) if out["confirm"] and sounds("end") and covers else out
     if do == "end" and not s and isinstance(d.get("chats"), list) and len(d["chats"]) == 1:
         s = ids.get(d["chats"][0]) if isinstance(d["chats"][0], str) else None
     if not s:
@@ -253,8 +277,13 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         return _go(out, f"Ending {name}.", warn=busy.strip(), here=True) if sounds("end") else out
     if do in ("approve", "deny", "choose"):
         out = _answer(do, d.get("option"), s, sid, name, look(s))
-        if not trust or not out["confirm"] or (do == "approve" and not sounds("approve")):
+        if not trust or not out["confirm"] or (do == "approve" and not sounds("approve" if sid == open_sid else "approve that")):
             return out
+        if do == "choose":
+            pt = s.get("pending_tool") or {}
+            labels = (pt.get("screen_menu") or {}).get("options") or [o["label"] for o in (pt.get("questions") or [{}])[0].get("options") or []]
+            if not picked(d["option"], labels, heard):
+                return out
         line = out["confirm"].replace("Allow this in ", "Allowing in ", 1).replace("Say no to this in ", "Saying no in ", 1).replace("Pick ", "Picking ", 1)
         return _go(out, line.replace(f"in {name}? ", f"in {name}: ", 1).rstrip("?.") + ".")
     # send

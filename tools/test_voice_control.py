@@ -169,6 +169,18 @@ assert go("new chat", {"do": "new", "folder": None}, folders=PLACES)["post"]["bo
 assert "home folder" in go("new chat at home", {"do": "new", "folder": "f2"}, folders=PLACES)["confirm"]
 assert nothing(go("new chat in x", {"do": "new", "folder": "/etc"}, folders=PLACES)) and nothing(go("new chat", {"do": "new"}, open_sid=""))
 
+# your own words have to say it: whole words, and no "don't", "wait" or question
+for h in ("don't run it", "do not approve that", "wait", "should I allow it?", "what is the token", "no", "is it ok"):
+    assert go(h, {"do": "approve", "chat": "c2"}, trust=True)["confirm"], h
+for h in ("Approve it.", "allow the api one"):
+    assert not go(h, {"do": "approve", "chat": "c2"}, trust=True)["confirm"], h
+for h in ("yes", "okay go ahead"):                                               # only for the chat you have open
+    assert go(h, {"do": "approve", "chat": "c2"}, trust=True)["confirm"], h
+    assert not go(h, {"do": "approve", "chat": "c2"}, trust=True, open_sid=B)["confirm"], h
+assert go("don't end docs", {"do": "end", "chat": "c3"}, trust=True)["confirm"] and go("docs is trending", {"do": "end", "chat": "c3"}, trust=True)["confirm"]
+assert v.picked(2, ["Blue", "Red"], "red") and v.picked(2, ["Blue", "Red"], "the second one") and v.picked(2, ["Blue", "Red"], "number two")
+assert not v.picked(1, ["Blue", "Red"], "red") and not v.picked(2, ["Blue", "Red"], "not red") and not v.picked(1, ["Blue", "Red"], "whatever you think")
+
 # not sure: a chat or folder you didn't name, or a message that lost its "don't"
 assert go("write about winter", {"do": "send", "chat": "c3", "text": "write about winter"}, trust=True)["confirm"]
 assert go("tell docs to check it but don't deploy", {"do": "send", "chat": "c3", "text": "check it"}, trust=True)["confirm"]
@@ -186,6 +198,9 @@ assert r["confirm"].startswith("End 2 chats: storefront and blog? I'm leaving do
 assert r["post"] == {"path": "api/voice/end-many", "body": {"chats": [{"sid": A, "view": v.view(d1)}, {"sid": B, "view": v.view(d2)}]}}
 assert nothing(go("end both", {"do": "end", "chats": ["c3", "c4"]}, ss=four)) and "docs" in go("end it", {"do": "end", "chats": ["c3"]}, ss=four)["confirm"]
 assert nothing(go("end all", {"do": "end", "chats": []}, ss=four)) and nothing(go("end all", {"do": "end", "chats": ["x", "y"]}, ss=four))
+
+assert go("close it", {"do": "end", "chats": ["c1", "c2"]}, ss=four, trust=True)["confirm"]                       # you said one, not these two
+assert not go("close storefront and blog", {"do": "end", "chats": ["c1", "c2"]}, ss=four, trust=True)["confirm"]
 
 # approving: our words, the exact request, never "don't ask again"
 r = go("approve it", {"do": "approve", "chat": "c2", "text": "it only runs tests"})
