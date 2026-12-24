@@ -3,7 +3,7 @@
 Claude works out which chat you mean and what you want. This file decides whether that may happen: it only accepts
 known actions on listed chats, sends your words and not Claude's, and asks before anything that approves or sends.
 Claude runs headless through your own Claude Code login, with no tools; it only sees text."""
-import difflib, json, os, queue, re, shutil, subprocess, threading, time
+import difflib, json, os, queue, re, shutil, subprocess, threading, time, unicodedata
 from hashlib import sha256
 
 ACTIONS = ("yes", "no", "open", "send", "approve", "deny", "choose", "interrupt", "end", "new", "main", "answer", "ask", "next", "stop", "bye", "wait", "none")
@@ -134,7 +134,11 @@ def _sounds(w, h):
 def plain_message(text):
     """Only words for a chat to read: a first ! would run a shell command there, / a command of Claude Code, # writes to
     its memory, and control characters press keys."""
-    return re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", text).strip().lstrip("!/# \u00a0").strip()
+    text = re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", text)
+    i = 0  # signs, and every kind of space or invisible character, in any order
+    while i < len(text) and (text[i] in "!/#" or unicodedata.category(text[i])[0] in "ZC"):
+        i += 1
+    return text[i:].strip()
 
 
 def added_words(text, heard):

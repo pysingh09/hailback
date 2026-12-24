@@ -75,3 +75,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - Read aloud: tables, headings and quoted blocks (lines starting with ">") are left out of the short version.
 - Voice: a message can't start with !, / or #; "enable" is never sent as "disable" (nor include/exclude, on/off, fifteen/fifty); a job for the main chat counts down 3 seconds when the microphone was open by itself, and asks when `voice_trust` is off.
 - Voice panel: give two tasks (also to the same chat): both are listed in your words, with the chat under them, a running time and "2 working" above them; one that asks for something turns amber, a finished one shows a check and disappears after 8 seconds. A click opens the chat. Ending the conversation clears the list.
+- Voice: no kind of space or invisible character between or before !, / and # lets a message start with one of them.

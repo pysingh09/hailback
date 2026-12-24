@@ -637,6 +637,11 @@ assert _send("reply to Murtaza", "reply to Murtaja") == "reply to Murtaza"      
 _mn = lambda p: '{"do":"main"}'
 assert v.decide("review it all", A, [shop], None, _mn)["confirm"] and v.decide("review it all", A, [shop], None, _mn, trust=True, open_mic=True)["wait"] == 3.0
 assert "wait" not in v.decide("review it all", A, [shop], None, _mn, trust=True) and v.decide("/clear", A, [shop], None, _mn, trust=True)["post"]["body"]["text"] == "clear"
+for sp in "\u2003", "\u00a0", "\u200b", "\u200e", "\u2060", "\ufeff", "\u3000", "\u2028", "\x1b":  # no kind of space hides a sign
+    for sign in "!/#":
+        for t in (f"{sign}{sp}{sign}ls", f"{sp}{sign}{sp}{sign}{sp}{sign}ls", f"{sp}{sign}ls"):
+            assert v.plain_message(t) == "ls", ascii(t)
+assert v.plain_message("!\u2003 / ") == "" and v.plain_message("fix a/b #3!") == "fix a/b #3!"
 print("plain messages: ok")
 
 assert v.meant("end", "No worries, for now we can exit and close this chat") and not v.meant("end", "no, don't close this chat")

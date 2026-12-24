@@ -107,7 +107,7 @@ def wait(cid, minutes):
 def plain(text):
     """Only words for the chat to read: a first ! runs a shell command there, / a command of Claude Code, # writes to its memory."""
     text = text.strip()
-    if not text or text[0] in "!/#" or any(ord(c) < 32 and c not in "\n\t" or ord(c) == 127 for c in text):
+    if not text or text[0] in "!/#" or not text[0].isprintable() or any(ord(c) < 32 and c not in "\n\t" or ord(c) == 127 for c in text):
         sys.exit("Only plain messages can be sent from here: no text that starts with !, / or #, and no control characters.")
     return text
 
