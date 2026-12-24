@@ -68,10 +68,10 @@ Talk to Hailback from any app. Off by default: turn on **Settings â†’ General â†
   The conversation stays open while one is running, with the microphone closed, and reads out the result. "Tell me when the
   API chat is done" does the same for work that was already running.
 - **Closing a chat** ("I'll continue later, close it for now") keeps it saved, so you can continue it later.
-- **It asks for a yes** before it sends a message, approves, ends or starts a chat. Opening a chat, stopping the work in the
-  chat you have open and passing your words to the main chat happen straight away. With
-  `voice_trust` on (see [Setup](../docs/SETUP.md#voice-control-mac-app)) clear requests go ahead without one; endings and approvals are said
-  first with a few seconds to stop them: **Escape**, or **Stop** on the panel.
+- **It asks for a yes** before it sends a message, passes your words to the main chat, approves, ends or starts a chat. Opening
+  a chat and stopping the work in the chat you have open happen straight away. With
+  `voice_trust` on (see [Setup](../docs/SETUP.md#voice-control-mac-app)) clear requests go ahead without one; endings, approvals and, in a
+  continuing conversation, jobs for the main chat are said first with a few seconds to stop them: **Escape**, or **Stop** on the panel.
 - **Voice history** (off by default): what it heard and answered, as text on this Mac, with Copy and Clear. Never sound, and
   never the command of an approval.
 
