@@ -41,7 +41,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${version}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Dictate a message into a chat (the mic button); the recording is turned into text on this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Dictate into a chat (the mic button) or talk to Hailback (while you hold its key); your speech is turned into text on this Mac.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST

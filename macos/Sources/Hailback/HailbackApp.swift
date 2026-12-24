@@ -22,6 +22,14 @@ struct HailbackApp: App {
                     if let sid = n.object as? String { store.selected = sid }
                 }
                 .onReceive(NotificationCenter.default.publisher(for: .jumpToNeedsYou)) { _ in store.jumpToNeedsYou() }
+                .onAppear { VoiceControl.shared.store = store }
+                .onChange(of: store.selected, initial: true) { _, sid in OpenChatLog.note(sid: sid, front: NSApp.isActive) }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    OpenChatLog.note(sid: store.selected, front: true)
+                }
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+                    OpenChatLog.note(sid: store.selected, front: false)
+                }
                 .modifier(FullScreenToolbar())
         }
         .commands {
@@ -85,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
             NotificationCenter.default.post(name: .jumpToNeedsYou, object: nil)
         }
         if UserDefaults.standard.bool(forKey: Prefs.hotkeyOn) { HotKey.shared.register() }
+        VoiceControl.shared.sync()
         Prefs.watchFullScreen()
         Health.shared.start()
     }
@@ -105,16 +114,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
                 if id == "reply" {
                     res = text.isEmpty ? ["ok": true] : try? await HailbackAPI.shared.post("api/send", ["tty": tty, "text": text])
                 } else if id.hasPrefix("key:") {
-                    res = try? await HailbackAPI.shared.post("api/key", ["sid": sid, "key": String(id.dropFirst(4))])
+                    res = try? await HailbackAPI.shared.post("api/key", ["sid": sid, "key": String(id.dropFirst(4)), "print": info["print"] as? String ?? ""])
                 } else {
-                    res = try? await HailbackAPI.shared.post("api/screen-choose", ["sid": sid, "index": Int(id.dropFirst(7)) ?? 0])
+                    res = try? await HailbackAPI.shared.post("api/screen-choose", ["sid": sid, "index": Int(id.dropFirst(7)) ?? 0, "print": info["print"] as? String ?? ""])
                 }
                 let ok = (res?["ok"] as? Bool) == true
                 Store.log("notification action \(id) for \(sid.prefix(8)): \(ok ? "ok" : res?["error"] as? String ?? "no answer")")
                 if !ok {
                     let n = UNMutableNotificationContent()
                     n.title = "Not sent"
-                    n.body = res?["error"] as? String ?? "No answer from Hailback. Open the chat and try there."
+                    n.body = (res?["error"] as? String).map { $0 == "changed" ? "It's asking something else now. Open the chat and check." : $0 } ?? "No answer from Hailback. Open the chat and try there."
                     n.userInfo = ["sid": sid]
                     try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: n, trigger: nil))
                 }

@@ -156,7 +156,7 @@ final class AvatarPanel: NSObject {
     }
 }
 
-/// While you hold ⌥: drag to move, double-click to open, right-click for the menu, ✕ to hide.
+/// While you hold ⌥: press and hold to talk (voice control), drag to move, double-click to open, right-click for the menu, ✕ to hide.
 final class AvatarView: MTKView {
     weak var renderer: AvatarRenderer?
     private var from = NSPoint.zero, origin = NSPoint.zero, moved = false
@@ -175,16 +175,28 @@ final class AvatarView: MTKView {
         if let w = window { renderer?.day = AvatarPanel.isDay(w) }
     }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
-    override func mouseDown(with e: NSEvent) { from = screenPoint(e); origin = window?.frame.origin ?? .zero; moved = false; pressed = true }
+    private var talking = false
+    override func mouseDown(with e: NSEvent) {
+        from = screenPoint(e); origin = window?.frame.origin ?? .zero; moved = false; pressed = true; presses += 1
+        guard VoiceControl.on, e.clickCount == 1 else { return }
+        let me = presses
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { [weak self] in  // held still: talk, like the key
+            guard let self, self.pressed, !self.moved, self.presses == me else { return }
+            self.talking = true; VoiceControl.shared.press()
+        }
+    }
+    private var presses = 0
     override func mouseDragged(with e: NSEvent) {
         let p = screenPoint(e)
         if hypot(p.x - from.x, p.y - from.y) > 3 { moved = true }
         guard moved else { return }
+        if talking { talking = false; VoiceControl.shared.cancel() }  // moving it, not talking
         window?.setFrameOrigin(NSPoint(x: origin.x + p.x - from.x, y: origin.y + p.y - from.y))
         if let r = renderer { r.swing = max(-0.5, min(0.5, r.swing - e.deltaX * 0.02)) }
     }
     override func mouseUp(with e: NSEvent) {
         pressed = false
+        if talking { talking = false; VoiceControl.shared.release(); return }
         if moved { AvatarPanel.shared.dropped() } else if e.clickCount == 2 { AvatarPanel.shared.open() }
     }
     override func menu(for e: NSEvent) -> NSMenu? { AvatarPanel.shared.menu }

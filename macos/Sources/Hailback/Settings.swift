@@ -10,6 +10,8 @@ enum Prefs {
     static let hotkeyOn = "hotkeyOn"
     static let menuBar = "showMenuBar"
     static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
+    static let voiceControl = "voiceControl"    // hold ⌥` to talk; off until you turn it on
+    static let recordOpenChat = "recordOpenChat"  // off; see OpenChatLog
     static let avatarOrigin = "avatarOrigin"    // where you dragged it
     static let avatarDodges = "avatarDodges"    // it keeps out of the pointer's way
     static let dockBadge = "dockBadge"
@@ -176,6 +178,8 @@ struct SettingsView: View {
 private struct GeneralTab: View {
     @AppStorage(Prefs.serverURL) private var server = "http://127.0.0.1:7788"
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
+    @AppStorage(Prefs.voiceControl) private var voiceControl = false
+    @State private var talkKeyTaken = false
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.showAvatar) private var showAvatar = false
     @AppStorage(Prefs.avatarDodges) private var avatarDodges = true
@@ -197,7 +201,11 @@ private struct GeneralTab: View {
             Card("Startup and access") {
                 Toggle("Open Hailback at login", isOn: $atLogin).onChange(of: atLogin) { _, on in setLogin(on) }
                 Toggle("⌥Space brings Hailback forward (on the chat that needs you)", isOn: $hotkeyOn)
-                    .onChange(of: hotkeyOn) { _, on in on ? HotKey.shared.register() : HotKey.shared.unregister() }
+                    .onChange(of: hotkeyOn) { _, on in if on { HotKey.shared.register() } else { HotKey.shared.unregister() } }
+                Toggle("Hold ⌥` to talk to Hailback", isOn: $voiceControl)
+                    .onChange(of: voiceControl) { _, _ in talkKeyTaken = !VoiceControl.shared.sync() }
+                    .help("Hold the key (above Tab), say what you want in any chat, let go. The microphone is on only while you hold it. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also hold ⌥ and press it.")
+                if talkKeyTaken { Text("Another app is using ⌥`, so Hailback can't.").font(.caption).foregroundStyle(.red) }
                 Toggle("Show in the menu bar", isOn: $menuBar)
                 Toggle("Show the avatar", isOn: $showAvatar)
                     .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Clicks go through it. Hold ⌥ to grab it: drag it anywhere, double-click to open the chat it's reacting to.")
@@ -396,25 +404,38 @@ private struct TerminalTab: View {
     }
 }
 
-/// ⌥Space from anywhere (Carbon hot key: no Accessibility permission needed).
+/// A key that works in every app (Carbon hot key: no Accessibility permission needed), with press and release.
 final class HotKey {
-    static let shared = HotKey()
+    static let shared = HotKey(1, kVK_Space, optionKey)        // brings Hailback forward
+    static let talk = HotKey(2, kVK_ANSI_Grave, optionKey)     // hold to talk (VoiceControl)
+    static let escape = HotKey(3, kVK_Escape, 0)               // only while a spoken message is about to go
     var onPress: (() -> Void)?
+    var onRelease: (() -> Void)?
+    private let id: UInt32, key: Int, mods: Int
     private var ref: EventHotKeyRef?
-    private var installed = false
+    private static var installed = false
 
-    func register() {
-        guard ref == nil else { return }
-        if !installed {
-            var spec = EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32(kEventHotKeyPressed))
-            InstallEventHandler(GetApplicationEventTarget(), { _, _, _ -> OSStatus in
-                DispatchQueue.main.async { HotKey.shared.onPress?() }
+    private init(_ id: UInt32, _ key: Int, _ mods: Int) { self.id = id; self.key = key; self.mods = mods }
+
+    /// False when macOS doesn't give Hailback the key.
+    @discardableResult
+    func register() -> Bool {
+        guard ref == nil else { return true }
+        if !Self.installed {
+            let spec = [kEventHotKeyPressed, kEventHotKeyReleased].map { EventTypeSpec(eventClass: OSType(kEventClassKeyboard), eventKind: UInt32($0)) }
+            InstallEventHandler(GetApplicationEventTarget(), { _, e, _ -> OSStatus in
+                var id = EventHotKeyID()
+                GetEventParameter(e, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID), nil, MemoryLayout<EventHotKeyID>.size, nil, &id)
+                let down = GetEventKind(e) == UInt32(kEventHotKeyPressed), n = id.id
+                DispatchQueue.main.async {
+                    guard let k = [HotKey.shared, .talk, .escape].first(where: { $0.id == n }) else { return }
+                    if down { k.onPress?() } else { k.onRelease?() }
+                }
                 return noErr
-            }, 1, &spec, nil, nil)
-            installed = true
+            }, spec.count, spec, nil, nil)
+            Self.installed = true
         }
-        let id = EventHotKeyID(signature: OSType(0x48424B31), id: 1)  // "HBK1"
-        RegisterEventHotKey(UInt32(kVK_Space), UInt32(optionKey), id, GetApplicationEventTarget(), 0, &ref)
+        return RegisterEventHotKey(UInt32(key), UInt32(mods), EventHotKeyID(signature: OSType(0x48424B31), id: id), GetApplicationEventTarget(), 0, &ref) == noErr  // "HBK1"
     }
 
     func unregister() {

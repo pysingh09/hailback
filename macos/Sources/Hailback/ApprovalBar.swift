@@ -67,11 +67,11 @@ struct ApprovalBar: View {
         Task {
             let r: [String: Any]?
             switch a {
-            case .choose(let i): r = try? await HailbackAPI.shared.post("api/screen-choose", ["sid": session.id, "index": i])
-            case .key(let n): r = try? await HailbackAPI.shared.post("api/key", ["sid": session.id, "key": String(n)])
+            case .choose(let i): r = try? await HailbackAPI.shared.post("api/screen-choose", ["sid": session.id, "index": i, "print": session.pending_print ?? ""])
+            case .key(let n): r = try? await HailbackAPI.shared.post("api/key", ["sid": session.id, "key": String(n), "print": session.pending_print ?? ""])
             }
             busy = false
-            if (r?["ok"] as? Bool) != true { note = "Not answered: \(r?["error"] as? String ?? "no answer from the server")" }
+            if (r?["ok"] as? Bool) != true { note = r?["error"] as? String == "changed" ? "It's asking something else now: check and answer again" : "Not answered: \(r?["error"] as? String ?? "no answer from the server")" }
         }
     }
 }

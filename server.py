@@ -15,6 +15,7 @@ import glob, json, os, re, secrets, signal, subprocess, sys, time
 from hashlib import sha256
 from ssl import SSLSocket
 import feelings
+import voicectl
 import providers
 import tmuxctl
 import commands
@@ -701,7 +702,7 @@ def _scan(lines, info):
                 seen_assistant = True
                 for b in reversed(content if isinstance(content, list) else []):
                     if isinstance(b, dict) and b.get("type") == "tool_use":
-                        pt = {"name": b.get("name", ""), "brief": _tool_brief(b)}
+                        pt = {"id": b.get("id", ""), "name": b.get("name", ""), "brief": _tool_brief(b)}
                         if b.get("name") == "AskUserQuestion":
                             pt["questions"] = [
                                 {"question": q.get("question", ""), "multi": bool(q.get("multiSelect")),
@@ -855,6 +856,124 @@ _sess_cache = {"t": 0.0, "v": None}
 _sess_lock = __import__("threading").Lock()
 
 
+def pending_print(s):
+    """A short fingerprint of what this chat is asking right now, "" when it asks nothing. An answer that carries it
+    counts only while the same request is still open (answer_key, answer_menu)."""
+    pt = (s or {}).get("pending_tool")
+    if not pt or s.get("state") != "approval":
+        return ""
+    menu = pt.get("screen_menu") or {}
+    what = [s.get("session_id"), pt.get("id", ""), pt.get("name", ""), pt.get("brief", ""), pt.get("questions"),
+            menu.get("question"), menu.get("options")]  # not which option is highlighted: that moves by itself
+    return sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _still_asked(sid, seen):
+    """Is the request the answer is for still the one on screen? No fingerprint (an older app) = not checked."""
+    if not seen:
+        return True
+    invalidate_sessions()  # not the list from a second ago
+    return pending_print(_session_of(sid)) == seen
+
+
+def answer_key(sid, key, seen=""):
+    if not _still_asked(sid, seen):
+        return "changed"
+    s = _session_of(sid) or {}
+    pt = s.get("pending_tool") or {}
+    if key == "3" and s.get("agent") == "claude-code" and s.get("state") == "approval" and pt.get("name") \
+            and not pt.get("questions") and not pt.get("screen_menu"):
+        # the apps' No button. On screen No can be 2, 3 or 4, and 3 can be "Yes, and switch to auto mode"
+        menu = providers.screen_menu(providers.screen_text(s.get("tty") or "", lines=60, max_age=0)) or {}
+        no = [i for i, o in enumerate(menu.get("options") or []) if re.match(r"No\b", o.strip())]
+        if len(no) != 1:
+            return "couldn't find No on its screen, so nothing was pressed. Answer it in the chat"
+        key = str(no[0] + 1)
+    return press_key(sid, key)
+
+
+def answer_menu(sid, index, seen=""):
+    return screen_choose(sid, index) if _still_asked(sid, seen) else {"ok": False, "error": "changed"}
+
+
+VOICE = voicectl.Claude()
+
+
+def _voice_recent(s):
+    """What you last said in a chat, so a vague command can be matched to it."""
+    try:
+        turns = conversation(s["session_id"], 40) if s.get("agent") == "claude-code" else providers.conversation(s)
+        return [str(t.get("text", ""))[:160] for t in turns if t.get("role") == "you"][-4:]
+    except Exception:
+        return []
+
+
+def _open_commands(sid):
+    """Shell commands in the chat's transcript that have no result yet."""
+    paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if SID_RE.match(sid or "") else []
+    if not paths:
+        return []
+    with open(max(paths, key=os.path.getmtime), "rb") as f:
+        f.seek(max(0, os.path.getsize(f.name) - 400_000))
+        lines = f.read().decode("utf-8", "replace").split("\n")
+    asked, done = {}, set()
+    for line in lines:
+        try:
+            blocks = json.loads(line)["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance((b.get("input") or {}).get("command"), str):
+                asked[b.get("id")] = b["input"]["command"]
+            elif isinstance(b, dict) and b.get("type") == "tool_result":
+                done.add(b.get("tool_use_id"))
+    return [c for i, c in asked.items() if i not in done]
+
+
+def _permission(s):
+    """The permission prompt on a Claude Code chat's screen right now (voicectl.permission), or None."""
+    if s.get("agent") != "claude-code" or not TTY_RE.match(s.get("tty") or ""):
+        return None
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    return voicectl.permission(text, providers.screen_menu(text), _open_commands(s["session_id"]))
+
+
+def voice_answer(sid, do, seen):
+    """Answer the request that was read out, if that exact one is still on screen."""
+    invalidate_sessions()
+    s = _session_of(sid)
+    p = _permission(s) if s and s.get("state") == "approval" else None
+    if not p or not seen or p["print"] != seen or do not in ("approve", "deny") or (do == "approve" and not p["what"]):
+        return {"ok": False, "error": "changed"}
+    return screen_choose(s["session_id"], p["yes"] if do == "approve" else p["no"])
+
+
+def voice_decide(heard, open_sid, asked):
+    ss = [s for s in sessions() if s.get("agent") != "shell" and not s.get("archived")]
+    t0 = time.time()
+    d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission)
+    # what was decided and how long it took, never the words
+    _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
+    return d
+
+
+def voice_send(sid, text, seen):
+    """Send a spoken message by chat id, only if the chat still looks the way it did when you were asked."""
+    invalidate_sessions()
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    if voicectl.view(s) != seen:
+        return {"ok": False, "error": "changed"}
+    if s.get("state") == "approval":
+        return {"ok": False, "error": "that chat is waiting for an approval"}
+    if s.get("state") == "working":
+        res = queue_action(s["session_id"], "add", text)
+        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True}
+    res = send_text(s.get("tty") or "", text)
+    return {"ok": res == "ok", "error": None if res == "ok" else res}
+
+
 def sessions(max_age=1.0):
     """Session list, computed at most once per `max_age` seconds however many clients poll."""
     with _sess_lock:
@@ -864,6 +983,8 @@ def sessions(max_age=1.0):
         note_starting(v)
         if carry_over_state(v):  # a pin, name or queued message from startup moved: list it under the real id
             v = _sessions_uncached()
+        for s in v:
+            s["pending_print"] = pending_print(s)
         _sess_cache.update(t=time.time(), v=v)
         return v
 
@@ -972,7 +1093,7 @@ def avatar_chats():
         except Exception:
             continue
         sid = s.get("sessionId")
-        if not s.get("pid") or not sid or not alive(s["pid"]):
+        if not s.get("pid") or not sid or s["pid"] == VOICE.pid or not alive(s["pid"]):
             continue
         tr = transcript_info(sid)
         state = classify(s.get("status"), marker(sid) is not None, tr.get("last_reply", ""))
@@ -998,7 +1119,7 @@ def _sessions_uncached():
         except Exception:
             continue
         pid = s.get("pid")
-        if not pid or not s.get("sessionId") or not alive(pid):
+        if not pid or not s.get("sessionId") or pid == VOICE.pid or not alive(pid):  # voice control's own Claude isn't a chat
             continue
         sid = s["sessionId"]
         tr = transcript_info(sid)
@@ -3914,8 +4035,23 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/focus":
             return self._send(200, json.dumps({"ok": focus_tab(body.get("tty", ""))}))
         if self.path == "/api/key":
-            res = press_key(str(body.get("sid", "")), str(body.get("key", "")))
+            res = answer_key(str(body.get("sid", "")), str(body.get("key", "")), str(body.get("print") or ""))
             return self._send(200, json.dumps({"ok": res == "ok", "error": None if res == "ok" else res}))
+        if self.path.startswith("/api/voice/"):
+            if not self._local():  # the key is on this computer's keyboard
+                return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
+            if self.path == "/api/voice/warm":
+                VOICE.warm()
+                return self._send(200, json.dumps({"ok": True}))
+            if self.path == "/api/voice/decide":
+                return self._send(200, json.dumps(voice_decide(str(body.get("heard", "")), str(body.get("open", "")), body.get("asked"))))
+            if self.path == "/api/voice/brief":
+                cur = _session_of(str(body.get("sid", "")))
+                return self._send(200, json.dumps(voicectl.brief(cur, VOICE, _voice_recent, _permission) if cur else voicectl._say("ask", "That chat is gone.")))
+            if self.path == "/api/voice/answer":
+                return self._send(200, json.dumps(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or ""))))
+            if self.path == "/api/voice/send":
+                return self._send(200, json.dumps(voice_send(str(body.get("sid", "")), str(body.get("text", "")), str(body.get("view", "")))))
         if self.path == "/api/mark":
             sid = str(body.get("sid", ""))
             if not SID_RE.match(sid):
@@ -4060,7 +4196,7 @@ class H(BaseHTTPRequestHandler):
                 idx = int(body.get("index", -1))
             except Exception:
                 idx = -1
-            res = screen_choose(str(body.get("sid", "")), idx)
+            res = answer_menu(str(body.get("sid", "")), idx, str(body.get("print") or ""))
             if res.get("ok"):
                 invalidate_sessions()
             return self._send(200, json.dumps(res))
