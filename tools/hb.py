@@ -104,7 +104,16 @@ def wait(cid, minutes):
     print(f"Still working after {minutes} minutes.")
 
 
+def plain(text):
+    """Only words for the chat to read: a first ! runs a shell command there, / a command of Claude Code, # writes to its memory."""
+    text = text.strip()
+    if not text or text[0] in "!/#" or any(ord(c) < 32 and c not in "\n\t" or ord(c) == 127 for c in text):
+        sys.exit("Only plain messages can be sent from here: no text that starts with !, / or #, and no control characters.")
+    return text
+
+
 def new(folder, text):
+    text = plain(text)
     path = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(path):
         sys.exit(f"No such folder: {folder}")
@@ -120,6 +129,7 @@ def new(folder, text):
 
 
 def send(cid, text):
+    text = plain(text)
     s = not_me(find(cid))
     if s.get("state") == "approval":
         sys.exit("That chat waits for the user's approval first. Tell the user.")

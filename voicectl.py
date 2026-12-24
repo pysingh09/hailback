@@ -257,6 +257,9 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     before = str(asked.get("say") or "")[:300] if isinstance(asked, dict) and asked.get("do") == "ask" else ""
     asked = asked if isinstance(asked, dict) and asked.get("post") and asked.get("confirm") else None
     risky = asked and asked["post"].get("path") in ("api/voice/answer", "api/key", "api/screen-choose")
+    if risky and open_mic and is_yes(heard) and not re.search(r"(?i)\b(?:approved?|allow(?:ed)?)\b", heard):
+        ask = "Say “approve”, or click Yes. "  # nobody held the key: a "yes" may be someone else's
+        return {**asked, "confirm": ask + asked["confirm"].replace(ask, "", 1)}
     if asked and (is_yes(heard) or (not risky and agreed(heard))):
         return {**_say("run", "", asked.get("sid")), "post": asked["post"]}
     question = asked["confirm"] if asked else before
@@ -337,7 +340,7 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         return _go(out, f"Ending {name}.", warn=busy.strip(), here=True) if sounds("end") else out
     if do in ("approve", "deny", "choose"):
         out = asks = _answer(do, d.get("option"), s, sid, name, look(s))
-        if not trust or not out["confirm"] or (do == "approve" and not approves(heard, name, sid == open_sid)):
+        if not trust or not out["confirm"] or (do == "approve" and not approves(heard, name, sid == open_sid and not open_mic)):
             return out
         if do == "choose":
             pt = s.get("pending_tool") or {}

@@ -594,6 +594,14 @@ assert "ignored" not in d and d["say"] and "MICROPHONE" not in seen[-1]
 assert v.decide("that's all, thanks", A, [shop], None, lambda p: '{"do":"bye"}')["do"] == "bye"
 print("open microphone: ok")
 
+# an approval with nobody at the key: a stray "yes" isn't enough, "approve" is, and holding the key works as before
+_q = {"do": "approve", "sid": A, "say": "", "confirm": "Allow this in shop? Run: ls", "post": {"path": "api/voice/answer", "body": {}}}
+_r = v.decide("yes", A, [shop], _q, None, open_mic=True)
+assert _r["do"] == "approve" and _r["confirm"].startswith("Say “approve”") and _r["confirm"].endswith("Run: ls")
+assert v.decide("yes okay", A, [shop], _r, None, open_mic=True)["confirm"] == _r["confirm"]
+assert v.decide("approve", A, [shop], _r, None, open_mic=True)["do"] == "run" and v.decide("yes", A, [shop], _q, None)["do"] == "run"
+print("open microphone approvals: ok")
+
 # "tell it ...": the chat you named just before, and no other
 two = [{**shop, "session_id": A, "tab_title": "shop", "cwd": "~/code/shop", "state": "done"}, {**shop, "session_id": B, "tab_title": "blog", "cwd": "~/code/blog", "state": "done"}]
 _it = lambda p: '{"do":"send","chat":"c2","text":"no, keep them all"}'
@@ -606,4 +614,13 @@ print("it: ok")
 import hb
 assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None
 assert "approv" not in " ".join(k for k in dir(hb) if not k.startswith("_"))    # it has no way to approve anything
+for bad in ("!rm x", " /clear", "\n!ls", "#note", "a\x1b[A", "  "):
+    for f in (lambda: hb.send(A, bad), lambda: hb.new("~", bad)):                # refused before anything is asked or sent
+        try:
+            f()
+        except SystemExit as e:
+            assert "plain messages" in str(e), e
+        else:
+            raise AssertionError(bad)
+assert hb.plain(" fix it, and/or ask! ") == "fix it, and/or ask!"
 print("hb: ok")
