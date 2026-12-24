@@ -61,7 +61,7 @@ struct SearchView: View {
                     ForEach(c.hits, id: \.self) { h in
                         HStack(alignment: .top, spacing: 6) {
                             Image(systemName: h.role == "you" ? "person.fill" : "sparkle")
-                                .foregroundStyle(h.role == "you" ? Color.secondary : Color.orange).frame(width: 14)
+                                .foregroundStyle(h.role == "you" ? Color.secondary : Look.news).frame(width: 14)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(highlight(h.snippet)).lineLimit(3)
                                 Text(when(h.ts)).font(.caption2).foregroundStyle(.tertiary)
@@ -76,8 +76,7 @@ struct SearchView: View {
                     HStack(spacing: 6) {
                         Text(c.title).lineLimit(1)
                         if c.open {
-                            Text("open").font(.caption2.bold()).padding(.horizontal, 5).padding(.vertical, 1)
-                                .background(Color.green.opacity(0.2), in: Capsule())
+                            Tag(text: "open", color: Look.works)
                         }
                         Spacer()
                         Text(folder(c.cwd)).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.head)
@@ -138,7 +137,7 @@ struct SearchView: View {
         var from = a.startIndex
         while from < a.endIndex, let r = a[from...].range(of: q, options: .caseInsensitive) {
             a[r].font = .body.bold()
-            a[r].backgroundColor = .yellow.opacity(0.35)
+            a[r].backgroundColor = Look.needs.opacity(0.3)
             from = r.upperBound
         }
         return a

@@ -311,7 +311,7 @@ private struct AppearanceTab: View {
                 }
                 .pickerStyle(.segmented)
                 .onChange(of: appearance) { _, _ in NSApp.appearance = Theme.nsAppearance; Prefs.notifyTheme() }
-                Text("Auto follows your Mac's light or dark setting. Both themes use soft, low-glare colours: no pure black or white.")
+                Text("Auto follows your Mac's light or dark setting. Dark is near-black with soft white text; Light is a white page. The avatar changes with it.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Full screen") {
@@ -409,10 +409,10 @@ private struct VoiceTab: View {
                         ForEach(voices, id: \.identifier) { Text(Speaker.label($0)).tag($0.identifier) }
                     }
                 }
-                if !speaker.note.isEmpty { Text(speaker.note).font(.caption).foregroundStyle(.orange) }
+                if !speaker.note.isEmpty { Text(speaker.note).font(.caption).foregroundStyle(Look.needs) }
                 else if natural.isEmpty && (voice.isEmpty || voice.hasPrefix("kokoro:")) {
                     Text("The natural voice service isn't running on the Hailback computer, so the System Voice is used. Set it up with tools/kokoro_setup.sh (free, about 110 MB).")
-                        .font(.caption).foregroundStyle(.orange)
+                        .font(.caption).foregroundStyle(Look.needs)
                 }
                 HStack {
                     Text("Speed")

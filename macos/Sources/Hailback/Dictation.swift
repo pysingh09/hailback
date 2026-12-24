@@ -84,20 +84,20 @@ struct TerminalTools: View {
             } else {
                 tool(dictation.phase == .recording ? "stop.circle.fill" : dictation.phase == .transcribing ? "ellipsis.circle" : "mic.fill",
                      help: "Dictate into this chat (⇧⌘D); the text is typed in, you press Enter",
-                     tint: dictation.phase == .recording ? .red : nil) { dictation.toggle(store) }
+                     tint: dictation.phase == .recording ? Look.bad : nil) { dictation.toggle(store) }
                     .keyboardShortcut("d", modifiers: [.command, .shift])
                 tool(speaker.speakingID == nil ? "speaker.wave.2" : "stop.fill",
                      help: speaker.speakingID == nil ? "Listen to Claude's latest reply (⌘L)" : "Stop reading (⌘L)",
-                     tint: speaker.speakingID == nil ? nil : .accentColor) { store.listen() }
+                     tint: speaker.speakingID == nil ? nil : Look.news) { store.listen() }
                 tool(autoRead ? "waveform.circle.fill" : "waveform.slash",
                      help: autoRead ? "Reading replies aloud from every chat: click to stop (⇧⌘L)" : "Read replies aloud when Claude finishes, every chat (⇧⌘L)",
-                     tint: autoRead ? .accentColor : nil) { Store.setAutoRead(!autoRead) }
+                     tint: autoRead ? Look.news : nil) { Store.setAutoRead(!autoRead) }
                 tool("chevron.right", help: "Fold these buttons into one") { folded = true }
             }
         }
         .padding(4)
-        .background(.regularMaterial, in: Capsule())
-        .overlay(Capsule().strokeBorder(.separator))
+        .background(Look.card, in: RoundedRectangle(cornerRadius: Look.box, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.hairline))
         .opacity(hover || dictation.phase != .idle || speaker.speakingID != nil ? 1 : 0.55)
         .onHover { hover = $0 }
         .padding(12)

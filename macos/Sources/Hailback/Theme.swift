@@ -2,7 +2,7 @@ import AppKit
 import SwiftTerm
 import SwiftUI
 
-/// Terminal colours for long sessions. Dark: no pure black or white, about 11:1, muted ANSI colours.
+/// Terminal colours for long sessions (DESIGN.md). Dark: near-black page, soft white text at about 12:1, clear ANSI colours.
 /// Light: Claude desktop's light theme (white page, #1A1A1A text; greys and colours at least 5:1). Colour mode is Auto (follows the system), Light or Dark; nothing else to tune.
 enum Theme {
     static let appearanceKey = "appearance"   // "system" | "light" | "dark"
@@ -18,9 +18,9 @@ enum Theme {
     }
 
     static let dark = Palette(
-        bg: hex("1E1F24"), fg: hex("D5D6DB"), caret: hex("8AB4F8"), selection: hex("3A3F4B"),
-        ansi: ["2B2D33", "E06C75", "98C379", "D7BA7D", "61AFEF", "C678DD", "56B6C2", "C8CCD4",
-               "5C6370", "EF8A92", "AED89A", "E5C890", "82C0F3", "D49AE6", "7CC7D1", "ECEFF4"])
+        bg: hex("07080A"), fg: hex("CDCDCD"), caret: hex("F4F4F6"), selection: hex("1D3A4E"),
+        ansi: ["242728", "FF6161", "59D499", "FFC533", "57C1FF", "C792EA", "5FD3D3", "CDCDCD",
+               "6A6B6C", "FF8A8A", "86E3B5", "FFD670", "8AD4FF", "D9B0F2", "8FE3E3", "F4F4F6"])
 
     /// Light mode matches Claude desktop (measured): white page, #1A1A1A text, its blue / red / green / amber / violet.
     static let light = Palette(

@@ -126,11 +126,14 @@ final class AvatarPanel: NSObject {
         p.ignoresMouseEvents = true
         p.setFrameOrigin(origin()); dodge = AvatarDodge(home: NSPoint(x: p.frame.midX, y: p.frame.midY)); p.orderFrontRegardless()
         NotificationCenter.default.addObserver(self, selector: #selector(occlusion), name: NSWindow.didChangeOcclusionStateNotification, object: p)
-        r.state = state
+        r.state = state; r.day = Self.isDay(p)
         r.onFrame = { [weak self] dt in MainActor.assumeIsolated { self?.frame(dt) } }
         panel = p; view = v; renderer = r
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.poll() } }
     }
+
+    /// The app's theme (Auto follows the Mac), so the avatar suits it.
+    static func isDay(_ w: NSWindow) -> Bool { w.effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .aqua }
 
     private func hide() {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: panel)
@@ -167,6 +170,10 @@ final class AvatarView: MTKView {
     }()
 
     private func screenPoint(_ e: NSEvent) -> NSPoint { window?.convertPoint(toScreen: e.locationInWindow) ?? .zero }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        if let w = window { renderer?.day = AvatarPanel.isDay(w) }
+    }
     override func acceptsFirstMouse(for e: NSEvent?) -> Bool { true }
     override func mouseDown(with e: NSEvent) { from = screenPoint(e); origin = window?.frame.origin ?? .zero; moved = false; pressed = true }
     override func mouseDragged(with e: NSEvent) {

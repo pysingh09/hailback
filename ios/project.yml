@@ -18,6 +18,7 @@ targets:
       - path: ../macos/Sources/Hailback/API.swift
       - path: ../macos/Sources/Hailback/QueryFilter.swift
       - path: ../macos/Sources/Hailback/ApprovalBar.swift
+      - path: ../macos/Sources/Hailback/Look.swift
     dependencies:
       - package: SwiftTerm
     settings:

@@ -11,22 +11,30 @@ struct ApprovalBar: View {
         if let pt = session.pending_tool, session.needsYou, let content = buttons(pt) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(content.title).font(.callout.weight(.semibold)).lineLimit(3)
-                if let d = content.detail { Text(d).font(.caption.monospaced()).foregroundStyle(.secondary).lineLimit(2) }
+                if let d = content.detail { Text(d).font(.callout.monospaced()).foregroundStyle(Look.muted).lineLimit(2) }
                 ScrollView(.horizontal, showsIndicators: false) {  // long option lists scroll on a phone
                     HStack(spacing: 6) {
                         ForEach(0..<content.options.count, id: \.self) { i in optionButton(content.options[i], number: i + 1) }
                     }
                 }
-                if !note.isEmpty { Text(note).font(.caption).foregroundStyle(.red) }
+                if !note.isEmpty { Text(note).font(.caption).foregroundStyle(Look.bad) }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.orange.opacity(0.12))
+            .background(Look.card)
+            .overlay(alignment: .leading) { Rectangle().fill(Look.needsDot).frame(width: 2) }
+            .overlay(alignment: .bottom) { Rectangle().fill(Look.hairline).frame(height: 1) }
         }
     }
 
     private func optionButton(_ o: Opt, number: Int) -> some View {
-        let b = Button(o.label) { answer(o.action) }.buttonStyle(.bordered).tint(o.tint).disabled(busy)
+        let b = Button { answer(o.action) } label: {
+            #if os(macOS)
+            HStack(spacing: 6) { Text(o.label); if number <= 9 { Text("⌘\(number)").font(.system(size: 10.5)).opacity(0.55) } }
+            #else
+            Text(o.label)
+            #endif
+        }.buttonStyle(LookButton(main: o.main)).disabled(busy)
         return Group {
             if number <= 9 { b.keyboardShortcut(KeyEquivalent(Character(String(number))), modifiers: .command).help("⌘\(number)") }
             else { b }
@@ -34,7 +42,7 @@ struct ApprovalBar: View {
     }
 
     private enum Action { case choose(Int), key(Int) }
-    private struct Opt { let label: String; let action: Action; var tint: Color? = nil }
+    private struct Opt { let label: String; let action: Action; var main = false }
     private struct Content { let title: String; let detail: String?; let options: [Opt] }
 
     private func buttons(_ pt: PendingTool) -> Content? {
@@ -47,9 +55,9 @@ struct ApprovalBar: View {
         }
         if pt.name != nil {
             return Content(title: "Wants permission to run:", detail: pt.brief,
-                           options: [Opt(label: "Yes", action: .key(1), tint: .green),
+                           options: [Opt(label: "Yes", action: .key(1), main: true),
                                      Opt(label: "Yes, don't ask again", action: .key(2)),
-                                     Opt(label: "No", action: .key(3), tint: .red)])
+                                     Opt(label: "No", action: .key(3))])
         }
         return nil
     }

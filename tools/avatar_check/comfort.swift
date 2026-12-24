@@ -1,5 +1,5 @@
 // Checks that the avatar is easy on the eyes: plays every mood and feeling and measures the light it gives off.
-// Limits: no spot swings by 10% or more over 3 times a second (WCAG 2.3.1); average light under 5% of a white screen;
+// Limits: no spot swings by 10% or more over 3 times a second (WCAG 2.3.1); average light under 5% of a white screen (dark theme only: in the light theme its body is pale, like the window behind it);
 // it has calmed down 10 s after a change. `comfort <file.png>` also saves a picture of each one.
 import AppKit
 import MetalKit
@@ -25,14 +25,16 @@ import MetalKit
         let size = 240, cols = 6, rows = (cases.count + cols - 1) / cols
         let sheet = CGContext(data: nil, width: size * cols, height: size * rows, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         var bad = 0
+        let day = CommandLine.arguments.contains("--day"), file = CommandLine.arguments.dropFirst().first { $0 != "--day" }
+        print(day ? "light theme" : "dark theme")
         print("mood/feeling      light  swings/s  settled")
         for (k, s) in cases.enumerated() {
-            let r = AvatarRenderer.make()!; r.state = s
+            let r = AvatarRenderer.make()!; r.state = s; r.day = day
             var prev = [Double](), ext = [Double](), dir = [Int](repeating: 0, count: n * n), swings = dir, sum = 0.0
             for q in 0..<210 {
                 let u = r.step(1 / 15.0)
                 if q == 60 {
-                    var b = picture(r, size, u, light: (k / cols) % 2 == 1)
+                    var b = picture(r, size, u, light: day || (k / cols) % 2 == 1)
                     let img = CGContext(data: &b, width: size, height: size, bitsPerComponent: 8, bytesPerRow: size * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                         bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!.makeImage()!
                     sheet.draw(img, in: CGRect(x: (k % cols) * size, y: (rows - 1 - k / cols) * size, width: size, height: size))
@@ -48,12 +50,12 @@ import MetalKit
                 }
                 prev = l
             }
-            let light = sum / 210, flashes = Double(swings.max()!) / 2 / 14, ok = light < 0.05 && flashes <= 3 && r.lively == 0
+            let light = sum / 210, flashes = Double(swings.max()!) / 2 / 14, ok = (day || light < 0.05) && flashes <= 3 && r.lively == 0
             if !ok { bad += 1 }
             print("\(ok ? "ok  " : "FAIL") \((s.feeling ?? s.mood.rawValue).padding(toLength: 12, withPad: " ", startingAt: 0))", String(format: "%.3f    %.2f     ", light, flashes), r.lively == 0)
         }
-        if CommandLine.arguments.count > 1 {
-            try! NSBitmapImageRep(cgImage: sheet.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: CommandLine.arguments[1]))
+        if let file {
+            try! NSBitmapImageRep(cgImage: sheet.makeImage()!).representation(using: .png, properties: [:])!.write(to: URL(fileURLWithPath: file))
         }
         print(bad == 0 ? "avatar comfort: ok" : "avatar comfort: \(bad) failed"); exit(bad == 0 ? 0 : 1)
     }

@@ -16,6 +16,7 @@ struct ContentView: View {
                 section("Working", store.working)
                 section("Idle", store.idle)
             }
+            .scrollContentBackground(.hidden).background(Look.surface)
             .navigationSplitViewColumnWidth(min: 220, ideal: 260)
             .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") })
             .toolbar {
@@ -28,7 +29,7 @@ struct ContentView: View {
             .safeAreaInset(edge: .bottom) {
               VStack(spacing: 0) {
                 HealthNote()
-                if let e = store.error { Text(e).font(.caption).foregroundStyle(.red).padding(8) }
+                if let e = store.error { Text(e).font(.caption).foregroundStyle(Look.bad).padding(8) }
               }
             }
         } detail: {
@@ -74,12 +75,21 @@ struct ContentView: View {
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
-                ContentUnavailableView("Pick a chat", systemImage: "terminal",
-                                       description: Text("Or start one with New Chat (⌘N)."))
+                ContentUnavailableView {
+                    Label("Pick a chat", systemImage: "terminal")
+                } description: {
+                    HStack(spacing: 14) {
+                        HStack(spacing: 5) { Text("New chat"); Keycap("⌘N") }
+                        HStack(spacing: 5) { Text("Search"); Keycap("⌘F") }
+                        HStack(spacing: 5) { Text("Next waiting"); Keycap("⌘J") }
+                    }
+                }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
           }
           .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)  // the strip stays at the top
+          .background(Look.canvas)
+          .toolbarBackground(Look.surface, for: .windowToolbar)
           .toolbarBackground(.visible, for: .windowToolbar)  // solid when it slides down over the tabs in full screen
         }
         .sheet(isPresented: $store.showSearch) { SearchView().environmentObject(store) }
@@ -90,8 +100,7 @@ struct ContentView: View {
             Section(title) {
                 ForEach(list) { s in
                     HStack(spacing: 8) {
-                        Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green
-                                      : store.finishedUnseen(s) ? Color.blue : Color.secondary.opacity(0.4))
+                        Circle().fill(Look.state(s, unseen: store.finishedUnseen(s)))
                             .frame(width: 8, height: 8)
                         VStack(alignment: .leading, spacing: 1) {
                             HStack(spacing: 4) {

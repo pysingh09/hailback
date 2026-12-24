@@ -463,7 +463,7 @@ private struct Gauge3: View {
     var fillIsGood = false
 
     var body: some View {
-        let tint: Color = level == .critical ? .red : level == .warning ? .orange : fillIsGood ? .green : .accentColor
+        let tint: Color = level == .critical ? Look.bad : level == .warning ? Look.needs : fillIsGood ? Look.works : Look.news
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon).font(.subheadline).foregroundStyle(.secondary)
             Text(text).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
@@ -473,8 +473,8 @@ private struct Gauge3: View {
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.04)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(level == nil ? Color.primary.opacity(0.08) : tint.opacity(0.5)))
+        .background(RoundedRectangle(cornerRadius: Look.box).fill(Look.card))
+        .overlay(RoundedRectangle(cornerRadius: Look.box).strokeBorder(level == nil ? Look.hairline : tint.opacity(0.5)))
     }
 }
 
@@ -483,7 +483,7 @@ private struct IssueRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: issue.level == .critical ? "exclamationmark.octagon.fill" : issue.level == .warning ? "exclamationmark.triangle.fill" : "lightbulb")
-                .foregroundStyle(issue.level == .critical ? .red : issue.level == .warning ? .orange : .secondary)
+                .foregroundStyle(issue.level == .critical ? Look.bad : issue.level == .warning ? Look.needs : Look.muted)
                 .frame(width: 18)
             VStack(alignment: .leading, spacing: 2) {
                 Text(issue.title).font(.body.weight(.medium))
@@ -495,7 +495,8 @@ private struct IssueRow: View {
             }
         }
         .padding(10)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+        .background(RoundedRectangle(cornerRadius: Look.box).fill(Look.card))
+        .overlay(RoundedRectangle(cornerRadius: Look.box).strokeBorder(Look.hairline))
     }
 
     private func label(_ a: Health.Action) -> String? {
@@ -527,7 +528,7 @@ struct HealthNote: View {
                 Label(h.problems.count > 1 ? "\(top.title) +\(h.problems.count - 1)" : top.title,
                       systemImage: top.level == .critical ? "exclamationmark.octagon.fill" : "exclamationmark.triangle.fill")
                     .font(.caption).lineLimit(1)
-                    .foregroundStyle(top.level == .critical ? .red : .orange)
+                    .foregroundStyle(top.level == .critical ? Look.bad : Look.needs)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
             .buttonStyle(.plain)
