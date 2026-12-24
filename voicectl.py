@@ -42,6 +42,27 @@ def is_yes(heard):
     return bool(YES.search(re.sub(r"(?i)\b(please|pls)\b", "", heard))) and not re.sub(r"[\s.,!]+", "", YES.sub("", heard))
 
 
+def prompt_box(text):
+    """The permission box on screen: {"kind", "shown", "body", "question"}, or None. shown = all its lines but the
+    title. With more than one box in sight (a command can draw one) it says that instead of picking one."""
+    lines = (text or "").split("\n")
+    q = max((i for i, l in enumerate(lines) if re.match(r"\s*Do you want to .*\?\s*$", l)), default=-1)
+    tops = [i for i, l in enumerate(lines[:max(q, 0)]) if re.match(r"\s*─{20,}\s*$", l)]
+    if q < 0 or not tops:
+        return None
+    box = lines[tops[-1] + 1:q]
+    rules = [i for i, l in enumerate(box) if re.match(r"\s*╌{20,}\s*$", l)]
+    shown = [l.strip() for i, l in enumerate(box) if l.strip() and i not in rules]
+    if not shown:
+        return None
+    kind, body = shown.pop(0), "".join(box[rules[0] + 1:rules[-1]]) if len(rules) > 1 else ""
+    if len(tops) > 1 or len(rules) > 2:
+        shown.insert(0, "(More than one box on its screen: read it in the chat)")
+    elif kind == "Bash command" and len(rules) == 2:  # without the agent's description above the command
+        shown = [l.strip() for l in box[rules[0] + 1:] if l.strip() and not re.match(r"\s*╌{20,}\s*$", l)]
+    return {"kind": kind, "shown": shown, "body": body, "question": lines[q].strip()}
+
+
 def permission(text, menu, calls, cwd=""):
     """Claude Code's permission prompt as it is on screen: {"what", "yes", "no", "print"}, or None if it isn't one.
     what = the request, to be read out. It comes from the transcript (`calls`: the tool calls without a result yet, as

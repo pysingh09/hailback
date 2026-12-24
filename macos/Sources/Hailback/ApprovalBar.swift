@@ -11,7 +11,7 @@ struct ApprovalBar: View {
         if let pt = session.pending_tool, session.needsYou, let content = buttons(pt) {
             VStack(alignment: .leading, spacing: 6) {
                 Text(content.title).font(.callout.weight(.semibold)).lineLimit(3)
-                if let d = content.detail { Text(d).font(.callout.monospaced()).foregroundStyle(Look.muted).lineLimit(2) }
+                if let d = content.detail { Text(d).font(.callout.monospaced()).foregroundStyle(Look.ink).lineLimit(8).textSelection(.enabled) }
                 ScrollView(.horizontal, showsIndicators: false) {  // long option lists scroll on a phone
                     HStack(spacing: 6) {
                         ForEach(0..<content.options.count, id: \.self) { i in optionButton(content.options[i], number: i + 1) }
@@ -55,9 +55,9 @@ struct ApprovalBar: View {
         }
         if pt.name != nil {
             return Content(title: "Wants permission to run:", detail: pt.brief,
-                           options: [Opt(label: "Yes", action: .key(1), main: true),
-                                     Opt(label: "Yes, don't ask again", action: .key(2)),
-                                     Opt(label: "No", action: .key(3))])
+                           options: [Opt(label: "Yes", action: .key(1), main: true)]
+                               + (pt.second == "" ? [] : [Opt(label: pt.second ?? "Yes, don't ask again", action: .key(2))])
+                               + [Opt(label: "No", action: .key(3))])
         }
         return nil
     }

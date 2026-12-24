@@ -1207,7 +1207,9 @@ function md(src) {
 }
 
 /* ---------- approval menus and quick answers ---------- */
-function approvalHTML(s) {
+// each button carries which request it was drawn for: a tap that comes after the chat moved on answers nothing
+const approvalHTML = s => approvalButtons(s).replace(/<button (?=data-key|data-choose|class="yes" data-key|class="no" data-key)/g, `<button data-print="${esc(s.pending_print || "")}" `);
+function approvalButtons(s) {
   const pt = s.pending_tool || {};
   const sid = esc(s.session_id);
   const q = (pt.questions || [])[0];
@@ -1236,7 +1238,7 @@ function approvalHTML(s) {
     return `<div class="appr"><div class="q"><b>Claude wants permission to run:</b></div>
       <div class="tool">${esc(pt.brief)}</div>
       <div class="btns"><button class="yes" data-key="1" data-sid="${sid}">Yes</button>
-        <button data-key="2" data-sid="${sid}">Yes, don't ask again</button>
+        ${pt.second === "" ? "" : `<button data-key="2" data-sid="${sid}">${esc(pt.second || "Yes, don't ask again")}</button>`}
         <button class="no" data-key="3" data-sid="${sid}">No</button></div></div>`;
   }
   return `<div class="appr"><div class="q"><b>Claude is showing a menu in the tab.</b></div>
@@ -1248,12 +1250,13 @@ function chipsHTML(s) {
   c.push(`<button data-fill="Yes, go ahead" data-sid="${esc(s.session_id)}">Yes, go ahead</button>`);
   return c.join("");
 }
+const MOVED_ON = "It's asking something else now. Check it and answer again.";
 async function pressKey(sid, key, btn) {
   const box = btn?.closest(".appr");
   box?.querySelectorAll("button").forEach(b => b.disabled = true);
   let res;
-  res = await postJSON("/api/key", { sid, key });
-  setNote(sid, res.ok ? { ok:true, text:"Answered. Claude is carrying on." } : { ok:false, text:`Not answered: ${res.error}` });
+  res = await postJSON("/api/key", { sid, key, print:btn?.dataset.print || "" });
+  setNote(sid, res.ok ? { ok:true, text:"Answered. Claude is carrying on." } : { ok:false, text:res.error === "changed" ? MOVED_ON : `Not answered: ${res.error}` });
   setTimeout(() => setNote(sid, null), 5000);
   setTimeout(tick, 800);
 }
@@ -1299,9 +1302,9 @@ function wireActions(root) {
     e.stopPropagation();
     const sid = b.dataset.sid, box = b.closest(".appr");
     box?.querySelectorAll("button").forEach(x => x.disabled = true);
-    const res = await postJSON("/api/screen-choose", { sid, index:+b.dataset.choose });
+    const res = await postJSON("/api/screen-choose", { sid, index:+b.dataset.choose, print:b.dataset.print || "" });
     if (!res.ok) box?.querySelectorAll("button").forEach(x => x.disabled = false);
-    setNote(sid, res.ok ? { ok:true, text:`Picked “${b.textContent}”.` } : { ok:false, text:`Not picked: ${res.error}` });
+    setNote(sid, res.ok ? { ok:true, text:`Picked “${b.textContent}”.` } : { ok:false, text:res.error === "changed" ? MOVED_ON : `Not picked: ${res.error}` });
     setTimeout(() => setNote(sid, null), 5000);
     setTimeout(tick, 600);
   });

@@ -34,9 +34,10 @@ assert p(chat(one)) != p(chat(two))
 pressed = []
 now = [chat(PUSH)]
 server._session_of = lambda sid, max_age=1.0: now[0]
+server.providers.screen_text = lambda *a, **k: "─" * 60 + "\n Bash command\n Do you want to proceed?\n ❯ 1. Yes\n   2. No\n\n esc to cancel"
 server.invalidate_sessions = lambda: None
 server.press_key = lambda sid, key: pressed.append(key) or "ok"
-server.screen_choose = lambda sid, i: pressed.append(i) or {"ok": True}
+server.screen_choose = lambda sid, i, still=None: pressed.append(str(i + 1)) or {"ok": True}
 assert server.answer_key(SID, "1", p(chat(PUSH))) == "ok" and pressed == ["1"]
 seen = p(chat(PUSH))
 now[0] = chat(WIPE)
@@ -308,3 +309,57 @@ with tempfile.TemporaryDirectory() as d:
         ids.add(v.view({"session_id": A, "last_reply": got["last_reply"], "reply_whole": whole, "reply_id": got["reply_id"]}))
     assert len(ids) == 11, len(ids)  # same last line, other text before it: another fingerprint
 print("whole or partial reply: ok")
+
+# the approval buttons: the real request, whatever the transcript or the agent's description says
+server.providers.screen_text = lambda *a, **k: shown[0]
+calls = []
+server._open_calls = lambda sid: calls
+bash = lambda c, d="List files": ("Bash", {"command": c, "description": d})
+OLD = {"id": "t0", "name": "Write", "brief": "Write: /w/old.txt"}
+ask = lambda pt=None: server._asked_for({"session_id": B, "tty": "/dev/ttys999"}, pt or {"id": "t1", "name": "Bash", "brief": "Bash: List files"})
+shown[0], calls[:] = box(), [bash(PUSHES)]
+r = ask()
+assert r["brief"] == PUSHES and r["about"] == "Bash: List files" and r["options"][3] == "No" and "again" in r["second"], r     # not "List files"
+calls[:] = []
+assert ask(OLD)["brief"] == PUSHES and ask(OLD)["id"] == ""                       # the transcript still has the one before
+calls[:] = [bash("touch a"), bash(PUSHES)]
+assert ask()["brief"] == PUSHES                                                   # several at once: the one on screen
+calls[:] = [bash("touch a")]
+assert ask()["brief"] == PUSHES                                                   # only another one is known
+calls[:] = [("Write", {"file_path": "/w/a.txt"})]
+assert ask()["brief"] == PUSHES
+calls[:], shown[0] = [], box("Create file", "../b.txt", "1 hi", "Do you want to create b.txt?", ("Yes", "Yes, accept edits", "No"))
+assert ask(OLD)["brief"].startswith("Create file: ../b.txt"), ask(OLD)
+shown[0] = box(body=sly)
+assert "More than one box" in ask(OLD)["brief"]
+long = "echo " + "a" * 900
+shown[0], calls[:] = box(body=long), [bash(long)]
+assert ask()["brief"].startswith("(LONG, 905 characters")
+calls[:], shown[0] = [bash("a\nb")], box(body="a\nb")
+assert ask()["brief"] == "a ⏎ b"
+calls[:], shown[0] = [bash("x"), bash("y")], "nothing readable"
+assert "Can't tell" in ask()["brief"]
+calls[:], shown[0] = [("ExitPlanMode", {"plan": "Tidy up"})], "\n".join([" Would you like to proceed?", "", " ❯ 1. Yes, and use auto mode", "   2. Yes, approve edits by hand", "   3. No, keep planning", "", " esc to cancel"])
+r = ask({"id": "t1", "name": "ExitPlanMode", "brief": "ExitPlanMode"})
+assert r["name"] == "menu" and r["screen_menu"]["options"][0] == "Yes, and use auto mode", r         # its own options, not our three
+quiz_call = {"id": "q", "name": "AskUserQuestion", "brief": "", "questions": ASK["questions"]}
+calls[:] = [("AskUserQuestion", {})]
+assert ask(quiz_call) is quiz_call
+
+# its buttons: by their words, on the box that was shown
+server.screen_choose = lambda sid, i, still=None: did.append(("enter on", i, still(shown[0]), still(wipe))) or {"ok": True}
+now[0] = {**api, "agent": "claude-code", "tty": "/dev/ttys999"}
+for opts, second in ((("Yes", "Yes, and don't ask again for git push", "No"), 1), (("Yes", "No"), None), (("Yes", "Yes, and switch to auto mode", "No"), None)):
+    shown[0], calls[:] = box(opts=opts), [bash(PUSHES)]
+    assert bool(ask()["second"]) is bool(second)
+    assert server.answer_key(B, "1") == "ok" and did[-1] == ("enter on", 0, True, False), did[-1]
+    n = len(did)
+    got = server.answer_key(B, "2")
+    assert (got == "ok" and did[-1][1] == second) if second else ("nothing was pressed" in got and len(did) == n), (opts, got)
+# notifications keep the short description: a command can hold secrets
+with tempfile.TemporaryDirectory() as d:
+    server.EVENTS_FILE = os.path.join(d, "e.json")
+    server.add_event({"session_id": B, "cwd": "/w", "pending_tool": {"name": "Bash", "brief": "curl -H token", "about": "Bash: Fetch"}}, "approval")
+    server.add_event({"session_id": B, "cwd": "/w", "pending_tool": {"name": "Bash command", "brief": "curl -H token", "about": ""}}, "approval")
+    assert "token" not in open(server.EVENTS_FILE).read() and "Fetch" in open(server.EVENTS_FILE).read()
+print("approval buttons show and answer the real request: ok")

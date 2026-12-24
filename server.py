@@ -885,20 +885,83 @@ def _still_asked(sid, seen):
     return pending_print(_session_of(sid)) == seen
 
 
+def _request(name, inp):
+    """What a tool call will really do, for the approval buttons: the command itself, not the agent's description."""
+    what = inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or inp.get("url") or inp.get("path") or ""
+    if not what:
+        what = json.dumps(inp, ensure_ascii=False) if inp else ""
+    what = " ⏎ ".join(l for l in str(what).splitlines() if l.strip())
+    label = "" if name in ("Bash", "PowerShell") else _tool_brief({"name": name})
+    return _shorten(f"{label}: {what}" if label and what else label or what)
+
+
+def _yes_and_more(option):
+    """Is this the "Yes, and don't ask again" kind of option? Never the one that switches to auto mode."""
+    return bool(option.startswith("Yes") and re.search(r"don.t ask again|always allow|accept edits|allow all edits", option) and "auto mode" not in option)
+
+
+def _shorten(t, most=400):
+    """Cut text says so at the start, where a short label still shows it."""
+    return t if len(t) <= most else f"(LONG, {len(t)} characters: read all of it in the chat) {t[:most]}…"
+
+
+def _asked_for(s, pt):
+    """The request a Claude Code chat waits on, as `pending_tool`. The transcript can be behind: it may still hold the
+    request before, or several at once. So its text counts only when one call is open and the screen shows that one;
+    otherwise the text comes from the screen."""
+    calls = _open_calls(s["session_id"])
+    if pt.get("name") == "AskUserQuestion" and any(n == "AskUserQuestion" for n, _ in calls):
+        return pt
+    text = providers.screen_text(s["tty"], lines=60, max_age=1.5) if TTY_RE.match(s.get("tty") or "") else ""
+    menu, box = providers.screen_menu(text), voicectl.prompt_box(text)
+    one = calls[0] if len(calls) == 1 else None
+    tight = lambda t: re.sub(r"\s+", "", t)
+    if one and one[0] == "Bash" and box and not (box["kind"] == "Bash command" and tight(str(one[1].get("command") or "")) == tight(box["body"])):
+        one = None
+    elif one and one[0] != "Bash" and box and box["kind"] == "Bash command":
+        one = None
+    about = pt.get("brief", "") if one else ""
+    if one:
+        name, brief = one[0], _request(*one)
+    elif box:
+        name, brief = box["kind"], _shorten(" ⏎ ".join(x for x in ("" if box["kind"] == "Bash command" else box["kind"] + ":", *box["shown"]) if x).replace(": ⏎ ", ": "))
+    elif calls or not menu:
+        name, brief = "unknown", "(Can't tell which request is open: read it in the chat)"
+    else:
+        return None  # another menu: its own options become buttons
+    options = [o.strip() for o in (menu or {}).get("options") or []]
+    if options and not ("Yes" in options and any(re.match(r"No\b", o) for o in options)):
+        # not a plain yes or no (a plan to accept...): its real options, not our three
+        return {"name": "menu", "brief": brief, "about": about, "screen_menu": {**menu, "question": f"{brief} · {menu['question']}"}}
+    return {"id": pt.get("id", "") if one else "", "name": name, "brief": brief, "about": about, "options": options,
+            "second": next(iter([o for o in options if _yes_and_more(o)]), "")}  # what the middle button really does; "" = no such option
+
+
 def answer_key(sid, key, seen=""):
-    if not _still_asked(sid, seen):
-        return "changed"
     s = _session_of(sid) or {}
     pt = s.get("pending_tool") or {}
-    if key == "3" and s.get("agent") == "claude-code" and s.get("state") == "approval" and pt.get("name") \
-            and not pt.get("questions") and not pt.get("screen_menu"):
-        # the apps' No button. On screen No can be 2, 3 or 4, and 3 can be "Yes, and switch to auto mode"
-        menu = providers.screen_menu(providers.screen_text(s.get("tty") or "", lines=60, max_age=0)) or {}
-        no = [i for i, o in enumerate(menu.get("options") or []) if re.match(r"No\b", o.strip())]
-        if len(no) != 1:
-            return "couldn't find No on its screen, so nothing was pressed. Answer it in the chat"
-        key = str(no[0] + 1)
-    return press_key(sid, key)
+    ours = key in ("1", "2", "3") and os.name != "nt" and s.get("agent") == "claude-code" and s.get("state") == "approval" \
+        and pt.get("name") and not pt.get("questions") and not pt.get("screen_menu")
+    # a fresh look first: the check below then compares with the screen as it is now, not a second ago
+    text = providers.screen_text(s.get("tty") or "", lines=60, max_age=0) if ours else ""
+    if not _still_asked(sid, seen):
+        return "changed"
+    if not ours:
+        return press_key(sid, key)
+    # The apps' Yes, "Yes, don't ask again" and No send 1, 2 and 3. On screen No can be 2, 3 or 4, and 3 (or 2) can be
+    # "Yes, and switch to auto mode": find each by its words
+    options = [o.strip() for o in (providers.screen_menu(text) or {}).get("options") or []]
+    fits = {"1": lambda o: o == "Yes", "3": lambda o: re.match(r"No\b", o),
+            "2": _yes_and_more}[key]
+    at = [i for i, o in enumerate(options) if fits(o)]
+    if len(at) != 1:
+        return "that option isn't on its screen, so nothing was pressed. Answer it in the chat"
+    if key == "3":
+        return press_key(sid, str(at[0] + 1))
+    # Yes: only Enter on the highlighted option. A typed "1" is followed by an Enter, which could say yes to the next request
+    was = voicectl.prompt_box(text)
+    r = screen_choose(sid, at[0], still=lambda now: voicectl.prompt_box(now) == was)
+    return "ok" if r.get("ok") else r.get("error") or "not answered"
 
 
 def answer_menu(sid, index, seen=""):
@@ -1119,6 +1182,15 @@ def avatar_chats():
     return out
 
 
+def _menu_on(tty):
+    scr = providers.screen_text(tty, lines=60, max_age=1.5)
+    qs = providers.screen_questions(scr)
+    if qs:
+        return {"name": "AskUserQuestion", "brief": "", "questions": qs, "from_screen": True}
+    sm = providers.screen_menu(scr)
+    return {"name": "menu", "brief": sm["question"], "screen_menu": sm} if sm else None
+
+
 def _sessions_uncached():
     st = load_state()
     ttys = pid_ttys()
@@ -1154,12 +1226,7 @@ def _sessions_uncached():
         # read it from the screen instead
         screen_q = None
         if state == "approval" and not (tr.get("pending_tool") or {}).get("name") and TTY_RE.match(tty or ""):
-            scr = providers.screen_text(tty, lines=70, max_age=1.5)
-            qs = providers.screen_questions(scr)
-            if qs:
-                screen_q = {"name": "AskUserQuestion", "brief": "", "questions": qs, "from_screen": True}
-            elif (sm := providers.screen_menu(scr)):
-                screen_q = {"name": "menu", "brief": sm["question"], "screen_menu": sm}
+            screen_q = _asked_for({"session_id": sid, "tty": tty}, {}) if voicectl.prompt_box(providers.screen_text(tty, lines=60, max_age=1.5)) else _menu_on(tty)
         # a menu Claude Code drew itself (/model, /resume, /config...): its options become buttons
         screen_m = None
         if state not in ("working", "approval") and TTY_RE.match(tty or ""):
@@ -1198,6 +1265,8 @@ def _sessions_uncached():
             out[-1]["pending_tool"] = {"name": "menu", "brief": screen_m["question"], "screen_menu": screen_m}
         if screen_q:
             out[-1]["pending_tool"] = screen_q
+        elif state == "approval" and (tr.get("pending_tool") or {}).get("name") and os.name != "nt":
+            out[-1]["pending_tool"] = _asked_for({**out[-1], "tty": tty}, tr["pending_tool"]) or _menu_on(tty)
     # every other terminal tab (Codex, Gemini, shells, any program), through the agent providers
     try:
         tracked = set(st.get("tracked_ttys", []))
@@ -2042,7 +2111,7 @@ def add_event(x, kind):
     """kind: approval | needs_you | finished | ended. Keeps the newest 200."""
     pt = x.get("pending_tool") or {}
     q = (pt.get("questions") or [{}])[0].get("question") if pt.get("questions") else ""
-    text = (q or (pt.get("brief") if kind == "approval" else "") or x.get("last_reply") or "")[:200]
+    text = (q or (pt.get("about", pt.get("brief")) if kind == "approval" else "") or x.get("last_reply") or "")[:200]
     ev = {"id": secrets.token_hex(6), "ts": time.time(), "sid": x["session_id"], "kind": kind,
           "title": x.get("tab_title") or x.get("name") or "", "project": os.path.basename(x.get("cwd", "").rstrip("/")) or "home",
           "text": text, "priority": x.get("priority", ""), "read": False}

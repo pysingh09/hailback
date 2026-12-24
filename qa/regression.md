@@ -50,3 +50,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
   - "What needs me?" goes through the waiting chats one by one; "skip" moves on, "stop" ends it.
   - Press the key while Hailback is speaking: it goes quiet before the microphone opens.
   - With voice control used once: Hailback's own helper Claude must not appear in the chat list.
+- Approval buttons (Mac, web, phone): they show the command itself, never the agent's description. Ask a scratch chat for two shell commands at once, with misleading descriptions: the bar shows the one that is open, Yes runs only that one, and the same Yes again does nothing. The middle button says what it really does.
