@@ -187,6 +187,12 @@ for name, h in (("No-code site", "don't run it"), ("No-code site", "dont allow i
                 ("docs", "do I allow it"), ("docs", "do we run this")):
     assert not v.approves(h, name, True) and not v.approves(h, name, False), (name, h)
 assert v.approves("can you approve it", "docs", False) and v.approves("approve the no-code one", "No-code site", False) is False  # unsure: asks
+for name, h in (("Skip link fix", "skip it, ok"), ("note app", "dont allow it"), ("Reject list", "reject it, sure"), ("Fix login not working", "don't approve it"), ("docs", "approve it later")):
+    assert not v.approves(h, name, True) and not v.approves(h, name, False), (name, h)
+dot, page = {**PERM, "what": "Run: rm -r ."}, {**PERM, "what": "Create the file a.py. Its contents are on screen"}
+assert go("approve it", {"do": "approve", "chat": "c2"}, trust=True, look=lambda s: dot)["say"].endswith("Run: rm -r .")
+assert go("approve it", {"do": "approve", "chat": "c2"}, trust=True, look=lambda s: page)["confirm"]              # its contents aren't in front of you
+assert not go("approve it", {"do": "approve", "chat": "c2"}, trust=True, open_sid=B, look=lambda s: page)["confirm"]
 long = {**PERM, "what": "Run: " + "x" * 140}
 assert "x" * 140 in go("approve it", {"do": "approve", "chat": "c2"}, trust=True, look=lambda s: long)["confirm"]  # too long for the countdown
 assert v.meant("end", "dont end it") is False

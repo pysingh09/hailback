@@ -140,11 +140,11 @@ def approves(heard, name, is_open):
     """All you said is an approval: every word of it approves, names this chat, or is filler. "Yes but first check it",
     "okay what does it do" and "it was approved before" aren't. A chat that isn't open needs "approve" or "allow"."""
     h = _plain(heard)
-    if re.search(UNSURE, h) or re.match(r"\W*(?:can|could|do|may|must|might)\s+(?:i|we)\b", h):
+    if re.search(UNSURE, h) or re.search(r"\b(?:deny|denied|reject|refuse|decline|skip|block|disallow|undo|later|but|if|except|only|without|unless|until)\w*\b", h) or re.match(r"\W*(?:can|could|do|may|must|might)\s+(?:i|we)\b", h):
         return False  # before the chat's name is looked at: a chat may be called "No-code site"
     said = re.findall(r"[^\W_]+", h)
     names = re.findall(r"[^\W_]+", name.lower())
-    ours = lambda w: w in AGREE or w in FILLER or any(difflib.SequenceMatcher(None, w, n).ratio() >= 0.8 for n in names)
+    ours = lambda w: w in AGREE or w in FILLER or any(w == n or (min(len(w), len(n)) > 3 and difflib.SequenceMatcher(None, w, n).ratio() >= 0.8) for n in names)
     key = {"yes", "yeah", "yep", "ok", "okay", "sure", "ahead", "run", "proceed", "confirm", "do", *APPROVE} if is_open else set(APPROVE)
     return bool(set(said) & key) and "?" not in heard and all(ours(w) for w in said)
 
@@ -302,7 +302,14 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
             if not picked(d["option"], labels, heard):
                 return out
         line = out["confirm"].replace("Allow this in ", "Allowing in ", 1).replace("Say no to this in ", "Saying no in ", 1).replace("Pick ", "Picking ", 1)
-        out = _go(out, line.replace(f"in {name}? ", f"in {name}: ", 1).rstrip("?.") + ".")
+        if do == "approve":  # the request word for word: "rm -r ." isn't "rm -r"
+            what = asks["confirm"][len(f"Allow this in {name}? "):]
+            if not what.startswith("Run: ") and sid != open_sid:
+                return asks  # a file: what goes in it is only on that chat's screen
+            line = f"Allowing in {name}: {what}"
+        else:
+            line = line.replace(f"in {name}? ", f"in {name}: ", 1).rstrip("?.") + "."
+        out = _go(out, line)
         if do == "approve":  # you hear all of it, and have time to stop it. Commands are read slowly: a long one asks
             if len(out["say"]) > 130:
                 return asks
