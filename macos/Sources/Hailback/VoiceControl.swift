@@ -64,6 +64,7 @@ final class VoiceControl: ObservableObject {
 
     /// Dragging the avatar, Escape, or turning it off: nothing is sent.
     func cancel() {
+        if pending != nil || phase == .sending { outcome("cancelled") }
         turn += 1; held = false; pending = nil; endWalk()
         listener?.cancel(); listener = nil
         Dictation.busy = false
@@ -126,6 +127,9 @@ final class VoiceControl: ObservableObject {
         if path == "api/voice/end-many" { note("Ending them…") }
         if path.hasPrefix("api/voice/") { body["keep"] = Self.keep }
         let r = try? await HailbackAPI.shared.post(path, body)
+        if !path.hasPrefix("api/voice/") {  // the server notes its own
+            outcome(r?["ok"] as? Bool != true ? "failed" : path == "api/new" ? "started" : "done")
+        }
         store?.refresh()
         guard me == turn else { return }
         if let said = r?["said"] as? String { say(said) }
@@ -159,6 +163,11 @@ final class VoiceControl: ObservableObject {
     private func prepare(_ sid: String, after: Task<[String: Any]?, Never>? = nil) -> Task<[String: Any]?, Never> {
         Task { _ = await after?.value; return try? await HailbackAPI.shared.post("api/voice/brief", ["sid": sid, "keep": Self.keep]) }
     }
+    /// For the voice history: how it ended, when the server can't know.
+    private func outcome(_ what: String) {
+        guard Self.keep else { return }
+        Task { _ = try? await HailbackAPI.shared.post("api/voice/outcome", ["what": what, "keep": true]) }
+    }
     private func endWalk() { visited = nil; ready.values.forEach { $0.cancel() }; ready = [:] }
 
     private func ask(_ q: String, _ d: [String: Any], open sid: String?) {
@@ -175,7 +184,7 @@ final class VoiceControl: ObservableObject {
     }
     private func hideLater(_ sec: Double) {
         let me = turn, p = phase
-        Task { try? await Task.sleep(for: .seconds(sec)); if me == turn, phase == p { pending = nil; phase = .idle; endWalk(); VoicePanel.shared.hide() } }
+        Task { try? await Task.sleep(for: .seconds(sec)); if me == turn, phase == p { if p == .question { outcome("unanswered") }; pending = nil; phase = .idle; endWalk(); VoicePanel.shared.hide() } }
     }
     private func show(_ sid: String) { store?.selected = sid; NSApp.activate(ignoringOtherApps: true) }
     private func name(_ sid: String?) -> String { store?.sessions.first { $0.id == sid }?.title ?? "the chat" }
