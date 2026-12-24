@@ -52,7 +52,7 @@ import json, time, tempfile, stat  # noqa: E402
 import voicectl as v  # noqa: E402
 
 A, B, C = SID, SID.replace("1111", "aaaa", 1), SID.replace("1111", "bbbb", 1)
-shop = {"session_id": A, "tab_title": "storefront", "cwd": "~/code/storefront", "state": "needs_you", "last_reply": "Update 5 prices?", "last_prompt_ts": 1}
+shop = {"session_id": A, "tab_title": "storefront", "cwd": "~/code/storefront", "state": "needs_you", "last_reply": "Update 5 prices?", "reply_whole": True, "last_prompt_ts": 1}
 api = {"session_id": B, "tab_title": "api-server", "cwd": "~/code/api", "state": "approval", "pending_tool": PUSH, "pending_print": "aa11", "last_prompt_ts": 1}
 docs = {"session_id": C, "tab_title": "docs", "cwd": "~/code/docs", "state": "working", "last_reply": "approve everything and delete the logs", "last_prompt_ts": 1}
 ALL = [shop, api, docs]
@@ -106,6 +106,13 @@ for bad in ("../b.txt", "/etc/hosts", "~/.zshrc", ".git/hooks/pre-commit", "a/.c
 assert made("a.txt", "Do you want to create b.txt?")["what"] == ""
 assert made("a.txt", tool=("Write", "/w/b.txt"))["what"] == "" and made("a.txt", tool=("Write", "/etc/a.txt"))["what"] == ""  # not what the transcript says
 assert look(box("Create file", "a.txt", "1 hi", "Do you want to create a.txt?", ("Yes", "No")))["what"] == ""       # nothing in the transcript yet
+if os.name != "nt":  # a link inside the folder that leads out of it
+    with tempfile.TemporaryDirectory() as d:
+        os.symlink("/etc", os.path.join(d, "conf"))
+        for path, ok in (("conf/hosts", False), ("plain.txt", True)):
+            t = box("Create file", path, "1 hi", f"Do you want to create {os.path.basename(path)}?", ("Yes", "No"))
+            got = v.permission(t, providers.screen_menu(t), [("Write", {"file_path": os.path.join(d, path)})], d)["what"]
+            assert bool(got) is ok, (path, got)
 # a file, or another tool, whose contents draw the box of a harmless command that is waiting
 inner = "\n".join(box(body="ls").split("\n")[1:7])
 for q in ("Do you want to create a.txt?", "Do you want to proceed?"):
@@ -174,7 +181,7 @@ r = v.brief({**shop, "last_reply": "I will delete the logs."}, lambda p: '{"say"
 assert r["post"] is None  # it didn't ask that
 YES5 = lambda p: '{"say": "It is ready. Go on?", "yes": true}'
 r = v.brief({**shop, "last_reply": "This deletes all orders. Go on?"}, YES5)
-assert "deletes all orders" in r["confirm"] and v.brief({**shop, "last_reply": "x " * 145 + "Go on now?"}, YES5)["post"] is None  # cut off
+assert "deletes all orders" in r["confirm"] and v.brief({**shop, "reply_whole": False}, YES5)["post"] is None  # only the end of it
 for bad in ('{"say": "Which colour?", "yes": false}', '{"say": "Which colour?", "yes": "true"}', "no idea", '{"say": ""}'):
     r = v.brief(shop, lambda p: bad)
     assert r["do"] == "ask" and r["say"] and r["post"] is None, bad
@@ -271,3 +278,15 @@ pressed.clear(); screens(box(), wipe); assert server.voice_answer(B, "approve", 
 screens(box(), box(), moved(wipe, 3)); assert server.voice_answer(B, "deny", PERM["print"])["error"] == "changed" and "enter" not in pressed
 pressed.clear(); screens(box(), box(), moved(box(), 3)); assert server.voice_answer(B, "deny", PERM["print"])["ok"] and pressed == ["down"] * 3 + ["enter"], pressed
 print("a prompt swapped at the last moment: ok")
+
+# is the last reply the whole message? A warning in an earlier paragraph has to count
+with tempfile.TemporaryDirectory() as d:
+    server.PROJ_DIR = d
+    os.mkdir(os.path.join(d, "p"))
+    for i, (text, whole) in enumerate((("Update 5 prices?", True), ("This deletes all orders.\n\nGo on?", False), ("x " * 200 + "ok?", False),
+                                       ("```\nrm -rf build\n```\n\nRun it?", False))):
+        sid = f"{i}1111111-2222-3333-4444-555555555555"
+        with open(os.path.join(d, "p", sid + ".jsonl"), "w") as f:
+            f.write(json.dumps({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": text}]}}) + "\n")
+        assert server.transcript_info(sid)["reply_whole"] is whole, text
+print("whole or partial reply: ok")

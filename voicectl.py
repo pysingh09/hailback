@@ -68,9 +68,11 @@ def permission(text, menu, calls, cwd=""):
                 what = f"Run: {c}"
         elif tool in ("Write", "Edit") and len(head) == 2 and head[0] in ("Create file", "Edit file", "Overwrite file"):
             # the question has only the file's name. Outside the chat's folder, or hidden (.git, .claude, .env): on screen
-            path = os.path.relpath(str(inp.get("file_path") or "/"), cwd or "/")
+            full, base = str(inp.get("file_path") or "/"), cwd or "/"
+            path = os.path.relpath(full, base)
+            linked = os.path.relpath(os.path.realpath(full), os.path.realpath(base)) != path  # really somewhere else
             verb = {"Create": "create", "Edit": "make this edit to", "Overwrite": "overwrite"}[head[0].split()[0]]
-            if len(path) <= 120 and path.isprintable() and all(p and p[0] not in ".~" for p in path.split("/")) \
+            if not linked and len(path) <= 120 and path.isprintable() and all(p and p[0] not in ".~" for p in path.split("/")) \
                     and head[1] == path and question == f"Do you want to {verb} {os.path.basename(path)}?":
                 what = f"{head[0].split()[0]} the file {path}. Its contents are on screen"
     seen = json.dumps([box, lines[q], opts])
@@ -189,8 +191,8 @@ def brief(s, ask_claude, recent=lambda s: [], look=lambda s: None):
     except Exception:
         return _say("ask", f"{name} is waiting for you. I couldn't sum it up: have a look.", sid)
     last = " ".join((s.get("last_reply") or "").split())
-    if d.get("yes") is not True or s.get("state") == "working" or not last.rstrip("*_ ").endswith("?") or len(last) >= 300:
-        return _say("ask", say, sid)  # (300: the server cuts it there, so the start may be missing)
+    if d.get("yes") is not True or s.get("state") == "working" or not last.rstrip("*_ ").endswith("?") or s.get("reply_whole") is not True:
+        return _say("ask", say, sid)  # last_reply is usually only the end of the message: what comes before may matter
     # what a yes answers is the chat's own words, all of them, not Claude's summary
     return {**_say("send", "", sid), "confirm": f"{name} says: {last}", "text": "Yes, go ahead.",
             "post": {"path": "api/voice/send", "body": {"sid": sid, "text": "Yes, go ahead.", "view": view(s)}}}
