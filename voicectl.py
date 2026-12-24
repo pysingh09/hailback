@@ -279,12 +279,27 @@ def describe(ss, open_sid, recent):
     return json.dumps(rows, ensure_ascii=False), ids
 
 
-def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=False, look=lambda s: None, folders=(), open_mic=False, about=None):
+def _panel(tasks, earlier):
+    """What you see on the voice panel, and what was said before Claude was (re)started."""
+    lines = lambda xs: [" ".join(x.split())[:300] for x in xs if isinstance(x, str)] if isinstance(xs, (list, tuple)) else []
+    tasks = lines(tasks)[-8:]
+    said = [" / ".join(lines([f"user: {r.get('me') or ''}", f"you: {r.get('it') or ''}"])) for r in earlier if isinstance(r, dict)][-4:] if isinstance(earlier, (list, tuple)) else []
+    n = {}
+    for t in tasks:
+        n[t.rsplit("|", 1)[-1].strip()] = n.get(t.rsplit("|", 1)[-1].strip(), 0) + 1
+    count = ", ".join(f"{c} {k}" for k, c in n.items())
+    out = ("PANEL (the task list the user sees, one line per task they gave you: task | chat | state; the counter on top says "
+           f'"{count}"; answer questions about it from here): {json.dumps(tasks, ensure_ascii=False)}\n') if tasks else ""
+    return out + (f"EARLIER IN THIS CONVERSATION: {json.dumps(said, ensure_ascii=False)}\n" if said else "")
+
+
+def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=False, look=lambda s: None, folders=(), open_mic=False, about=None, tasks=(), earlier=()):
     """-> {"do", "sid", "say", "confirm", "post"}. `confirm` is a question to read out: `post` may only be made after a
     yes to it. The caller sends the whole decision back as `asked` with what you said next. `trust` lets a
     message, a new chat or a stop go without one, if the words are yours (see _go). `look` reads a chat's permission prompt off its screen. `folders`: paths a new chat can start in.
     `open_mic`: the microphone had opened by itself, so it may have heard other people.
-    `about`: the chat you named earlier in this conversation: "tell it ..." may mean that one."""
+    `about`: the chat you named earlier in this conversation: "tell it ..." may mean that one.
+    `tasks`: the lines of the task list on the voice panel. `earlier`: the last rounds, for a Claude that has just started."""
     heard = " ".join(heard.split())[:1000]
     if not heard:
         return _say("none", "I didn't hear anything.")
@@ -301,7 +316,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     question = asked["confirm"] if asked else before
     chats, ids = describe(ss, open_sid, recent)
     places = {f"f{i}": p for i, p in enumerate(folders, 1)}
-    prompt = f"CHATS: {chats}\nFOLDERS: {json.dumps(places, ensure_ascii=False)}\nQUESTION: {question or 'none'}\n{OPEN_MIC if open_mic else ''}HEARD: {heard}"
+    panel = _panel(tasks, earlier if getattr(ask_claude, "fresh", False) else ())
+    prompt = f"CHATS: {chats}\nFOLDERS: {json.dumps(places, ensure_ascii=False)}\n{panel}QUESTION: {question or 'none'}\n{OPEN_MIC if open_mic else ''}HEARD: {heard}"
     try:
         raw = ask_claude(prompt)
     except Exception as e:
@@ -514,6 +530,12 @@ class Claude:
         """Its process id, so the chat list can leave it out: Claude Code records it like any other session."""
         p = self.p
         return p.pid if p else None
+
+    @property
+    def fresh(self):
+        """The next question goes to a process that remembers nothing of this conversation."""
+        p = self.p
+        return not p or p.poll() is not None or self.turns == 0 or self.turns >= MAX_TURNS
 
     def _start(self):
         exe = self.binary or shutil.which("claude") or os.path.expanduser("~/.local/bin/claude")

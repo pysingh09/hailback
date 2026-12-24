@@ -132,6 +132,12 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         check(st.read == ["s1"], "a chat too quick to be seen working: its answer is still read")
         st.sessions[0].working = true; fresh(["tell shop", "tell shop", ""]); await tap(); await until(9) { v.holding }
         check(v.jobs.count == 2 && v.tally == "2 working", "two tasks for one chat are two lines: \(v.tally)")
+        api.answers["tell me when"] = ["do": "wait", "sid": "s1", "say": "Okay, I'll tell you."]
+        st.sessions[0].working = true; fresh(["tell shop", "tell me when", ""]); await tap(); await until(9) { v.holding }
+        check(v.jobs.count == 1 && v.awaits(st.sessions[0]), "asking to be told about a task you gave adds no second line: \(v.jobs.map(\.text))")
+        check((api.asked.last?["tasks"] as? [String])?.count == 1 && (api.asked.last?["earlier"] as? [Any])?.isEmpty == false, "the panel and what was said go along")
+        st.sessions[0].working = true; fresh(["tell me when", ""]); await tap(); await until(9) { v.holding }
+        check(v.jobs.count == 1, "for work you didn't give here there is one line")
         st.sessions[0].working = true; fresh(["tell shop", "", "that is all"]); await tap(); await until(9) { v.holding }; v.toggleMute(); await until(9) { over() }
         check(v.jobs.isEmpty, "the tasks are cleared when the conversation ends")
         check(api.asked.count == 2 && !v.awaits(st.sessions[0]), "you can go on talking while it waits; ending the conversation ends the waiting")

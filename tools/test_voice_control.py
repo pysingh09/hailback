@@ -644,6 +644,18 @@ for sp in "\u2003", "\u00a0", "\u200b", "\u200e", "\u2060", "\ufeff", "\u3000", 
 assert v.plain_message("!\u2003 / ") == "" and v.plain_message("fix a/b #3!") == "fix a/b #3!"
 print("plain messages: ok")
 
+# it knows the task list on the panel, and what was said before it was restarted
+class _C:
+    fresh = True
+    def __call__(self, p): self.p = p; return '{"do":"answer","text":"x"}'
+_c = _C(); _k = dict(tasks=["Fix it | shop | working", "Look | docs | working"], earlier=[{"me": "fix it", "it": "Sending to shop."}])
+v.decide("why two working", A, [shop], None, _c, **_k); assert '"2 working"' in _c.p and "Fix it | shop" in _c.p and "Sending to shop." in _c.p
+_c.fresh = False; v.decide("why", A, [shop], None, _c, **_k); assert "EARLIER" not in _c.p and "PANEL" in _c.p
+for bad in (None, "x", [1, None], {"a": 1}, [{"me": 5}]):
+    _c.fresh = True; assert v.decide("why", A, [shop], None, _c, tasks=bad, earlier=bad)["do"] == "answer"
+v.decide("why", A, [shop], None, _c); assert "PANEL" not in _c.p and "EARLIER" not in _c.p
+print("panel: ok")
+
 assert v.meant("end", "No worries, for now we can exit and close this chat") and not v.meant("end", "no, don't close this chat")
 _o = v.decide("open the shop and see what is pending", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"It asks about the footer."}')
 assert _o["do"] == "open" and _o["say"] == "It asks about the footer." and _o["sid"] == A

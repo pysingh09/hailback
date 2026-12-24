@@ -60,6 +60,14 @@ final class VoiceControl: ObservableObject {
         let t = task.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
         jobs.append(Job(key: key, text: t.prefix(1).uppercased() + t.dropFirst(), name: key == "main" ? "Main chat" : chat(key)?.title ?? "New chat", state: queued ? .queued : .running, since: Date()))
     }
+    /// "Tell me when it's done": a task you already gave that chat is the same work, not a second one.
+    private func follow(_ sid: String) {
+        let mine = jobs.filter { chat($0.key)?.id == sid && $0.state != .done && $0.state != .gone }
+        guard !mine.isEmpty else { give(sid, "Tell you when it's done", seen: true); return }
+        if !awaited.keys.contains(where: { chat($0)?.id == sid }) { awaited[mine[0].key] = (Date(), true) }
+    }
+    /// What the panel shows, so that a question about it can be understood.
+    private var onPanel: [String] { jobs.suffix(8).map { "\($0.text.prefix(120)) | \($0.name) | \($0.state.rawValue)" } }
     private func settle(_ key: String, _ state: Job.State) {
         let over: Set<Job.State> = [.done, .gone]
         let mine = Set(jobs.filter { $0.key == key && !over.contains($0.state) }.map(\.id))
@@ -350,7 +358,8 @@ final class VoiceControl: ObservableObject {
             var asked: [String: Any]?
             if let p = pending, Date().timeIntervalSince(p.at) < Self.answerWithin { asked = p.decision }
             let was = pending; pending = nil
-            var body: [String: Any] = ["heard": text, "open": store?.selected ?? "", "keep": Self.keep, "open_mic": open]
+            var body: [String: Any] = ["heard": text, "open": store?.selected ?? "", "keep": Self.keep, "open_mic": open, "tasks": onPanel,
+                                       "earlier": rounds.map { ["me": String($0.me.prefix(300)), "it": String($0.it.prefix(300))] }]
             if let asked { body["asked"] = asked }
             guard let d = try? await HailbackAPI.shared.post("api/voice/decide", body) else {
                 if me == turn { talking = false; say("Hailback's server didn't answer. Nothing was done.") }
@@ -400,7 +409,7 @@ final class VoiceControl: ObservableObject {
         case "next":
             walk(me)
         case "wait":
-            if let sid { give(sid, "Tell you when it's done", seen: true) }
+            if let sid { follow(sid) }
             say(text)
         case "stop" where visited != nil: endWalk(); note("Okay")
         case "stop", "bye": talking = false; endWalk(); note("Okay", 2)  // the conversation is over
