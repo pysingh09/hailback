@@ -49,6 +49,7 @@ struct PendingTool: Decodable, Hashable {
     let name: String?
     let brief: String?
     let screen_menu: ScreenMenu?
+    let second: String?  // what the middle button really does; "" = there is no such option; nil = an older server
     let questions: [Question]?
 }
 
