@@ -67,6 +67,7 @@ struct HailbackApp: App {
             .commandsRemoved()  // our own menu item below has the shortcut
             .commands { CommandGroup(after: .windowArrangement) { HealthMenuButton() } }
 
+        Window("Voice History", id: "voice-history") { VoiceHistoryView() }
         Settings { SettingsView() }
 
         MenuBarExtra(isInserted: $menuBar) {

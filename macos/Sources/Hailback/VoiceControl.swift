@@ -83,7 +83,7 @@ final class VoiceControl: ObservableObject {
             var asked: [String: Any]?
             if let p = pending, Date().timeIntervalSince(p.at) < Self.answerWithin { asked = p.decision }
             pending = nil
-            var body: [String: Any] = ["heard": text, "open": store?.selected ?? ""]
+            var body: [String: Any] = ["heard": text, "open": store?.selected ?? "", "keep": Self.keep]
             if let asked { body["asked"] = asked }
             guard let d = try? await HailbackAPI.shared.post("api/voice/decide", body) else {
                 if me == turn { say("Hailback's server didn't answer. Nothing was done.") }
@@ -122,11 +122,14 @@ final class VoiceControl: ObservableObject {
 
     /// Does what was agreed. The server refuses if the chat asks or says something else by now.
     private func run(_ d: [String: Any], _ me: Int) async {
-        guard let p = d["post"] as? [String: Any], let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { note("Nothing to do"); return }
+        guard let p = d["post"] as? [String: Any], let path = p["path"] as? String, var body = p["body"] as? [String: Any] else { note("Nothing to do"); return }
+        if path == "api/voice/end-many" { note("Ending them…") }
+        if path.hasPrefix("api/voice/") { body["keep"] = Self.keep }
         let r = try? await HailbackAPI.shared.post(path, body)
         store?.refresh()
         guard me == turn else { return }
-        if r?["ok"] as? Bool == true {
+        if let said = r?["said"] as? String { say(said) }
+        else if r?["ok"] as? Bool == true {
             if path == "api/new", let tty = r?["tty"] as? String { store?.openWhenListed(tty: tty) }
             note(path == "api/new" ? "Starting the new chat…" : path == "api/voice/end" ? "Chat ended" : r?["queued"] as? Bool == true ? "Queued: it's still working" : "Done")
             if visited != nil { try? await Task.sleep(for: .milliseconds(700)); if me == turn { walk(me) } }
@@ -136,6 +139,7 @@ final class VoiceControl: ObservableObject {
     }
 
     /// "What needs me?": opens the next waiting chat, reads out what it wants, and waits for your answer.
+    private static var keep: Bool { UserDefaults.standard.bool(forKey: Prefs.voiceHistory) }
     private func walk(_ me: Int) {
         let start = visited == nil
         let left = (store?.waitingQueue ?? []).filter { !(visited ?? []).contains($0.id) }
@@ -153,7 +157,7 @@ final class VoiceControl: ObservableObject {
         }
     }
     private func prepare(_ sid: String, after: Task<[String: Any]?, Never>? = nil) -> Task<[String: Any]?, Never> {
-        Task { _ = await after?.value; return try? await HailbackAPI.shared.post("api/voice/brief", ["sid": sid]) }
+        Task { _ = await after?.value; return try? await HailbackAPI.shared.post("api/voice/brief", ["sid": sid, "keep": Self.keep]) }
     }
     private func endWalk() { visited = nil; ready.values.forEach { $0.cancel() }; ready = [:] }
 
@@ -177,6 +181,6 @@ final class VoiceControl: ObservableObject {
     private func name(_ sid: String?) -> String { store?.sessions.first { $0.id == sid }?.title ?? "the chat" }
     /// Names the recogniser can't know: your chats and their folders.
     private func hints() -> [String] {
-        Array(Set((store?.sessions ?? []).flatMap { [$0.title, ($0.folder as NSString).lastPathComponent] })).filter { $0.count > 2 }
+        ["Hailback", "terminate", "except", "end all finished chats", "what needs me"] + Array(Set((store?.sessions ?? []).flatMap { [$0.title, ($0.folder as NSString).lastPathComponent] })).filter { $0.count > 2 }
     }
 }

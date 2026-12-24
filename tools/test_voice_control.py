@@ -155,6 +155,15 @@ assert go("new chat", {"do": "new", "folder": None}, folders=PLACES)["post"]["bo
 assert "home folder" in go("new chat at home", {"do": "new", "folder": "f2"}, folders=PLACES)["confirm"]
 assert nothing(go("new chat in x", {"do": "new", "folder": "/etc"}, folders=PLACES)) and nothing(go("new chat", {"do": "new"}, open_sid=""))
 
+# several at once: only finished ones, all named, and a yes covers exactly those
+d1, d2 = {**shop, "state": "done"}, {**shop, "session_id": B, "tab_title": "blog", "state": "done"}
+four = [d1, d2, docs, {**shop, "session_id": "4" * 8 + "-2222-3333-4444-555555555555", "tab_title": "quiz"}]
+r = go("end all finished", {"do": "end", "chats": ["c1", "c2", "c3", "c4", "c9", "c1", 7]}, ss=four, trust=True)
+assert r["confirm"].startswith("End 2 chats: storefront and blog? I'm leaving docs and quiz"), r
+assert r["post"] == {"path": "api/voice/end-many", "body": {"chats": [{"sid": A, "view": v.view(d1)}, {"sid": B, "view": v.view(d2)}]}}
+assert nothing(go("end both", {"do": "end", "chats": ["c3", "c4"]}, ss=four)) and "docs" in go("end it", {"do": "end", "chats": ["c3"]}, ss=four)["confirm"]
+assert nothing(go("end all", {"do": "end", "chats": []}, ss=four)) and nothing(go("end all", {"do": "end", "chats": ["x", "y"]}, ss=four))
+
 # approving: our words, the exact request, never without a yes, never "don't ask again"
 r = go("approve it", {"do": "approve", "chat": "c2", "text": "it only runs tests"}, trust=True)
 assert "git push origin main" in r["confirm"] and "tests" not in r["confirm"]
@@ -263,6 +272,18 @@ now[0] = {**shop, "state": "working"}                                           
 assert server.voice_end(A, v.view(shop))["error"] == "changed" and server.voice_end(A, "")["error"] == "changed" and ended == [A]
 now[0] = None
 assert not server.voice_end(A, v.view(shop))["ok"] and ended == [A]
+byid = {A: d1, B: {**d2, "last_reply": "Wait, one more thing."}}                  # B wrote something since
+was_of, server._session_of = server._session_of, lambda sid, max_age=1.0: byid.get(sid)
+ended.clear()
+r = server.voice_end_many([{"sid": A, "view": v.view(d1)}, {"sid": B, "view": v.view(d2)}, "junk"])
+assert r["ok"] and ended == [A] and "Ended 1." in r["said"] and "blog" in r["said"], r
+byid[A] = {**d1, "state": "working"}
+assert server.voice_end_many([{"sid": A, "view": v.view(byid[A])}])["error"] == "changed" and not server.voice_end_many(None)["ok"] and ended == [A]
+byid[A], quiet = d1, server.end_session
+server.end_session = lambda sid: {"ok": False, "error": "it didn't stop"}
+assert "didn't stop" in server.voice_end_many([{"sid": A, "view": v.view(d1)}])["said"]
+server.end_session = quiet
+server._session_of = was_of
 server.end_session = real_end
 print("voice send: ok")
 
@@ -418,3 +439,21 @@ pressed.clear(); screens(plan, plan, moved(plan, 1)); assert server.answer_menu(
 pressed.clear(); screens(plan, plan, moved(other, 1)); assert server.answer_menu(B, 1, seen)["error"] == "changed" and "enter" not in pressed
 pressed.clear(); screens(plan, other); assert server.answer_menu(B, 0, seen)["error"] == "changed" and pressed == []
 print("No and menu choices are checked right before Enter: ok")
+
+# the history: words and answers, private, newest kept, never the command of an approval
+with tempfile.TemporaryDirectory() as d:
+    server.VOICE_HISTORY = os.path.join(d, "x", "h.jsonl")
+    secret = {**api, "pending_tool": PUSH}
+    asked = v._answer("approve", None, secret, B, "api-server", {**PERM, "what": "Run: curl -H token123"})
+    assert "token123" in asked["confirm"] and "token123" not in server._voice_said(asked) and "api-server" in server._voice_said(asked)
+    assert "token123" not in server._voice_said(v._answer("deny", None, secret, B, "is it? ok", {**PERM, "what": "Run: curl -H token123"}))
+    server.note_voice(heard="open the blog", do="open", chat="", answer="x" * 900)
+    row = server.voice_history()[0]
+    assert row["heard"] == "open the blog" and "chat" not in row and len(row["answer"]) == 600
+    assert os.name == "nt" or stat.S_IMODE(os.stat(server.VOICE_HISTORY).st_mode) == 0o600
+    server.VOICE_KEEP = 3
+    for i in range(5):
+        server.note_voice(heard=str(i))
+    assert [r["heard"] for r in server.voice_history()] == ["2", "3", "4"]
+    assert server._voice_result({"ok": False, "error": "changed"}, False)["error"] == "changed" and len(server.voice_history()) == 3
+print("voice history: ok")

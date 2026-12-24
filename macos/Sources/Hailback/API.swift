@@ -200,6 +200,7 @@ final class HailbackAPI: @unchecked Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         guarded(&req)
+        if path == "api/voice/end-many" { req.timeoutInterval = 90 }  // seconds for each chat
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.data(for: req)
         try check(resp)
