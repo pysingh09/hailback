@@ -11,7 +11,7 @@ final class VoiceControl: ObservableObject {
     @Published private(set) var phase = Phase.idle { didSet { face() } }
     @Published private(set) var heard = ""
     @Published private(set) var message = ""
-    /// The rounds before this one, oldest first, so you see the conversation you're in. It starts over after 3 quiet minutes.
+    /// The rounds before this one, oldest first, so you see the conversation you're in. Opening the panel again starts an empty one; old ones are in the voice history.
     struct Round: Identifiable { let id = UUID(); let me, it: String }
     @Published private(set) var rounds: [Round] = []
     private var answer = ""  // what it first said in this round; `message` goes on to how it ended
@@ -72,6 +72,7 @@ final class VoiceControl: ObservableObject {
         heldAt = Date(); muted = false
         if phase == .listening, free, listener != nil { held = true; return }  // it's open already: release() says what this was
         if phase == .sending { outcome("cancelled") }  // talking again stops what was about to go
+        if phase == .idle { startEmpty() }
         held = true; listen(free: false)
     }
 
@@ -327,6 +328,7 @@ final class VoiceControl: ObservableObject {
         case .idle: AvatarPanel.shared.talk = speaking ? .talk : nil
         }
     }
+    private func startEmpty() { rounds = []; heard = ""; message = ""; answer = "" }
     private func keepRound() {
         if Date().timeIntervalSince(lastTalk) > 180 { rounds = [] }
         let it = answer.isEmpty || answer == message ? message : message.isEmpty ? answer : "\(answer)\n\(message)"
@@ -339,7 +341,7 @@ final class VoiceControl: ObservableObject {
             turn += 1; listener?.cancel(); listener = nil; free = false; Dictation.busy = false
         } else if phase != .idle && phase != .note { later = text; return false }
         if Date().timeIntervalSince(mainAsked) < 600 { talking = Self.keepsGoing }  // you asked for it just now: you can answer
-        if message != text { keepRound() }
+        if phase == .idle { startEmpty() } else if message != text { keepRound() }
         answer = text; note(text, 12)
         return true
     }
