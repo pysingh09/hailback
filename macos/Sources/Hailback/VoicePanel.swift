@@ -126,6 +126,7 @@ private struct VoiceView: View {
                     if !v.talking { hint(v.canAnswer ? "or hold" : "Hold", "⌥`", "and answer") }
                 }
             }
+            if !v.jobs.isEmpty { jobs }
             if v.talking || v.phase == .listening || v.phase == .thinking { bar }
         }
         .multilineTextAlignment(.leading).frame(width: VoicePanel.card - 32, alignment: .leading)
@@ -146,6 +147,32 @@ private struct VoiceView: View {
     @ViewBuilder private var tools: some View {
         PanelButton(icon: "doc.on.doc", help: "Copy the conversation") { v.copy() }
         PanelButton(icon: "clock.arrow.circlepath", help: "Voice history") { NotificationCenter.default.post(name: .openVoiceHistory, object: nil) }
+    }
+    /// What you asked for, and how far it is. A click opens the chat.
+    private var jobs: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if !v.holding { Rectangle().fill(Look.hairline).frame(height: 1).padding(.bottom, 2) }
+            if v.jobs.count > 1 { Text(v.tally).font(.system(size: 11.5)).foregroundStyle(Look.muted) }
+            ForEach(v.jobs.suffix(5)) { j in
+                Button { v.open(j) } label: {
+                    HStack(spacing: 8) {
+                        Group {
+                            switch j.state {
+                            case .done: Image(systemName: "checkmark").font(.system(size: 10, weight: .bold)).foregroundStyle(Look.works)
+                            case .queued: Image(systemName: "clock").font(.system(size: 10)).foregroundStyle(Look.muted)
+                            case .gone: Image(systemName: "xmark").font(.system(size: 10)).foregroundStyle(Look.muted)
+                            default: Circle().fill(j.state == .needsYou ? Look.needsDot : Look.worksDot).frame(width: 7, height: 7)
+                            }
+                        }.frame(width: 12)
+                        Text(j.name).foregroundStyle(Look.ink).lineLimit(1).truncationMode(.tail)
+                        Spacer(minLength: 8)
+                        Text(j.state.rawValue).foregroundStyle(j.state == .needsYou ? Look.needs : Look.muted)
+                        if j.state == .running || j.state == .queued { Text(j.since, style: .timer).monospacedDigit().foregroundStyle(Look.muted).frame(width: 44, alignment: .trailing) }
+                    }.font(.system(size: 12.5)).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Open this chat").accessibilityLabel("\(j.name), \(j.state.rawValue)")
+            }
+        }
+        .animation(still ? nil : .easeOut(duration: 0.25), value: v.jobs)
     }
     /// Like a call: who has the turn, and the way out.
     private var bar: some View {

@@ -25,6 +25,8 @@ struct Session: Decodable, Identifiable, Hashable {
     var title: String { [tab_title, name, agent_label].compactMap { $0 }.first { !$0.isEmpty } ?? "Chat" }
     var needsYou: Bool { state == "approval" || state == "needs_you" }
     var working: Bool { state == "working" }
+    var needsApproval: Bool { state == "approval" }
+    var asksYou: Bool { state == "needs_you" }
     var hasTerminal: Bool { term == true }
     /// A Code chat in the Claude desktop app: Hailback sees its status and messages, but it has no terminal.
     var isDesktop: Bool { entrypoint == "claude-desktop" }

@@ -61,8 +61,12 @@ Talk to Hailback from any app. Off by default: turn on **Settings â†’ General â†
   "pick the second one", "stop", "end the finished ones", "new chat in shop, fix the header". Bigger requests go to a **main
   chat**, a Claude Code chat that Hailback starts when it is first needed.
 - **Keep the conversation going** (a second switch): after each answer the microphone opens again, so you can just reply. **End**,
-  "that's all", a tap on the key or silence closes it; **Mute** keeps the conversation with the microphone off. With a natural
-  voice (Kokoro) you can talk over an answer to stop it.
+  "that's all" or a tap on the key closes it, and so does a long silence (it asks "Anything else?" first); **Mute** keeps the
+  conversation with the microphone off. With the natural voice (Kokoro) you can talk over an answer to stop it.
+- **What you asked for stays in view:** each job has a line on the panel (working, queued, needs you, done) with its running time.
+  The conversation stays open while one is running, with the microphone closed, and reads out the result. "Tell me when the
+  API chat is done" does the same for work that was already running.
+- **Closing a chat** ("I'll continue later, close it for now") keeps it saved, so you can continue it later.
 - **It asks for a yes** before it sends a message, approves, ends or starts a chat. Opening a chat, stopping the work in the
   chat you have open and passing your words to the main chat happen straight away. With
   `voice_trust` on (see [Setup](../docs/SETUP.md#voice-control-mac-app)) clear requests go ahead without one; endings and approvals are said

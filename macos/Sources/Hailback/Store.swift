@@ -219,7 +219,8 @@ final class Store: ObservableObject {
                     selected = same.id  // Claude Code finished starting and got its real id: same chat, same tab
                 }
                 let sorted = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
-                if sorted != sessions { syncTabOrder(old: sessions, new: sorted); sessions = sorted }  // no redraw when nothing changed
+                if sorted != sessions { syncTabOrder(old: sessions, new: sorted); sessions = sorted }
+            VoiceControl.shared.look()  // no redraw when nothing changed
                 if error != nil { error = nil }
                 trackWaiting()
                 if first && selected == nil && starting == nil {  // just opened: show the chat at the top of the list

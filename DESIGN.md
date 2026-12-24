@@ -51,6 +51,9 @@ Use the names, not raw colours in views.
 - Whatever a yes agrees to is shown in full, never cut off. Yes is the one main button. While something is about to go, it is **Stop**.
 - The bar at the bottom says whose turn it is (Listening, Thinking, Speaking) with five moving bars: red while the
   microphone is open, because that must never be missed. **End** is the only red button.
+- What you asked for by voice is listed above the bar, one line per chat: a dot in the state's colour (green working, amber needs you), the
+  state in words and how long it runs; a counter on top when there are two or more. A finished one shows a check and goes after 8 seconds.
+  While it only waits for them, the panel shrinks to this list and the bar.
 - Voice History is a plain list split by hairlines, with its buttons in a bar at the bottom.
 
 ## Avatar
