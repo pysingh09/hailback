@@ -92,8 +92,15 @@ final class AppleListener: SpeechListener {
             return
         }
         #endif
+        await LiveAudio.shared.settled()
+        if LiveAudio.shared.ready, let push = Self.pusher(from: LiveAudio.shared.format, to: format, feed) {  // in a conversation: without Hailback's own voice
+            if let q = Self.silence(0.3, format) { feed.yield(AnalyzerInput(buffer: q)) }
+            shared = true; LiveAudio.shared.listen(push)
+            try await an.start(inputSequence: stream)
+            return
+        }
         let e = AVAudioEngine(), from = e.inputNode.outputFormat(forBus: 0), to = format
-        guard from.sampleRate > 0, let conv = AVAudioConverter(from: from, to: to) else { throw SpeechProblem.cantRecord }
+        guard from.sampleRate > 0, let push = Self.pusher(from: from, to: to, feed) else { throw SpeechProblem.cantRecord }
         if let q = Self.silence(0.3, to) { feed.yield(AnalyzerInput(buffer: q)) }  // one-word commands are missed without it
         e.inputNode.installTap(onBus: 0, bufferSize: 2048, format: from) { b, _ in
             if let c = b.floatChannelData?[0], b.frameLength > 0 {
@@ -101,6 +108,16 @@ final class AppleListener: SpeechListener {
                 for i in 0..<Int(b.frameLength) { sum += c[i] * c[i] }
                 LiveSpeech.level = max(0, min(1, (20 * log10(max(1e-6, (sum / Float(b.frameLength)).squareRoot())) + 50) / 35))
             }
+            push(b)
+        }
+        try e.start(); engine = e
+        try await an.start(inputSequence: stream)
+    }
+
+    /// Hands sound to the recogniser in the format it wants.
+    private static func pusher(from: AVAudioFormat, to: AVAudioFormat, _ feed: AsyncStream<AnalyzerInput>.Continuation) -> ((AVAudioPCMBuffer) -> Void)? {
+        guard let conv = AVAudioConverter(from: from, to: to) else { return nil }
+        return { b in
             guard let o = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * to.sampleRate / from.sampleRate) + 64) else { return }
             var used = false
             conv.convert(to: o, error: nil) { _, st in
@@ -109,8 +126,6 @@ final class AppleListener: SpeechListener {
             }
             feed.yield(AnalyzerInput(buffer: o))
         }
-        try e.start(); engine = e
-        try await an.start(inputSequence: stream)
     }
 
     private static func silence(_ sec: Double, _ f: AVAudioFormat) -> AVAudioPCMBuffer? {
@@ -121,7 +136,8 @@ final class AppleListener: SpeechListener {
         return b
     }
 
-    private func closeMic() { engine?.inputNode.removeTap(onBus: 0); engine?.stop(); engine = nil; LiveSpeech.level = 0 }
+    private var shared = false  // it listens through LiveAudio
+    private func closeMic() { if shared { shared = false; LiveAudio.shared.listen(nil) }; engine?.inputNode.removeTap(onBus: 0); engine?.stop(); engine = nil; LiveSpeech.level = 0 }
 
     func stop() async -> String {
         closeMic()

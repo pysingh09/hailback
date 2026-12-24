@@ -101,6 +101,7 @@ private struct VoiceView: View {
                     PanelButton(icon: "xmark", help: "Close") { v.dismiss() }
                 }
             }
+            if !v.holding {  // waiting for a result: only the bar
             ForEach(v.rounds) { r in
                 VStack(alignment: .leading, spacing: 6) {
                     if !r.me.isEmpty { mine(r.me, 2) }
@@ -116,6 +117,7 @@ private struct VoiceView: View {
             if !v.message.isEmpty {
                 Text(v.message).font(.system(size: 14, weight: .medium)).foregroundStyle(Look.ink).frame(maxWidth: .infinity, alignment: .leading)
                     .lineLimit(v.phase == .question || v.phase == .sending || v.canAnswer ? nil : 6).fixedSize(horizontal: false, vertical: true)
+            }
             }
             if v.phase == .sending { HStack(spacing: 8) { PanelAnswer(title: "Stop", main: true) { v.cancel() }; hint("or press", "esc", "") } }
             if v.canAnswer || v.phase == .question {
@@ -148,13 +150,13 @@ private struct VoiceView: View {
     /// Like a call: who has the turn, and the way out.
     private var bar: some View {
         HStack(spacing: 6) {
-            Wave(turn: turnNow, still: still).frame(width: 34, height: 20)
-            Text(turnNow.rawValue).font(.system(size: 12.5)).foregroundStyle(Look.muted).lineLimit(1)
+            Wave(turn: v.holding ? .thinking : turnNow, still: still).frame(width: 34, height: 20)
+            Text(v.holding ? v.waitingFor : turnNow == .speaking && v.canCutIn ? "Speaking, you can cut in" : turnNow.rawValue).font(.system(size: 12.5)).foregroundStyle(Look.muted).lineLimit(1)
             Spacer(minLength: 12)
             if v.talking {
-                if turnNow == .speaking { PanelButton(icon: "stop.fill", help: "Stop talking and listen (or tap ⌥`)") { v.interrupt() } }
+                if turnNow == .speaking && !v.holding { PanelButton(icon: "stop.fill", help: "Stop talking and listen (or tap ⌥`)") { v.interrupt() } }
                 tools
-                PanelButton(icon: v.muted ? "mic.slash.fill" : "mic.fill", help: v.muted ? "Turn the microphone on" : "Mute the microphone") { v.toggleMute() }
+                PanelButton(icon: v.muted || v.holding ? "mic.slash.fill" : "mic.fill", help: v.muted || v.holding ? "Turn the microphone on" : "Mute the microphone") { v.toggleMute() }
                 Button { v.dismiss() } label: {
                     Text("End").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white).padding(.horizontal, 12).frame(height: 24)
                         .background(Look.bad, in: Capsule()).contentShape(Capsule())

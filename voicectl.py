@@ -6,7 +6,7 @@ Claude runs headless through your own Claude Code login, with no tools; it only 
 import difflib, json, os, queue, re, shutil, subprocess, threading, time
 from hashlib import sha256
 
-ACTIONS = ("yes", "no", "open", "send", "approve", "deny", "choose", "interrupt", "end", "new", "main", "answer", "ask", "next", "stop", "bye", "none")
+ACTIONS = ("yes", "no", "open", "send", "approve", "deny", "choose", "interrupt", "end", "new", "main", "answer", "ask", "next", "stop", "bye", "wait", "none")
 TIMEOUT = 8.0         # seconds to wait for a decision
 IDLE_STOP = 30 * 60   # stop the Claude process after this long unused
 MAX_TURNS = 20        # restart it after this many decisions: old chat lists only slow it down
@@ -21,7 +21,8 @@ open = show a chat. send = pass a message to a chat. interrupt = stop what a cha
 end = close a chat for good: "end / close / kill / get rid of this chat". Only when they clearly mean the chat itself, not its work or a task in it. For several, put all their ids in chats: "all the finished ones" = every chat whose state is done, without the ones they want to keep. Often misheard: "terminator" for terminate, "accept" for except.
 new = start a new chat. folder is its id from FOLDERS, matched by sound and meaning; null if they named none (then it is the open chat's folder). If they named one that isn't there, ask. text = the first message for it, in their own words, or "".
 approve / deny = answer a chat whose state is approval. choose = pick an option of its question; option is its number.
-next = go to the next chat that needs them: "what needs me?", "next", "skip". stop = stop going through chats, or never mind (never "end this chat"). bye = the conversation with you is over: "that's all", "thanks, bye", "nothing else", "stop listening"; not when they also ask for something. answer = you answer aloud from CHATS; text is one or two short sentences.
+next = go to the next chat that needs them: "what needs me?", "next", "skip". stop = stop going through chats, or never mind (never "end this chat"). bye = the conversation with you is over: "that's all", "thanks, bye", "nothing else", "stop listening". Not for a mere "okay", "thanks" or "fine" (answer those in a few words), and not when they also ask for something. answer = you answer aloud from CHATS; text is one or two short sentences.
+wait = they only want to hear when a chat that is working now is done, or to wait for its result: "tell me when it's done", "let's wait for the review"; chat is that one.
 main = hand the user's words to the main chat: a full assistant that remembers, and can use files, the web, other apps and every chat, old ones too. For anything the others don't do in one step: several steps or chats, "and tell me when", "if it's fine, then", old chats and past decisions, research, a question CHATS doesn't answer, or an answer to what the main chat (main: true) just said. Plain work or a reply that fits the open chat is send. Never say that something can't be done: use main.
 ask = one short question, 20 words at most, naming the likely choices. none = it wasn't meant for you, or makes no sense.
 send: text is the user's own words, without the part that only names the chat, and with misheard words fixed. Never add anything, and never ask for a fuller or clearer message: pass on what they said, that chat can ask. A yes to a chat that is waiting for an answer, but not in state approval, is send.
@@ -176,6 +177,10 @@ def picked(option, labels, heard):
     return numbers == {option} if numbers else named(labels, heard) == option - 1
 
 
+BYE = r"\b(?:bye|goodbye|good ?night|that(?:'s| is| was|s)? (?:all|it)|nothing (?:else|more)|stop listening|(?:i'm|im|we're|i am|we are|all) (?:done|finished)|hang up|end (?:the |this |our )?(?:conversation|call|voice chat)|see you|talk (?:to you )?later)\b"
+DONE, MORE = "All done?", "Anything else?"  # the app asks MORE itself, after a long silence
+
+
 LIMITS = r"\b(?:not|never|except|only|without|unless|until)\b"
 
 
@@ -262,6 +267,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         return {**asked, "confirm": ask + asked["confirm"].replace(ask, "", 1)}
     if asked and (is_yes(heard) or (not risky and agreed(heard))):
         return {**_say("run", "", asked.get("sid")), "post": asked["post"]}
+    if before == DONE and agreed(heard):
+        return _say("bye", "")
     question = asked["confirm"] if asked else before
     chats, ids = describe(ss, open_sid, recent)
     places = {f"f{i}": p for i, p in enumerate(folders, 1)}
@@ -282,6 +289,12 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         return {**_say("none", ""), "ignored": True}
     if do == "yes" and asked and not risky and agreed(heard, loose=True):
         return {**_say("run", "", asked.get("sid")), "post": asked["post"]}
+    if before == MORE and do in ("no", "stop"):
+        do = "bye"
+    elif do == "bye" and before != MORE and not re.search(BYE, _plain(heard)):  # it only sounded like the end
+        return _say("bye", "") if before == DONE else _say("ask", DONE)
+    if do == "yes" and before == MORE:
+        return _say("answer", "Go ahead.")
     if do == "yes" and not asked:
         return _say("ask", "Yes to which chat?")
     if do == "yes":  # it took it for a yes, but you didn't plainly say one: ask again
@@ -325,6 +338,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
                        or (do in ("approve", "deny") and [c for c in ss if c.get("state") == "approval"] == [s]))
     if do == "open":
         return _say("open", "", sid)
+    if do == "wait":
+        return _say("wait", f"Okay, I'll tell you when {name} is done.", sid) if s.get("state") == "working" else _say("answer", f"{name} isn't working on anything now.", sid)
     if do == "interrupt":
         if s.get("state") != "working":
             return _say("none", f"{name} isn't working on anything.", sid)

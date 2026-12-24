@@ -11,14 +11,19 @@ enum Prefs { static let voiceControl = "voiceControl", voiceHistory = "voiceHist
 enum AvatarMood { case listen, think, talk, wait }
 @MainActor final class AvatarPanel { static let shared = AvatarPanel(); var talk: AvatarMood? }
 @MainActor final class VoicePanel { static let shared = VoicePanel(); var up = false; func show() { up = true }; func hide() { up = false } }
-struct Session { var id = "", title = "", folder = "" }
-@MainActor final class Store { var selected: String?; var sessions: [Session] = [], waitingQueue: [Session] = []; func refresh() {}; func openWhenListed(tty: String) {} }
+struct Session { var id = "", title = "", folder = "", working = false, main: Bool? = nil, tty: String? = nil }
+@MainActor final class Store { var selected: String?; var sessions: [Session] = [], waitingQueue: [Session] = []; func refresh() {}; var read: [String] = []; func readAnswer(_ s: Session) { read.append(s.id) }; func openWhenListed(tty: String) {} }
 
+/// Echo cancellation: `ready` as a test wants it.
+@MainActor final class LiveAudio {
+    static let shared = LiveAudio(); static var works = false; var ready = false, paused = 0, resumed = 0
+    func start() { ready = LiveAudio.works }; func stopWhenQuiet() { ready = false }; func settled() async {}; func pause() { paused += 1 }; func resume() { resumed += 1 }
+}
 /// Speaks for 0.3 s.
 @MainActor final class Speaker {
-    static let shared = Speaker(); private var n = 0; var said: [String] = []
+    static let shared = Speaker(); private var n = 0; var said: [String] = []; static var takes = 0.3, choice = "kokoro:x"
     var speakingID: String? { didSet { if speakingID != oldValue { VoiceControl.shared.face(); if speakingID == nil { VoiceControl.shared.next() } } } }
-    func speak(_ t: String, id: String) { if Mic.open { check(false, "it spoke while the microphone was open: \(t)") }; said.append(t); n += 1; let m = n; speakingID = id; Task { try? await Task.sleep(for: .seconds(0.3)); if m == self.n { self.speakingID = nil } } }
+    func speak(_ t: String, id: String) { if Mic.open, !LiveAudio.shared.ready { check(false, "it spoke while the microphone was open: \(t)") }; said.append(t); n += 1; let m = n; speakingID = id; if LiveAudio.shared.ready { VoiceControl.shared.speaking(t) }; Task { try? await Task.sleep(for: .seconds(Speaker.takes)); if m == self.n { self.speakingID = nil } } }
     func stop() { n += 1; speakingID = nil }
 }
 @MainActor protocol SpeechListener: AnyObject { func start(hints: [String], partial: @escaping (String) -> Void) async throws; func stop() async -> String; func cancel() }
@@ -29,7 +34,7 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
     static var lines: [String] = [], opened = 0, open = false, allowed = true
     private var heard = "", on = false
     func start(hints: [String], partial: @escaping (String) -> Void) async throws {
-        if Speaker.shared.speakingID != nil { check(false, "the microphone opened while it was speaking") }
+        if Speaker.shared.speakingID != nil, !LiveAudio.shared.ready { check(false, "the microphone opened while it was speaking") }
         Mic.opened += 1; Mic.open = true; on = true
         let line = Mic.lines.isEmpty ? "" : Mic.lines.removeFirst()
         Task { for w in line.split(separator: " ") { try? await Task.sleep(for: .milliseconds(60)); guard on else { return }; heard += (heard.isEmpty ? "" : " ") + w; partial(heard) } }
@@ -55,7 +60,7 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
     @MainActor static func main() async {
         UserDefaults.standard.register(defaults: [Prefs.voiceControl: true, Prefs.voiceTalk: true])
         let v = VoiceControl.shared, api = HailbackAPI.shared
-        VoiceControl.silence = 0.8; VoiceControl.answerSilence = 1.2; VoiceControl.settle = 0.1
+        VoiceControl.firstSilence = 0.8; VoiceControl.silence = 0.8; VoiceControl.lastSilence = 0.8; VoiceControl.answerSilence = 1.2; VoiceControl.settle = 0.1
         func tap() async { v.press(); try? await Task.sleep(for: .milliseconds(60)); v.release() }
         func fresh(_ lines: [String]) { v.cancel(); Speaker.shared.stop(); Mic.lines = lines; Mic.opened = 0; api.asked = []; api.did = []; Speaker.shared.said = [] }
         func over() -> Bool { v.phase == .idle && !Mic.open }
@@ -65,6 +70,8 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
                        "close them": ["do": "run", "post": ["path": "api/voice/end-many", "body": [String: Any]()]], "tv talk": ["do": "none", "ignored": true],
                        "ask main": ["do": "main", "say": "Passed on", "post": ["path": "api/voice/main", "body": [String: Any]()]]]
 
+        let part = CommandLine.arguments.dropFirst().first.flatMap(Int.init)  // they run side by side: tools/test_voice_mac.sh
+        if part == nil || part == 1 {
         fresh(["what is new", "tell it to go", "that is all"]); await tap(); await until(15) { api.asked.count == 3 && over() }
         check(api.asked.count == 3 && api.did == ["api/voice/send"], "one tap, three turns, one message sent: \(api.asked.count) \(api.did)")
         check(over() && Mic.opened == 3, "\"that is all\" closes the microphone: opened \(Mic.opened)")
@@ -74,7 +81,9 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         check(had > 0 && v.rounds.isEmpty && v.heard.isEmpty && v.message.isEmpty, "opened again: it starts empty, had \(had) rounds")
 
         fresh(["what is new", ""]); await tap(); await until(9) { api.asked.count == 1 && over() }
-        check(over() && Mic.opened == 2 && api.asked.count == 1, "silence after the answer closes it")
+        check(over() && Mic.opened == 3 && Speaker.shared.said.filter { $0 == "Anything else?" }.count == 1, "silence: it asks once if there is anything else, and only then closes")
+        fresh(["what is new", "", "tell it to go", "that is all"]); await tap(); await until(12) { api.did.count == 1 && over() }
+        check(api.did.count == 1, "and an answer to that goes on with the conversation")
 
         fresh(["deploy it", "yes", ""]); await tap(); await until(9) { api.did.count == 1 }
         check(api.did.count == 1 && (api.asked.last?["asked"] as? [String: Any]) != nil, "a question is answered without the key")
@@ -85,12 +94,14 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         check(v.phase == .question && !Mic.open && api.did.isEmpty, "unanswered: the microphone closes, the question stays, nothing is done")
         v.click(yes: true); await until { api.did.count == 1 }; check(api.did.count == 1, "its Yes still works")
 
-        fresh(["deploy it", "tv talk", "tv talk", "yes"]); await tap(); await until(12) { api.asked.count == 3 && !Mic.open && v.phase == .question }
-        check(api.did.isEmpty && Mic.opened == 3 && v.message == "Send deploy?" && !Speaker.shared.said.contains("I didn't get that."), "other people talking twice: it closes, says nothing, does nothing")
+        fresh(["deploy it", "tv talk", "tv talk", "tv talk", "yes"]); await tap(); await until(12) { api.asked.count == 4 && !Mic.open && v.phase == .question }
+        check(api.did.isEmpty && Mic.opened == 4 && v.message == "Send deploy?" && !Speaker.shared.said.contains("I didn't get that."), "other people talking three times: it closes, says nothing, does nothing")
 
         fresh(["close them", ""]); await tap(); await until(9) { Speaker.shared.said.contains("Ended 2 chats.") }
         check(Speaker.shared.said.contains("Ended 2 chats.") && Mic.opened == 1, "it waits for how a slow job went before listening")
 
+        }
+        if part == nil || part == 2 {
         fresh(["ask main", "", ""]); await tap(); await until(9) { Mic.opened == 2 && Mic.open }
         check(v.mainSaid("It is done.") && !Mic.open, "the main chat's answer comes in while it only listens"); Speaker.shared.speak("It is done.", id: "main")
         await until { Mic.opened == 3 }; check(Mic.opened == 3, "and then you can reply")
@@ -101,16 +112,64 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         fresh(["what is new", "tell it to go"]); await tap(); await until { Speaker.shared.speakingID != nil }; await tap(); await until { api.did.count == 1 }
         check(api.did.count == 1, "a tap while it speaks cuts in")
 
+        }
+        if part == nil || part == 3 {
+        // while a chat is still at what you asked, there is no time limit
+        let st = Store(); v.store = st; VoiceControl.look = 0.1; VoiceControl.startWithin = 0.5
+        st.sessions = [Session(id: "s1", title: "shop", working: true)]
+        api.answers["tell shop"] = ["do": "send", "say": "Sending to shop.", "wait": 0.0, "post": ["path": "api/voice/send", "body": ["sid": "s1", "text": "x"]]]
+        fresh(["tell shop", "", "that is all"]); await tap(); await until(9) { v.holding }; try? await Task.sleep(for: .seconds(2.5))
+        check(v.holding && !Mic.open && VoicePanel.shared.up && v.waitingFor == "Waiting for shop" && !Speaker.shared.said.contains("Anything else?"), "it waits as long as the chat works, with the microphone closed")
+        st.sessions[0].working = false
+        check(v.finished(st.sessions[0]) && v.mainSaid("shop. The header is blue."), "the answer comes into the conversation"); Speaker.shared.speak("shop. The header is blue.", id: "s1")
+        await until(9) { over() }; check(api.asked.count == 2 && over(), "and it listens again: \(api.asked.count)")
+
+        st.sessions[0].working = false; fresh(["tell shop", ""]); await tap(); await until(9) { !st.read.isEmpty }
+        check(st.read == ["s1"], "a chat too quick to be seen working: its answer is still read")
+        st.sessions[0].working = true; fresh(["tell shop", "", "that is all"]); await tap(); await until(9) { v.holding }; v.toggleMute(); await until(9) { over() }
+        check(api.asked.count == 2 && !v.awaits(st.sessions[0]), "you can go on talking while it waits; ending the conversation ends the waiting")
+        v.store = nil
+
         fresh([""]); await tap(); await until { Mic.open }; await tap(); await until { over() }; check(over(), "a second tap ends it")
         fresh(["tell it to go"]); v.press(); try? await Task.sleep(for: .seconds(0.7)); v.release(); await until { api.did.count == 1 }
         check(api.did.count == 1 && api.asked.first?["open_mic"] as? Bool == false, "holding the key still works")
         fresh([]); v.press(); v.cancel(); try? await Task.sleep(for: .seconds(0.4)); check(!Mic.open && over(), "stopped while opening: the microphone isn't left on")
         fresh([]); Mic.allowed = false; await tap(); try? await Task.sleep(for: .seconds(1.5)); check(Speaker.shared.said.count == 1, "no microphone: says so once, no loop"); Mic.allowed = true
+        }
+        if part == nil || part == 4 {
+        // with echo cancellation: talking over it
+        LiveAudio.works = true; Speaker.takes = 2; VoiceControl.cough = 0.3
+        api.answers["what is new"] = ["do": "answer", "say": "Two chats are waiting for you."]
+        fresh(["what is new", "stop tell it to go", "that is all"]); api.answers["stop tell it to go"] = api.answers["tell it to go"]
+        let t0 = Date(); await tap(); await until(9) { api.did.count == 1 }
+        check(api.did.count == 1 && Date().timeIntervalSince(t0) < 5.5, "talking over the answer stops it and is heard whole: \(api.asked.map { $0["heard"] ?? "" })")
+        await until(9) { over() }; check(over() && !LiveAudio.shared.ready, "and at the end the microphone and the echo canceller are off")
+
+        fresh(["what is new", "two chats are waiting", ""]); await tap(); await until { v.canCutIn }; try? await Task.sleep(for: .seconds(1))
+        check(Speaker.shared.speakingID != nil, "a bit of its own voice doesn't stop it")
+
+        fresh(["what is new", ""]); await tap(); await until { v.canCutIn }; let r0 = LiveAudio.shared.resumed; v.voiceHeard(); try? await Task.sleep(for: .seconds(0.5))
+        check(LiveAudio.shared.paused > 0 && LiveAudio.shared.resumed > r0 && Speaker.shared.speakingID != nil, "a cough only makes it pause")
+
+        api.answers["end it"] = ["do": "end", "say": "Ending shop.", "wait": 3.0, "post": ["path": "api/voice/end", "body": [String: Any]()]]
+        fresh(["end it", "no wait", "that is all"]); await tap(); await until(9) { over() }
+        check(api.did.isEmpty && api.asked.count == 3, "talking during the countdown stops what was about to happen: \(api.did)")
+
+        api.answers["approve it"] = ["do": "approve", "confirm": "Say approve. Run: ls?", "post": ["path": "api/voice/answer", "body": [String: Any]()]]
+        fresh(["approve it", ""]); await tap(); await until { Speaker.shared.speakingID != nil }; try? await Task.sleep(for: .seconds(0.6))
+        check(!Mic.open && !v.canCutIn, "it never listens while it reads out an approval")
+
+        fresh(["what is new", ""]); await tap(); await until { v.canCutIn && Mic.open }; v.toggleMute(); check(!Mic.open && !v.canCutIn, "mute works while it speaks"); v.cancel()
+        LiveAudio.works = false; Speaker.takes = 0.3
+
+        }
+        if part == nil || part == 1 {
         UserDefaults.standard.set(false, forKey: Prefs.voiceTalk)
         fresh(["what is new", "x"]); v.press(); try? await Task.sleep(for: .seconds(0.7)); v.release(); await until { api.asked.count == 1 }; try? await Task.sleep(for: .seconds(1.2))
         check(Mic.opened == 1, "switched off: one question at a time")
         UserDefaults.standard.removeObject(forKey: Prefs.voiceTalk)
         check(VoiceControl.pause("tell it to") > VoiceControl.pause("tell it to stop"), "an unfinished sentence gets more time")
-        print(bad == 0 ? "voice talk: ok" : "voice talk: \(bad) failed"); exit(bad == 0 ? 0 : 1)
+        }
+        print(bad == 0 ? "voice talk \(part ?? 0): ok" : "voice talk \(part ?? 0): \(bad) failed"); exit(bad == 0 ? 0 : 1)
     }
 }

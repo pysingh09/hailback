@@ -21,6 +21,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
     private var playDone: CheckedContinuation<Void, Never>?
     /// How loud its voice is right now, 0...1; nil when it can't be measured (the Mac's own voices).
     var level: Double? {
+        if LiveAudio.shared.playing { return LiveAudio.shared.level }
         guard let p = player, p.isPlaying else { return nil }
         p.updateMeters()
         return max(0, min(1, (Double(p.averagePower(forChannel: 0)) + 45) / 38))
@@ -88,6 +89,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
     private func halt() {
         kokoroTask?.cancel(); kokoroTask = nil
         player?.stop(); player = nil
+        LiveAudio.shared.stopPlaying()
         playDone?.resume(); playDone = nil
         synth.stopSpeaking(at: .immediate)
         if let p = sayProc { sayProc = nil; if p.isRunning { p.terminate() } }
@@ -116,6 +118,9 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
                 }
                 if i == 0 { note = "" }
                 next = i + 1 < parts.count ? fetch(i + 1) : nil
+                if LiveAudio.shared.ready { VoiceControl.shared.speaking(text) }  // you can talk over this
+                if await LiveAudio.shared.play(data) { if Task.isCancelled { return }; continue }
+                VoiceControl.shared.deaf()
                 guard let p = try? AVAudioPlayer(data: data) else { continue }
                 p.delegate = self; p.isMeteringEnabled = true
                 player = p
@@ -191,6 +196,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
 
     /// `say` reads a temp file (no length limit on arguments) with the System Voice; 0.5 speed = 180 words a minute.
     private func speakWithSay(_ text: String, rate: Double, id: String) {
+        VoiceControl.shared.deaf()
         let f = FileManager.default.temporaryDirectory.appendingPathComponent("hailback-listen.txt")
         do { try text.write(to: f, atomically: true, encoding: .utf8) } catch { NSSound.beep(); return }
         let p = Process()

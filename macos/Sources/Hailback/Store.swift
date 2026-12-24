@@ -175,19 +175,21 @@ final class Store: ObservableObject {
     }
 
     /// Claude finished a turn: read its reply (or the opening and any question) aloud, per Settings → Voice.
+    func readAnswer(_ s: Session) { autoRead(s) }
     private func autoRead(_ s: Session) {
         let d = UserDefaults.standard
-        let toMe = s.main == true && d.bool(forKey: Prefs.voiceControl)  // you talk to it, so it answers aloud
+        let awaited = VoiceControl.shared.finished(s)
+        let toMe = (s.main == true || awaited) && d.bool(forKey: Prefs.voiceControl)  // you talk to it, so it answers aloud
         guard d.bool(forKey: Prefs.autoRead) || toMe, s.isClaude, !Prefs.inQuietHours(), !Dictation.busy || (toMe && VoiceControl.shared.phase != .idle) else { return }
         let all = d.string(forKey: Prefs.autoReadWhich) == "all"
         guard all || toMe || s.id == selected else { return }
         let full = !toMe && d.string(forKey: Prefs.autoReadLength) == "full"
-        let name = s.id == selected || toMe ? "" : s.title + ". "
+        let name = (s.id == selected && !toMe) || s.main == true ? "" : s.title + ". "
         Task {
             guard let t = try? await HailbackAPI.shared.lastReply(s.id), !t.isEmpty else { return }
             // Claude's own line for listening (asked for by the hook) wins; else the opening and any question
             let spoken = full ? Speaker.withoutVoiceLine(t) : (Speaker.voiceLine(t) ?? Speaker.brief(t))
-            if toMe { guard VoiceControl.shared.mainSaid(spoken) else { return } }
+            if toMe { await VoiceControl.shared.wake(); guard VoiceControl.shared.mainSaid(name + spoken) else { return } }
             else if Dictation.busy { return }  // the microphone opened meanwhile
             Speaker.shared.enqueue(name + spoken, id: s.id)
         }
@@ -255,6 +257,10 @@ final class Store: ObservableObject {
             let done = before == "working" && !s.working && !s.needsYou
             if needs { bounce = true }
             if before == "working" && !s.working && s.state != "approval" { autoRead(s) }
+            if before == "working" && s.state == "approval", VoiceControl.shared.awaits(s) {  // it goes on when you've answered
+                let t = "\(s.title) needs your approval."
+                Task { await VoiceControl.shared.wake(); if VoiceControl.shared.mainSaid(t) { Speaker.shared.enqueue(t, id: "voice") } }
+            }
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
                 post(s, body: s.state == "approval" ? "Needs your approval" + (s.pending_tool?.brief.map { ": \($0)" } ?? "") : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
             } else if done && d.bool(forKey: Prefs.notifyDone) {

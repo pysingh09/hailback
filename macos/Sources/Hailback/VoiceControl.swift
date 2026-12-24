@@ -3,7 +3,8 @@ import SwiftUI
 
 /// Tap ⌥` and talk, or hold it (or ⌥ and the avatar) while you speak. The server's Claude decides which chat and what to do.
 /// It is a conversation: after each answer the microphone opens again by itself, a pause ends what you say, and it closes
-/// when you say you're done, stay silent, or tap the key. It is never open while Hailback speaks, so it can't hear itself.
+/// when you say you're done, stay silent, or tap the key. While Hailback speaks you can talk over it, but only when its own voice is taken out of what
+/// the microphone hears (LiveAudio); otherwise it stays closed until the answer is out, so it never hears itself.
 @MainActor
 final class VoiceControl: ObservableObject {
     static let shared = VoiceControl()
@@ -23,28 +24,126 @@ final class VoiceControl: ObservableObject {
     private var turn = 0            // each press starts a new one; anything still running for an older one is dropped
     private var held = false
     private var heldAt = Date.distantPast
-    @Published private(set) var talking = false  // a conversation: the microphone opens again after each answer
+    @Published private(set) var talking = false { didSet { if !talking { awaited = [:]; holding = false; deaf(); LiveAudio.shared.stopWhenQuiet() } } }  // a conversation: the microphone opens again after each answer
     @Published private(set) var free = false   // the microphone is open without the key held: a pause ends what you say
     @Published private(set) var spoke = false  // you've said something since it opened
     /// The microphone stays closed until you turn it on again; the conversation stays.
     @Published private(set) var muted = false
     func toggleMute() {
+        if holding { listen(free: true); return }  // closed because it waits: open it
         muted.toggle()
         if !muted { next(); return }
+        deaf()
         guard phase == .listening else { return }
         turn += 1; listener?.cancel(); listener = nil; free = false; Dictation.busy = false
         phase = pending == nil ? .note : .question
     }
     /// Cuts in while it speaks: it stops, and listens.
     func interrupt() { Speaker.shared.stop() }
+    // Waiting for what you asked for: the conversation has no time limit while a chat is still at it
+    private var awaited: [String: (since: Date, seen: Bool)] = [:]  // by chat id, or "main", or "tty:…" for a chat that is starting
+    /// Nothing more was said and work is still running: the microphone is closed, the conversation waits for the result.
+    @Published private(set) var holding = false { didSet { if holding != oldValue { face() } } }
+    private func chat(_ key: String) -> Session? {
+        store?.sessions.first { key == "main" ? $0.main == true : key.hasPrefix("tty:") ? $0.tty == String(key.dropFirst(4)) : $0.id == key }
+    }
+    var waitingFor: String {
+        let names = awaited.keys.compactMap { $0 == "main" ? "the main chat" : chat($0)?.title }
+        return names.count == 1 ? "Waiting for \(names[0])" : names.isEmpty ? "Waiting" : "Waiting for \(names.count) chats"
+    }
+    /// A chat finished its turn. True: this conversation was waiting for it, so its answer is said here.
+    func finished(_ s: Session) -> Bool {
+        let keys = awaited.keys.filter { chat($0)?.id == s.id }
+        keys.forEach { awaited[$0] = nil }
+        return !keys.isEmpty
+    }
+    func awaits(_ s: Session) -> Bool { awaited.keys.contains { chat($0)?.id == s.id } }
+    /// Before a result is said: get ready to be talked over.
+    func wake() async {
+        guard holding, Speaker.choice.hasPrefix("kokoro:") else { return }
+        LiveAudio.shared.start(); await LiveAudio.shared.settled()
+    }
+    static var look = 2.0, startWithin = 20.0
+    private func hold() {
+        turn += 1; free = false; listener?.cancel(); listener = nil; Dictation.busy = false
+        LiveAudio.shared.stopWhenQuiet()
+        phase = .note; holding = true
+        let me = turn
+        Task {
+            while me == turn, holding {
+                for (key, w) in awaited {
+                    let s = chat(key)
+                    if s?.working == true { awaited[key]?.seen = true }
+                    else if Date().timeIntervalSince(w.since) > Self.startWithin, !w.seen || s == nil {  // so quick that it was never seen working, or gone
+                        if let s { store?.readAnswer(s) }
+                        awaited[key] = nil
+                    }
+                }
+                if awaited.isEmpty {  // its answer is on its way; if there is none, ask what's next
+                    try? await Task.sleep(for: .seconds(Self.look * 4))
+                    if me == turn, holding { holding = false; nudge() }
+                    return
+                }
+                try? await Task.sleep(for: .seconds(Self.look))
+            }
+        }
+    }
+
+    // Listening while it speaks
+    private var over: SpeechListener? { didSet { if canCutIn != (over != nil) { canCutIn = over != nil } } }
+    @Published private(set) var canCutIn = false
+    private var overText = "", overTry = 0, saying: Set<String> = []
+    private static let risky: Set<String> = ["api/voice/answer", "api/key", "api/screen-choose"]
+    static func words(_ t: String) -> [String] { t.lowercased().split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init) }
+
+    /// It starts to say this, with its own voice kept out of the microphone: you can talk over it.
+    func speaking(_ text: String) {
+        saying = Set(Self.words(text))
+        // the words of an approval are read out: those can never be what approves it
+        let post = (pending?.decision["post"] as? [String: Any])?["path"] as? String ?? ""
+        guard talking, !muted, !held, live, over == nil, phase != .listening, !Self.risky.contains(post) else { return }
+        overTry += 1; overText = ""
+        let me = overTry
+        Task {
+            let l = await LiveSpeech.make()
+            guard me == overTry, Speaker.shared.speakingID != nil else { return }
+            over = l
+            do {
+                try await l.start(hints: hints()) { [weak self, weak l] t in
+                    guard let self, let l else { return }
+                    if self.over === l { self.cutIn(t) } else if self.listener === l { self.hear(t, self.turn) }
+                }
+                if over !== l && listener !== l { l.cancel() }  // closed while it was opening
+            } catch { l.cancel(); if over === l { over = nil } }
+        }
+    }
+    /// It can't hear you while it speaks any more.
+    func deaf() { overTry += 1; over?.cancel(); over = nil; overText = "" }
+    /// A sound, loud enough for a voice: it holds on. No words after it (a cough, a door): it goes on speaking.
+    func voiceHeard() {
+        guard over != nil, Speaker.shared.speakingID != nil else { return }
+        LiveAudio.shared.pause()
+        let me = overTry
+        Task { try? await Task.sleep(for: .seconds(Self.cough)); if me == overTry, over != nil { LiveAudio.shared.resume() } }
+    }
+    static var cough = 1.6
+    /// Words while it speaks: it stops, and what you say becomes your turn.
+    private func cutIn(_ t: String) {
+        let said = Self.words(t)
+        guard !said.isEmpty, !saying.isSuperset(of: said) || ["stop", "wait", "no", "yes"].contains(said[0]) else { return }  // a bit of its own voice
+        overText = t
+        if phase == .sending { turn += 1; HotKey.escape.unregister(); outcome("cancelled"); phase = .note }  // talking stops what was about to go
+        if Speaker.shared.speakingID != nil { Speaker.shared.stop() } else { next() }
+    }
+
     private var kept = false, openedAt: Date?, lastWord = Date()
     private var before: (rounds: [Round], heard: String, message: String, answer: String)?  // to go back to when it wasn't for us
+    private var nudged = false      // it asked "Anything else?" since you last spoke
     private var strikes = 0         // heard twice in a row, not meant for us: other people are talking, so it closes
     private var doing = 0           // carrying something out: the microphone waits for how it went
     private var live = true         // the recogniser hears words as you speak; without that a pause can't be noticed
     private var later: String?      // what the main chat said while you were talking
-    private var mainAsked = Date.distantPast
-    static var silence = 12.0, answerSilence = 20.0, tap = 0.4, settle = 0.35, longest = 60.0
+    static var firstSilence = 12.0, silence = 30.0, lastSilence = 20.0, answerSilence = 45.0, tap = 0.4, settle = 0.35, longest = 60.0
     static var keepsGoing: Bool { UserDefaults.standard.bool(forKey: Prefs.voiceTalk) }
     /// How long a pause ends what you say: longer when the sentence is clearly not finished.
     static func pause(_ heard: String) -> Double {
@@ -79,10 +178,19 @@ final class VoiceControl: ObservableObject {
     private func listen(free f: Bool) {
         turn += 1
         let me = turn
-        talking = Self.keepsGoing; free = f; spoke = false; kept = !f; openedAt = nil; before = nil
+        talking = Self.keepsGoing; holding = false; free = f; spoke = false; kept = !f; openedAt = nil; before = nil
         Speaker.shared.stop()  // before the microphone opens, so its voice is never taken for yours
         HotKey.escape.unregister()
         listener?.cancel(); listener = nil
+        if f, let l = over {  // it was listening already: go on with that, so no word is lost
+            let t = overText
+            over = nil; overText = ""; overTry += 1; listener = l
+            phase = .listening; Dictation.busy = true; openedAt = Date(); VoicePanel.shared.show()
+            if !t.isEmpty { hear(t, me) }
+            watch(me)
+            return
+        }
+        deaf()
         if !f { keepRound() }  // by itself: the answer (or question) stays in view until you speak
         phase = .listening
         Dictation.busy = true
@@ -106,7 +214,7 @@ final class VoiceControl: ObservableObject {
     }
 
     private func hear(_ t: String, _ me: Int) {
-        guard me == turn, phase == .listening, !t.isEmpty, t != heard || !spoke else { return }
+        guard me == turn, phase == .listening, !Self.words(t).isEmpty, t != heard || !spoke else { return }
         if !kept { kept = true; before = (rounds, heard, message, answer); keepRound() }
         heard = t; spoke = true; lastWord = Date()
     }
@@ -118,17 +226,27 @@ final class VoiceControl: ObservableObject {
                 if free, !held, let openedAt {
                     let open = Date().timeIntervalSince(openedAt)
                     if spoke, Date().timeIntervalSince(lastWord) > Self.pause(heard) || open > Self.longest { finish(me); return }
-                    if !spoke, open > (pending == nil ? Self.silence : Self.answerSilence) { rest(); return }
+                    let empty = rounds.isEmpty && heard.isEmpty && message.isEmpty  // opened, and nothing said yet
+                    let most = nudged ? Self.lastSilence : pending != nil ? Self.answerSilence : empty ? Self.firstSilence : Self.silence
+                    if !spoke, open > most { if !awaited.isEmpty, pending == nil { hold() } else if nudged || pending != nil || empty { rest() } else { nudge() }; return }
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }
         }
     }
 
+    /// You may be thinking: it asks once before it closes.
+    private func nudge() {
+        turn += 1; free = false; listener?.cancel(); listener = nil; Dictation.busy = false
+        keepRound(); nudged = true
+        ask("Anything else?", ["do": "ask", "say": "Anything else?"], open: nil)
+    }
+
     /// Nobody spoke: the microphone closes. A question can still be answered with the key or its buttons.
     private func rest() {
         turn += 1; talking = false; free = false; strikes = 0
         listener?.cancel(); listener = nil; Dictation.busy = false
+        if nudged { nudged = false; pending = nil }
         if let p = pending {
             let left = Self.answerWithin - Date().timeIntervalSince(p.at)
             if left > 3 { phase = .question; hideLater(left); return }
@@ -140,7 +258,7 @@ final class VoiceControl: ObservableObject {
 
     /// The answer is out: the microphone opens again, once nothing is being said or done.
     func next() {
-        guard talking || later != nil, doing == 0 else { return }
+        guard talking || later != nil, doing == 0, !holding else { return }
         let me = turn
         Task {
             try? await Task.sleep(for: .seconds(Self.settle))
@@ -168,7 +286,7 @@ final class VoiceControl: ObservableObject {
     /// Dragging the avatar, Escape, or turning it off: nothing is sent.
     func cancel() {
         if pending != nil || phase == .sending { outcome("cancelled") }
-        turn += 1; held = false; talking = false; free = false; muted = false; strikes = 0; later = nil; pending = nil; endWalk()
+        turn += 1; held = false; talking = false; free = false; muted = false; nudged = false; strikes = 0; later = nil; pending = nil; endWalk()
         listener?.cancel(); listener = nil
         Dictation.busy = false
         HotKey.escape.unregister()
@@ -179,8 +297,10 @@ final class VoiceControl: ObservableObject {
         guard me == turn, let l = listener else { return }
         listener = nil; phase = .thinking
         let open = free; free = false
+        if talking, Speaker.choice.hasPrefix("kokoro:") { LiveAudio.shared.start() }  // ready by the time it answers
         Task {
-            let text = await l.stop()
+            var text = await l.stop()
+            if Self.words(text).isEmpty { text = "" }  // a lone "."
             Dictation.busy = held
             guard me == turn else { return }
             heard = text
@@ -198,10 +318,10 @@ final class VoiceControl: ObservableObject {
             if d["ignored"] as? Bool == true {  // other people, or a TV: as if it wasn't said
                 if let b = before { rounds = b.rounds; heard = b.heard; message = b.message; answer = b.answer } else { heard = "" }
                 pending = was; strikes += 1
-                if strikes < 2, talking { listen(free: true) } else { rest() }
+                if strikes < 3, talking { listen(free: true) } else { rest() }
                 return
             }
-            strikes = 0; carryOut(d, me)
+            strikes = 0; nudged = false; carryOut(d, me)
         }
     }
 
@@ -235,6 +355,9 @@ final class VoiceControl: ObservableObject {
             text.isEmpty ? note("Opened \(name(sid))") : say(text)
         case "next":
             walk(me)
+        case "wait":
+            if let sid { awaited[sid] = (Date(), true) }
+            say(text)
         case "stop" where visited != nil: endWalk(); note("Okay")
         case "stop", "bye": talking = false; endWalk(); note("Okay", 2)  // the conversation is over
         case "no": if visited != nil { walk(me) } else { note("Okay, I won't") }
@@ -248,7 +371,6 @@ final class VoiceControl: ObservableObject {
     private func run(_ d: [String: Any], _ me: Int) async {
         guard let p = d["post"] as? [String: Any], let path = p["path"] as? String, var body = p["body"] as? [String: Any] else { note("Nothing to do"); return }
         doing += 1; defer { doing -= 1; next() }
-        if path == "api/voice/main" { mainAsked = Date() }
         if path == "api/voice/end-many" { note("Ending them…") }
         if path.hasPrefix("api/voice/") { body["keep"] = Self.keep }
         let r = try? await HailbackAPI.shared.post(path, body)
@@ -256,6 +378,11 @@ final class VoiceControl: ObservableObject {
             outcome(r?["ok"] as? Bool != true ? "failed" : path == "api/new" ? "started" : "done")
         }
         store?.refresh()
+        if talking, r?["ok"] as? Bool == true {  // the conversation stays until these have answered
+            if path == "api/voice/main" { awaited["main"] = (Date(), false) }
+            if path == "api/voice/send", let sid = body["sid"] as? String { awaited[sid] = (Date(), false) }
+            if path == "api/new", let tty = r?["tty"] as? String, !(body["prompt"] as? String ?? "").isEmpty { awaited["tty:" + tty] = (Date().addingTimeInterval(40), false) }  // it has to start first
+        }
         guard me == turn else { return }
         if let said = r?["said"] as? String { say(said) }
         else if r?["ok"] as? Bool == true {
@@ -301,7 +428,7 @@ final class VoiceControl: ObservableObject {
     func click(yes: Bool) {
         guard canAnswer, let d = pending?.decision else { return }
         pending = nil; turn += 1; Speaker.shared.stop()
-        listener?.cancel(); listener = nil; free = false; Dictation.busy = false
+        listener?.cancel(); listener = nil; free = false; Dictation.busy = false; deaf()
         let me = turn
         if yes { phase = .thinking; Task { await run(d, me) } }
         else { outcome("cancelled"); if visited != nil { walk(me) } else { note("Okay, I won't") } }
@@ -324,7 +451,7 @@ final class VoiceControl: ObservableObject {
         case .listening: AvatarPanel.shared.talk = .listen
         case .thinking: AvatarPanel.shared.talk = .think
         case .question, .sending: AvatarPanel.shared.talk = speaking ? .talk : .listen
-        case .note: AvatarPanel.shared.talk = speaking ? .talk : .wait
+        case .note: AvatarPanel.shared.talk = speaking ? .talk : holding ? nil : .wait
         case .idle: AvatarPanel.shared.talk = speaking ? .talk : nil
         }
     }
@@ -335,12 +462,12 @@ final class VoiceControl: ObservableObject {
         if !heard.isEmpty || !it.isEmpty, Date().timeIntervalSince(lastTalk) <= 180 { rounds = (rounds + [Round(me: heard, it: it)]).suffix(4) }
         heard = ""; message = ""; answer = ""; lastTalk = Date()
     }
-    /// The main chat finished: its spoken line joins the conversation. While you're talking it waits for its turn (false).
+    /// The main chat, or one this conversation waits for, finished: its spoken line joins the conversation. While you're talking it waits for its turn (false).
     func mainSaid(_ text: String) -> Bool {
         if phase == .listening, free, !spoke, pending == nil {  // open, but you hadn't said anything
             turn += 1; listener?.cancel(); listener = nil; free = false; Dictation.busy = false
-        } else if phase != .idle && phase != .note { later = text; return false }
-        if Date().timeIntervalSince(mainAsked) < 600 { talking = Self.keepsGoing }  // you asked for it just now: you can answer
+        } else if phase != .idle && phase != .note { later = [later, text].compactMap { $0 }.joined(separator: " "); return false }
+        holding = false
         if phase == .idle { startEmpty() } else if message != text { keepRound() }
         answer = text; note(text, 12)
         return true

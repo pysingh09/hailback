@@ -213,7 +213,7 @@ private struct GeneralTab: View {
                     .help("Tap the key (above Tab) and say what you want in any chat, or hold it while you speak. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also hold ⌥ and press it.")
                 if talkKeyTaken { Text("Another app is using ⌥`, so Hailback can't.").font(.caption).foregroundStyle(Look.bad) }
                 Toggle("Keep the conversation going", isOn: $voiceTalk).disabled(!voiceControl)
-                    .help("After each answer the microphone opens again, so you can just reply. It closes when you say you're done, after a few seconds of silence, or when you tap the key. Off: it is on only while you hold the key.")
+                    .help("After each answer the microphone opens again, so you can just reply, and with the natural voice you can talk over an answer to stop it. It closes when you say you're done, after about a minute of silence (it asks first), or when you tap the key. Off: it is on only while you hold the key.")
                 HStack(spacing: 12) {
                     Text("Keep a voice history on this Mac").frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
                     Button("Show…") { openWindow(id: "voice-history") }

@@ -592,6 +592,13 @@ assert d["ignored"] and d["say"] == "" and d["post"] is None and "MICROPHONE" in
 d = v.decide("and then the goalkeeper", A, [shop], None, _none)
 assert "ignored" not in d and d["say"] and "MICROPHONE" not in seen[-1]
 assert v.decide("that's all, thanks", A, [shop], None, lambda p: '{"do":"bye"}')["do"] == "bye"
+# the end of the conversation: a clear goodbye ends it, anything else is asked about first
+_d = v.decide("okay that works", A, [shop], None, lambda p: '{"do":"bye"}', open_mic=True)
+assert _d["do"] == "ask" and _d["say"] == v.DONE
+assert v.decide("yes", A, [shop], _d, None, open_mic=True)["do"] == "bye"
+assert v.decide("no, make it blue", A, [shop], _d, lambda p: '{"do":"answer","text":"x"}', open_mic=True)["do"] == "answer"
+_m = {"do": "ask", "say": v.MORE}
+assert v.decide("no", A, [shop], _m, lambda p: '{"do":"no"}')["do"] == "bye" and v.decide("yes", A, [shop], _m, lambda p: '{"do":"yes"}')["say"] == "Go ahead."
 print("open microphone: ok")
 
 # an approval with nobody at the key: a stray "yes" isn't enough, "approve" is, and holding the key works as before
@@ -610,6 +617,12 @@ assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True, a
 assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True)["confirm"]
 assert v.decide("tell shop no, keep them all", None, two, None, _it, trust=True, about=B)["confirm"]
 print("it: ok")
+
+_w = lambda p: '{"do":"wait","chat":"c1"}'
+_r = v.decide("tell me when it's done", None, [{**shop, "state": "working"}], None, _w)
+assert _r["do"] == "wait" and _r["sid"] == A and _r["post"] is None
+assert v.decide("tell me when it's done", None, [{**shop, "state": "done"}], None, _w)["do"] == "answer"
+print("wait: ok")
 
 import hb
 assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None
