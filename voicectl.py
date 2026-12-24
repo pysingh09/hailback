@@ -29,7 +29,7 @@ Act when one chat clearly fits best. Ask when two or more fit about equally, or 
 def view(s):
     """Fingerprint of a chat as Claude (or you) saw it: a message goes out only if the chat still looks like that."""
     return sha256(json.dumps([s.get("session_id"), s.get("state"), s.get("pending_print"), s.get("last_reply"),
-                              s.get("last_prompt_ts")]).encode()).hexdigest()[:12]
+                              s.get("reply_whole"), s.get("reply_id"), s.get("last_prompt_ts")]).encode()).hexdigest()[:12]
 
 
 def title(s):

@@ -279,14 +279,30 @@ screens(box(), box(), moved(wipe, 3)); assert server.voice_answer(B, "deny", PER
 pressed.clear(); screens(box(), box(), moved(box(), 3)); assert server.voice_answer(B, "deny", PERM["print"])["ok"] and pressed == ["down"] * 3 + ["enter"], pressed
 print("a prompt swapped at the last moment: ok")
 
-# is the last reply the whole message? A warning in an earlier paragraph has to count
+# is the last reply everything the agent said since your message? A warning further up has to count
 with tempfile.TemporaryDirectory() as d:
     server.PROJ_DIR = d
     os.mkdir(os.path.join(d, "p"))
-    for i, (text, whole) in enumerate((("Update 5 prices?", True), ("This deletes all orders.\n\nGo on?", False), ("x " * 200 + "ok?", False),
-                                       ("```\nrm -rf build\n```\n\nRun it?", False))):
-        sid = f"{i}1111111-2222-3333-4444-555555555555"
+    say = lambda *blocks: {"type": "assistant", "message": {"id": "m", "content": list(blocks)}}
+    text = lambda t: {"type": "text", "text": t}
+    tool = {"type": "tool_use", "id": "t1", "name": "Read", "input": {}}
+    result = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "t1", "content": "ok"}]}}
+    you = {"type": "user", "message": {"content": "tidy the shop"}}
+    ids = set()
+    cases = [([you, say(text("Update 5 prices?"))], True), ([you, say(tool), result, say(text("Update 5 prices?"))], True),
+             ([say(text("Old news.")), you, say(text("Update 5 prices?"))], True),
+             ([you, say(text("This deletes all orders.\n\nGo on?"))], False), ([you, say(text("x " * 200 + "ok?"))], False),
+             ([you, say(text("```\nrm -rf build\n```\n\nRun it?"))], False),
+             ([you, say(text("This deletes all orders.")), say(tool), result, say(text("Go on?"))], False),
+             ([you, say(text("This deletes all orders.")), say(text("Go on?"))], False),
+             ([you, say(text("This keeps all orders.")), say(text("Go on?"))], False),
+             ([say(text("Go on?"))], False), ([say(text("Go on?")), you], False)]
+    for i, (entries, whole) in enumerate(cases):
+        sid = f"{i:08x}-2222-3333-4444-555555555555"
         with open(os.path.join(d, "p", sid + ".jsonl"), "w") as f:
-            f.write(json.dumps({"type": "assistant", "message": {"id": "m", "content": [{"type": "text", "text": text}]}}) + "\n")
-        assert server.transcript_info(sid)["reply_whole"] is whole, text
+            f.write("".join(json.dumps(e) + "\n" for e in entries))
+        got = server.transcript_info(sid)
+        assert got["reply_whole"] is whole, entries
+        ids.add(v.view({"session_id": A, "last_reply": got["last_reply"], "reply_whole": whole, "reply_id": got["reply_id"]}))
+    assert len(ids) == 8, len(ids)  # same last line, other text before it: another fingerprint
 print("whole or partial reply: ok")

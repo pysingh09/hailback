@@ -689,7 +689,7 @@ def parse_choices(text):
 
 
 def _scan(lines, info):
-    seen_assistant = False
+    seen_assistant, said = False, []  # said: everything the agent wrote since your last message, newest first
     for line in reversed(lines):
         try:
             e = json.loads(line)
@@ -711,6 +711,8 @@ def _scan(lines, info):
                                 for q in (b.get("input") or {}).get("questions") or []]
                         info["pending_tool"] = pt
                         break
+            if not info["last_prompt"] and (t := _text_of(content).strip()):
+                said.append(t)
             if not info["last_tool"] and not info["last_reply"]:
                 for b in reversed(content if isinstance(content, list) else []):
                     if isinstance(b, dict) and b.get("type") == "tool_use":
@@ -721,7 +723,6 @@ def _scan(lines, info):
                 if t:
                     paras = [x.strip() for x in re.split(r"\n\s*\n", t) if x.strip() and not x.strip().startswith("```")]
                     info["last_reply"] = (paras[-1] if paras else t)[-300:]
-                    info["reply_whole"] = info["last_reply"] == t  # nothing before it was left out
                     info["choices"] = parse_choices(t)
         elif e.get("type") == "user" and not e.get("isMeta") and not info["last_prompt"]:
             t = _text_of(msg.get("content")).strip()
@@ -735,6 +736,9 @@ def _scan(lines, info):
                     info["last_prompt_ts"] = 0
         if info["last_prompt"] and info["last_reply"]:
             break
+    # is last_reply all of it? Not when the start of the turn wasn't found. And which text it was, to notice a new one
+    info["reply_whole"] = bool(info["last_prompt"]) and said == [info["last_reply"]]
+    info["reply_id"] = sha256("\n\n".join(said).encode("utf-8", "replace")).hexdigest()[:12]
 
 
 def classify(raw, pending, reply):
