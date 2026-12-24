@@ -60,7 +60,7 @@ struct NextBar: View {
     private func answer(_ key: String) {
         busy = true; note = ""
         Task {
-            let r = try? await HailbackAPI.shared.post("api/key", ["sid": session.id, "key": key])
+            let r = try? await HailbackAPI.shared.post("api/key", ["sid": session.id, "key": key, "print": session.pending_print ?? ""])
             busy = false
             if (r?["ok"] as? Bool) != true { note = "Not answered: \(r?["error"] as? String ?? "no answer")" }
             else { store.refresh() }

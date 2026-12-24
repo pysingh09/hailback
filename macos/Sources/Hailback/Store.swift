@@ -280,7 +280,7 @@ final class Store: ObservableObject {
         c.body = body
         c.sound = quiet || sound.isEmpty ? nil : UNNotificationSound(named: UNNotificationSoundName(sound))
         c.interruptionLevel = quiet ? .passive : .active
-        c.userInfo = ["sid": s.id, "tty": s.tty ?? ""]
+        c.userInfo = ["sid": s.id, "tty": s.tty ?? "", "print": s.pending_print ?? ""]
         c.categoryIdentifier = category(for: s)
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id + "-" + String(Int(Date().timeIntervalSince1970)), content: c, trigger: nil)) { err in
             Self.log("notify \(body) for \(s.title): \(err.map { String(describing: $0) } ?? "ok")")

@@ -17,6 +17,7 @@ struct Session: Decodable, Identifiable, Hashable {
     let archived: Bool?
     let starting: Bool?
     let pending_tool: PendingTool?
+    let pending_print: String?  // which request is open: sent back with an answer, so it can't land on another one
     let entrypoint: String?
 
     // the name you gave the chat (or the tab's title) first, like the web app

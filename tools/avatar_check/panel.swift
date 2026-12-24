@@ -6,6 +6,10 @@ final class HailbackAPI { static let shared = HailbackAPI(); func avatarChats() 
 nonisolated(unsafe) var fed: [AvatarChat] = []
 enum Prefs { static let showAvatar = "showAvatar", avatarOrigin = "avatarOrigin", avatarDodges = "avatarDodges" }
 enum Store { static func log(_ s: String) { print(s) } }
+@MainActor final class VoiceControl {  // the real one opens the microphone
+    static let shared = VoiceControl(); static var on = false; var did: [String] = []
+    func press() { did.append("press") }; func release() { did.append("release") }; func cancel() { did.append("cancel") }
+}
 extension Notification.Name { static let openChat = Notification.Name("hailback.openChat") }
 
 @main struct Check {
@@ -53,6 +57,18 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
         check(opened == nil, "a single click opens nothing")
         send(.leftMouseDown, m, clicks: 2); send(.leftMouseUp, m, clicks: 2); wait(0.2)
         check(opened == "two", "double-click opens the chat that needs you, got \(opened ?? "none")")
+        // talking from it: only with voice control on, only when held still
+        let voice = VoiceControl.shared, here = p.frame.origin; opened = nil
+        send(.leftMouseDown, m); wait(0.5); send(.leftMouseUp, m); check(voice.did.isEmpty, "voice control off: holding does nothing")
+        VoiceControl.on = true
+        send(.leftMouseDown, m); wait(0.5); check(voice.did == ["press"], "held still: talks, got \(voice.did)")
+        send(.leftMouseUp, m); check(voice.did == ["press", "release"] && p.frame.origin == here, "let go: sends")
+        voice.did = []; send(.leftMouseDown, m); wait(0.1); send(.leftMouseUp, m); wait(0.4); check(voice.did.isEmpty, "a quick click doesn't talk")
+        send(.leftMouseDown, m); send(.leftMouseUp, m); send(.leftMouseDown, m, clicks: 2); send(.leftMouseUp, m, clicks: 2); wait(0.4)
+        check(voice.did.isEmpty && opened == "two", "double-click still opens the chat, got \(voice.did)")
+        send(.leftMouseDown, m); wait(0.5); send(.leftMouseDragged, NSPoint(x: m.x + 30, y: m.y)); check(voice.did == ["press", "cancel"], "moving it cancels")
+        send(.leftMouseDragged, m); send(.leftMouseUp, m); check(voice.did == ["press", "cancel"] && p.frame.origin == here, "and sends nothing")
+        VoiceControl.on = false
         check(a.menu.items.map(\.title) == ["Open Chat", "Hide Avatar"], "menu")
         let v = p.contentView!
         let b = v.subviews.compactMap { $0 as? NSButton }.first

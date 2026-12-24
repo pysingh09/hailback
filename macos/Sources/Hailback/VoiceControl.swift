@@ -1,0 +1,181 @@
+import AppKit
+import SwiftUI
+
+/// Hold ⌥` (or ⌥ and press the avatar), say what you want, let go. The server's Claude decides which chat and what to
+/// do; anything that approves or sends is read out first, and happens only after you hold the key again and say yes.
+@MainActor
+final class VoiceControl: ObservableObject {
+    static let shared = VoiceControl()
+    enum Phase: Equatable { case idle, listening, thinking, question, sending, note }
+    @Published private(set) var phase = Phase.idle
+    @Published private(set) var heard = ""
+    @Published private(set) var message = ""
+    weak var store: Store?
+
+    private var listener: SpeechListener?
+    private var pending: (decision: [String: Any], at: Date)?  // what was read out and waits for your answer
+    private var turn = 0            // each press starts a new one; anything still running for an older one is dropped
+    private var held = false
+    private var visited: Set<String>?             // chats gone through since "what needs me?"; nil when not going through them
+    private var ready: [String: Task<[String: Any]?, Never>] = [:]  // the next chat's question, prepared while this one is read
+    private static let answerWithin = 90.0
+
+    static var on: Bool { UserDefaults.standard.bool(forKey: Prefs.voiceControl) }
+
+    /// Turns the key on or off, per the setting. False: another app or macOS has the key.
+    @discardableResult
+    func sync() -> Bool {
+        HotKey.talk.onPress = { [weak self] in self?.press() }
+        HotKey.talk.onRelease = { [weak self] in self?.release() }
+        guard Self.on else { HotKey.talk.unregister(); cancel(); return true }
+        return HotKey.talk.register()
+    }
+
+    func press() {
+        guard Self.on, !held else { return }
+        held = true; turn += 1
+        let me = turn
+        Speaker.shared.stop()  // before the microphone opens, so its voice is never taken for yours
+        HotKey.escape.unregister()
+        listener?.cancel(); listener = nil
+        heard = ""; message = ""; phase = .listening
+        Dictation.busy = true
+        VoicePanel.shared.show()
+        Task {
+            _ = try? await HailbackAPI.shared.post("api/voice/warm", [:])
+        }
+        Task {
+            guard await LiveSpeech.microphoneAllowed() else { if me == turn { say(SpeechProblem.noMicrophone.localizedDescription) }; return }
+            let l = await LiveSpeech.make()
+            guard me == turn, held else { return }
+            listener = l
+            do { try await l.start(hints: hints()) { t in if self.turn == me { self.heard = t } } }
+            catch { if me == turn { l.cancel(); listener = nil; say(error.localizedDescription) }; return }
+            if me != turn || !held { finish(me) }  // let go while the microphone was still opening
+        }
+    }
+
+    func release() {
+        guard held else { return }
+        held = false
+        if listener != nil { finish(turn) }
+        else { Task { try? await Task.sleep(for: .milliseconds(400)); if phase == .listening, !held, listener == nil { note("Hold the key while you speak") } } }
+    }
+
+    /// Dragging the avatar, Escape, or turning it off: nothing is sent.
+    func cancel() {
+        turn += 1; held = false; pending = nil; endWalk()
+        listener?.cancel(); listener = nil
+        Dictation.busy = false
+        HotKey.escape.unregister()
+        phase = .idle; VoicePanel.shared.hide()
+    }
+
+    private func finish(_ me: Int) {
+        guard me == turn, let l = listener else { return }
+        listener = nil; phase = .thinking
+        Task {
+            let text = await l.stop()
+            Dictation.busy = held
+            guard me == turn else { return }
+            heard = text
+            guard !text.isEmpty else { note("I didn't hear anything"); return }
+            var asked: [String: Any]?
+            if let p = pending, Date().timeIntervalSince(p.at) < Self.answerWithin { asked = p.decision }
+            pending = nil
+            var body: [String: Any] = ["heard": text, "open": store?.selected ?? ""]
+            if let asked { body["asked"] = asked }
+            guard let d = try? await HailbackAPI.shared.post("api/voice/decide", body) else {
+                if me == turn { say("Hailback's server didn't answer. Nothing was done.") }
+                return
+            }
+            if me == turn { carryOut(d, me) }
+        }
+    }
+
+    private func carryOut(_ d: [String: Any], _ me: Int) {
+        let act = d["do"] as? String ?? "none", sid = d["sid"] as? String
+        let confirm = d["confirm"] as? String ?? "", text = d["say"] as? String ?? ""
+        if !confirm.isEmpty { ask(confirm, d, open: sid); return }
+        switch act {
+        case "open":
+            if let sid { show(sid) }
+            text.isEmpty ? note("Opened \(name(sid))") : say(text)
+        case "next":
+            walk(me)
+        case "stop": endWalk(); note("Okay")
+        case "no": if visited != nil { walk(me) } else { note("Okay, I won't") }
+        case "send":  // only when the server trusts clear messages to the open chat: 2 s to stop it
+            phase = .sending; message = "Sending to \(name(sid)). Press Escape to stop."
+            HotKey.escape.onPress = { [weak self] in self?.cancel() }
+            HotKey.escape.register()
+            Task {
+                try? await Task.sleep(for: .seconds(2))
+                guard me == turn, phase == .sending else { return }
+                HotKey.escape.unregister(); await run(d, me)
+            }
+        case "ask": ask(text, d, open: nil)
+        case "run", "interrupt": Task { await run(d, me) }
+        default: say(text.isEmpty ? "I didn't get that." : text)
+        }
+    }
+
+    /// Does what was agreed. The server refuses if the chat asks or says something else by now.
+    private func run(_ d: [String: Any], _ me: Int) async {
+        guard let p = d["post"] as? [String: Any], let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { note("Nothing to do"); return }
+        let r = try? await HailbackAPI.shared.post(path, body)
+        store?.refresh()
+        guard me == turn else { return }
+        if r?["ok"] as? Bool == true {
+            note(r?["queued"] as? Bool == true ? "Queued: it's still working" : "Done")
+            if visited != nil { try? await Task.sleep(for: .milliseconds(700)); if me == turn { walk(me) } }
+        }
+        else if r?["error"] as? String == "changed" { say("That chat has moved on since I asked, so I did nothing. Take another look.") }
+        else { say("That didn't work: \(r?["error"] as? String ?? "no answer from the server").") }
+    }
+
+    /// "What needs me?": opens the next waiting chat, reads out what it wants, and waits for your answer.
+    private func walk(_ me: Int) {
+        let start = visited == nil
+        let left = (store?.waitingQueue ?? []).filter { !(visited ?? []).contains($0.id) }
+        guard let n = left.first else { endWalk(); say(start ? "Nothing needs you." : "That's all of them."); return }
+        visited = (visited ?? []).union([n.id])
+        show(n.id); message = "Looking at \(n.title)…"; phase = .thinking; VoicePanel.shared.show()
+        let job = ready.removeValue(forKey: n.id) ?? prepare(n.id)
+        if left.count > 1, ready[left[1].id] == nil { ready[left[1].id] = prepare(left[1].id, after: job) }
+        Task {
+            let d = await job.value
+            guard me == turn else { return }
+            guard let d else { say("Hailback's server didn't answer."); return }
+            let q = [d["confirm"] as? String, d["say"] as? String].compactMap { $0 }.first { !$0.isEmpty } ?? "\(n.title) is waiting for you."
+            ask((start && left.count > 1 ? "\(left.count) chats need you. " : "") + q, d, open: n.id)
+        }
+    }
+    private func prepare(_ sid: String, after: Task<[String: Any]?, Never>? = nil) -> Task<[String: Any]?, Never> {
+        Task { _ = await after?.value; return try? await HailbackAPI.shared.post("api/voice/brief", ["sid": sid]) }
+    }
+    private func endWalk() { visited = nil; ready.values.forEach { $0.cancel() }; ready = [:] }
+
+    private func ask(_ q: String, _ d: [String: Any], open sid: String?) {
+        if let sid { store?.selected = sid }  // so you can see what you're agreeing to
+        pending = (d, Date()); message = q; phase = .question
+        VoicePanel.shared.show()
+        Speaker.shared.speak(q, id: "voice")
+        hideLater(Self.answerWithin)
+    }
+    private func say(_ s: String) { note(s, 9); Speaker.shared.speak(s, id: "voice") }
+    private func note(_ s: String, _ sec: Double = 2.2) {
+        Dictation.busy = false
+        message = s; phase = .note; VoicePanel.shared.show(); hideLater(sec)
+    }
+    private func hideLater(_ sec: Double) {
+        let me = turn, p = phase
+        Task { try? await Task.sleep(for: .seconds(sec)); if me == turn, phase == p { pending = nil; phase = .idle; endWalk(); VoicePanel.shared.hide() } }
+    }
+    private func show(_ sid: String) { store?.selected = sid; NSApp.activate(ignoringOtherApps: true) }
+    private func name(_ sid: String?) -> String { store?.sessions.first { $0.id == sid }?.title ?? "the chat" }
+    /// Names the recogniser can't know: your chats and their folders.
+    private func hints() -> [String] {
+        Array(Set((store?.sessions ?? []).flatMap { [$0.title, ($0.folder as NSString).lastPathComponent] })).filter { $0.count > 2 }
+    }
+}

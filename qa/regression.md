@@ -44,3 +44,8 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 ## Known gaps (not bugs fixed)
 
 - New chat once reported "shown in Terminal" with no Terminal tab attached (not reproduced yet).
+- Voice control (Mac app; Settings, General, "Hold ⌥` to talk", off by default). Automated: `tools/test_voice_control.py`, and the avatar part in `tools/test_avatar_mac.sh`. By hand, on scratch chats:
+  - Hold ⌥`, say "open <chat>", let go: that chat opens. Hold it and say nothing, or just tap it: nothing is sent.
+  - "Approve it": the request itself is read out, and only a yes answers it. If the chat asks something else meanwhile, the yes does nothing.
+  - "What needs me?" goes through the waiting chats one by one; "skip" moves on, "stop" ends it.
+  - Press the key while Hailback is speaking: it goes quiet before the microphone opens.
