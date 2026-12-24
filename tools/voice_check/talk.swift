@@ -44,9 +44,10 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
 }
 @MainActor enum LiveSpeech { static func make() async -> SpeechListener { Mic() }; static func microphoneAllowed() async -> Bool { Mic.allowed } }
 @MainActor final class HailbackAPI {
-    static let shared = HailbackAPI(); var asked: [[String: Any]] = [], did: [String] = []; var answers: [String: [String: Any]] = [:]
+    static let shared = HailbackAPI(); var asked: [[String: Any]] = [], did: [String] = [], outcomes: [String] = []; var answers: [String: [String: Any]] = [:]
     func post(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {
         if path == "api/voice/decide" { asked.append(body); return answers[body["heard"] as? String ?? ""] ?? ["do": "answer", "say": "Answer."] }
+        if path == "api/voice/outcome" { outcomes.append(body["what"] as? String ?? "") }
         if path == "api/voice/warm" || path == "api/voice/outcome" { return ["ok": true] }
         did.append(path); try? await Task.sleep(for: .milliseconds(path.hasSuffix("many") ? 900 : 50))
         return path.hasSuffix("many") ? ["ok": true, "said": "Ended 2 chats."] : ["ok": true]
@@ -58,7 +59,7 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
 @main struct Talk {
     @MainActor static func until(_ sec: Double = 6, _ done: () -> Bool) async { let end = Date().addingTimeInterval(sec); while !done(), Date() < end { try? await Task.sleep(for: .milliseconds(20)) } }
     @MainActor static func main() async {
-        UserDefaults.standard.register(defaults: [Prefs.voiceControl: true, Prefs.voiceTalk: true])
+        UserDefaults.standard.register(defaults: [Prefs.voiceControl: true, Prefs.voiceTalk: true, Prefs.voiceHistory: true])
         let v = VoiceControl.shared, api = HailbackAPI.shared
         VoiceControl.firstSilence = 0.8; VoiceControl.silence = 0.8; VoiceControl.lastSilence = 0.8; VoiceControl.answerSilence = 1.2; VoiceControl.settle = 0.1
         func tap() async { v.press(); try? await Task.sleep(for: .milliseconds(60)); v.release() }
@@ -154,6 +155,10 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         api.answers["end it"] = ["do": "end", "say": "Ending shop.", "wait": 3.0, "post": ["path": "api/voice/end", "body": [String: Any]()]]
         fresh(["end it", "no wait", "that is all"]); await tap(); await until(9) { over() }
         check(api.did.isEmpty && api.asked.count == 3, "talking during the countdown stops what was about to happen: \(api.did)")
+
+        api.answers["close it"] = ["do": "end", "say": "Ending shop.", "wait": 0.01, "post": ["path": "api/voice/end-many", "body": [String: Any]()]]
+        api.outcomes = []; fresh(["close it", "that is all"]); await tap(); await until { api.did.count == 1 }; let mid = v.phase; await until(9) { over() }
+        check(mid == .thinking && api.did.count == 1 && !api.outcomes.contains("cancelled") && Speaker.shared.said.contains("Ended 2 chats."), "talking once it is happening doesn't call it cancelled, and you still hear how it went: \(api.outcomes)")
 
         api.answers["approve it"] = ["do": "approve", "confirm": "Say approve. Run: ls?", "post": ["path": "api/voice/answer", "body": [String: Any]()]]
         fresh(["approve it", ""]); await tap(); await until { Speaker.shared.speakingID != nil }; try? await Task.sleep(for: .seconds(0.6))

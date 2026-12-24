@@ -624,6 +624,10 @@ assert _r["do"] == "wait" and _r["sid"] == A and _r["post"] is None
 assert v.decide("tell me when it's done", None, [{**shop, "state": "done"}], None, _w)["do"] == "answer"
 print("wait: ok")
 
+assert v.meant("end", "No worries, for now we can exit and close this chat") and not v.meant("end", "no, don't close this chat")
+_o = v.decide("open the shop and see what is pending", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"It asks about the footer."}')
+assert _o["do"] == "open" and _o["say"] == "It asks about the footer." and _o["sid"] == A
+
 import hb
 assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None
 assert "approv" not in " ".join(k for k in dir(hb) if not k.startswith("_"))    # it has no way to approve anything

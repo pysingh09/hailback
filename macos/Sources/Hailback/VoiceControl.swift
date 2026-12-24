@@ -345,7 +345,9 @@ final class VoiceControl: ObservableObject {
             Task {
                 try? await Task.sleep(for: .seconds(wait))
                 guard me == turn, phase == .sending else { return }
-                HotKey.escape.unregister(); await run(d, me)
+                HotKey.escape.unregister()
+                phase = .thinking  // from here on it happens: talking no longer stops it
+                await run(d, me)
             }
             return
         }
