@@ -205,7 +205,7 @@ private struct GeneralTab: View {
                 Toggle("Hold ⌥` to talk to Hailback", isOn: $voiceControl)
                     .onChange(of: voiceControl) { _, _ in talkKeyTaken = !VoiceControl.shared.sync() }
                     .help("Hold the key (above Tab), say what you want in any chat, let go. The microphone is on only while you hold it. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also hold ⌥ and press it.")
-                if talkKeyTaken { Text("Another app is using ⌥`, so Hailback can't.").font(.caption).foregroundStyle(.red) }
+                if talkKeyTaken { Text("Another app is using ⌥`, so Hailback can't.").font(.caption).foregroundStyle(Look.bad) }
                 Toggle("Show in the menu bar", isOn: $menuBar)
                 Toggle("Show the avatar", isOn: $showAvatar)
                     .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Clicks go through it. Hold ⌥ to grab it: drag it anywhere, double-click to open the chat it's reacting to.")
