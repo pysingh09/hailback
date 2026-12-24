@@ -42,29 +42,37 @@ def is_yes(heard):
     return bool(YES.search(re.sub(r"(?i)\b(please|pls)\b", "", heard))) and not re.sub(r"[\s.,!]+", "", YES.sub("", heard))
 
 
-def permission(text, menu, commands):
+def permission(text, menu, calls, cwd=""):
     """Claude Code's permission prompt as it is on screen: {"what", "yes", "no", "print"}, or None if it isn't one.
-    what = the request itself, never the agent's own description of it; "" when it can't be read out in full (then it
-    has to be answered on screen). yes / no = the plain options, found by their words: which number they have varies,
-    and one of the others switches to auto mode. `commands` = commands in the transcript that have no result yet: the
-    box must show one of them, so a command that draws a box of its own can't pass for a harmless one."""
+    what = the request, to be read out. It comes from the transcript (`calls`: the tool calls without a result yet, as
+    (name, input)), only when exactly one is waiting, and the screen has to show that same one. A command or a file can
+    draw a prompt of its own on screen, so the screen alone is never believed. "" = answer it on screen.
+    yes / no = the plain options, found by their words: their numbers vary, and one of the others switches to auto mode."""
     lines = (text or "").split("\n")
     q = max((i for i, l in enumerate(lines) if re.match(r"\s*Do you want to .*\?\s*$", l)), default=-1)
-    top = max((i for i, l in enumerate(lines[:max(q, 0)]) if re.match(r"\s*─{20,}\s*$", l)), default=-1)
+    tops = [i for i, l in enumerate(lines[:max(q, 0)]) if re.match(r"\s*─{20,}\s*$", l)]
     opts = [o.strip() for o in (menu or {}).get("options") or []]
     yes = [i for i, o in enumerate(opts) if o == "Yes"]
     no = [i for i, o in enumerate(opts) if re.match(r"No\b", o)]
-    if q < 0 or top < 0 or len(yes) != 1 or len(no) != 1:
+    if q < 0 or not tops or len(yes) != 1 or len(no) != 1:
         return None
-    box, tight = lines[top + 1:q], lambda t: re.sub(r"\s+", "", t)
-    kind, rules, what = next((l.strip() for l in box if l.strip()), ""), [i for i, l in enumerate(box) if re.match(r"\s*╌{20,}\s*$", l)], ""
-    if kind == "Bash command" and len(rules) == 2 and not "".join(box[rules[1] + 1:]).strip():
-        real = [c for c in commands if tight(c) == tight("".join(box[rules[0] + 1:rules[1]]))]
-        if real and len(real[0]) <= 160 and "\n" not in real[0].strip():
-            what = f"Run: {real[0].strip()}"
-    elif kind in ("Create file", "Edit file", "Overwrite file"):
-        what = lines[q].strip()[len("Do you want to "):].rstrip("?") + ". The contents are on screen"
-        what = what[0].upper() + what[1:]
+    box, tight = lines[tops[-1] + 1:q], lambda t: re.sub(r"\s+", "", t)
+    rules, what = [i for i, l in enumerate(box) if re.match(r"\s*╌{20,}\s*$", l)], ""
+    first = next((l for l in lines[q + 1:] if l.strip()), "")  # the options start right under the question
+    if len(tops) == 1 and len(rules) == 2 and len(calls) == 1 and re.match(r"\W*1\. Yes\s*$", first) and not "".join(box[rules[1] + 1:]).strip():
+        (tool, inp), question = calls[0], " ".join(lines[q].split())
+        head, body = [l.strip() for l in box[:rules[0]] if l.strip()], "".join(box[rules[0] + 1:rules[1]])
+        if tool == "Bash" and head[:1] == ["Bash command"] and question == "Do you want to proceed?":
+            c = str(inp.get("command") or "").strip()
+            if c and len(c) <= 160 and c.isprintable() and not re.search("[─╌]", c) and tight(c) == tight(body):
+                what = f"Run: {c}"
+        elif tool in ("Write", "Edit") and len(head) == 2 and head[0] in ("Create file", "Edit file", "Overwrite file"):
+            # the question has only the file's name. Outside the chat's folder, or hidden (.git, .claude, .env): on screen
+            path = os.path.relpath(str(inp.get("file_path") or "/"), cwd or "/")
+            verb = {"Create": "create", "Edit": "make this edit to", "Overwrite": "overwrite"}[head[0].split()[0]]
+            if len(path) <= 120 and path.isprintable() and all(p and p[0] not in ".~" for p in path.split("/")) \
+                    and head[1] == path and question == f"Do you want to {verb} {os.path.basename(path)}?":
+                what = f"{head[0].split()[0]} the file {path}. Its contents are on screen"
     seen = json.dumps([box, lines[q], opts])
     return {"what": what, "yes": yes[0], "no": no[0], "print": sha256(seen.encode()).hexdigest()[:12]}
 
@@ -180,11 +188,11 @@ def brief(s, ask_claude, recent=lambda s: [], look=lambda s: None):
         assert say
     except Exception:
         return _say("ask", f"{name} is waiting for you. I couldn't sum it up: have a look.", sid)
-    ends = re.search(r"(?:^|[.!?:]\s+|\n)([^.!?\n][^\n]{8,200}\?)[\s*_]*$", s.get("last_reply") or "")
-    if d.get("yes") is not True or s.get("state") == "working" or not ends:
-        return _say("ask", say, sid)
-    # what a yes answers is the chat's own question, word for word, not Claude's summary of it
-    return {**_say("send", "", sid), "confirm": f"{name} asks: {ends.group(1)}", "text": "Yes, go ahead.",
+    last = " ".join((s.get("last_reply") or "").split())
+    if d.get("yes") is not True or s.get("state") == "working" or not last.rstrip("*_ ").endswith("?") or len(last) >= 300:
+        return _say("ask", say, sid)  # (300: the server cuts it there, so the start may be missing)
+    # what a yes answers is the chat's own words, all of them, not Claude's summary
+    return {**_say("send", "", sid), "confirm": f"{name} says: {last}", "text": "Yes, go ahead.",
             "post": {"path": "api/voice/send", "body": {"sid": sid, "text": "Yes, go ahead.", "view": view(s)}}}
 
 
