@@ -33,6 +33,7 @@ final class VoiceControl: ObservableObject {
 
     func press() {
         guard Self.on, !held else { return }
+        if phase == .sending { outcome("cancelled") }  // talking again stops what was about to go
         held = true; turn += 1
         let me = turn
         Speaker.shared.stop()  // before the microphone opens, so its voice is never taken for yours
@@ -98,6 +99,19 @@ final class VoiceControl: ObservableObject {
         let act = d["do"] as? String ?? "none", sid = d["sid"] as? String
         let confirm = d["confirm"] as? String ?? "", text = d["say"] as? String ?? ""
         if !confirm.isEmpty { ask(confirm, d, open: sid); return }
+        if let wait = d["wait"] as? Double {  // it goes ahead by itself: this long to stop it
+            let words = d["text"] as? String ?? ""  // the exact message, on the panel
+            phase = .sending; message = text + (words.isEmpty ? "" : "\n“\(words)”"); VoicePanel.shared.show()
+            Speaker.shared.speak(text, id: "voice")
+            HotKey.escape.onPress = { [weak self] in Speaker.shared.stop(); self?.cancel() }
+            HotKey.escape.register()
+            Task {
+                try? await Task.sleep(for: .seconds(wait))
+                guard me == turn, phase == .sending else { return }
+                HotKey.escape.unregister(); await run(d, me)
+            }
+            return
+        }
         switch act {
         case "open":
             if let sid { show(sid) }
@@ -106,15 +120,6 @@ final class VoiceControl: ObservableObject {
             walk(me)
         case "stop": endWalk(); note("Okay")
         case "no": if visited != nil { walk(me) } else { note("Okay, I won't") }
-        case "send":  // only when the server trusts clear messages to the open chat: 2 s to stop it
-            phase = .sending; message = "Sending to \(name(sid)). Press Escape to stop."
-            HotKey.escape.onPress = { [weak self] in self?.cancel() }
-            HotKey.escape.register()
-            Task {
-                try? await Task.sleep(for: .seconds(2))
-                guard me == turn, phase == .sending else { return }
-                HotKey.escape.unregister(); await run(d, me)
-            }
         case "ask": ask(text, d, open: nil)
         case "run", "interrupt": Task { await run(d, me) }
         default: say(text.isEmpty ? "I didn't get that." : text)

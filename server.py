@@ -1147,7 +1147,7 @@ def _voice_said(d, waiting):
     any words that could come from Claude or from that request are left out, not only the approval's own question."""
     path = (d.get("post") or {}).get("path")
     if path == "api/voice/answer":
-        return d["confirm"].split("? ")[0] + "? (the request itself isn't saved)"
+        return re.split(r"[?:] ", d.get("confirm") or d.get("say") or "")[0] + " (the request itself isn't saved)"
     said = d.get("confirm") or d.get("say") or ""
     if said and (waiting or path in ("api/key", "api/screen-choose")) and path not in ("api/voice/end", "api/voice/end-many", "api/interrupt"):
         return "(not saved: a chat was waiting for an approval)"
