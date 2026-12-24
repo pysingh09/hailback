@@ -1136,11 +1136,20 @@ def _voice_result(r, keep):
     return r
 
 
-def _voice_said(d):
-    """The answer as it was shown and spoken, without the command it asked about."""
-    if (d.get("post") or {}).get("path") == "api/voice/answer":
+def _approval_open():
+    return any(s.get("state") == "approval" for s in sessions())
+
+
+def _voice_said(d, waiting):
+    """The answer as the history may keep it. `waiting`: a chat has an approval open, and Claude saw its command, so
+    any words that could come from Claude or from that request are left out, not only the approval's own question."""
+    path = (d.get("post") or {}).get("path")
+    if path == "api/voice/answer":
         return d["confirm"].split("? ")[0] + "? (the request itself isn't saved)"
-    return d.get("confirm") or d.get("say") or ""
+    said = d.get("confirm") or d.get("say") or ""
+    if said and (waiting or path in ("api/key", "api/screen-choose")) and path not in ("api/voice/end", "api/voice/end-many", "api/interrupt"):
+        return "(not saved: a chat was waiting for an approval)"
+    return said
 
 
 def voice_send(sid, text, seen):
@@ -4276,11 +4285,11 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/voice/history":
                 return self._send(200, json.dumps({"ok": True, "history": voice_history()[::-1][:300]}))
             if self.path == "/api/voice/decide":
-                t0, heard = time.time(), str(body.get("heard", ""))
+                t0, heard, waiting = time.time(), str(body.get("heard", "")), keep and _approval_open()
                 d = voice_decide(heard, str(body.get("open", "")), body.get("asked"))
                 if keep:
                     s = _session_of(d["sid"]) if d.get("sid") else None
-                    note_voice(heard=heard, do=d["do"], chat=voicectl.title(s) if s else "", answer=_voice_said(d), sec=round(time.time() - t0, 1))
+                    note_voice(heard=heard, do=d["do"], chat=voicectl.title(s) if s else "", answer=_voice_said(d, waiting or _approval_open()), sec=round(time.time() - t0, 1))
                 return self._send(200, json.dumps(d))
             if self.path == "/api/voice/end-many":
                 r = voice_end_many(body.get("chats"))
@@ -4289,9 +4298,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(r))
             if self.path == "/api/voice/brief":
                 cur = _session_of(str(body.get("sid", "")))
+                waiting = keep and _approval_open()
                 d = voicectl.brief(cur, VOICE, _voice_recent, _permission) if cur else voicectl._say("ask", "That chat is gone.")
                 if keep:
-                    note_voice(do="read out", chat=voicectl.title(cur) if cur else "", answer=_voice_said(d))
+                    note_voice(do="read out", chat=voicectl.title(cur) if cur else "", answer=_voice_said(d, waiting or _approval_open()))
                 return self._send(200, json.dumps(d))
             if self.path == "/api/voice/answer":
                 return self._send(200, json.dumps(_voice_result(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or "")), keep)))

@@ -445,8 +445,14 @@ with tempfile.TemporaryDirectory() as d:
     server.VOICE_HISTORY = os.path.join(d, "x", "h.jsonl")
     secret = {**api, "pending_tool": PUSH}
     asked = v._answer("approve", None, secret, B, "api-server", {**PERM, "what": "Run: curl -H token123"})
-    assert "token123" in asked["confirm"] and "token123" not in server._voice_said(asked) and "api-server" in server._voice_said(asked)
-    assert "token123" not in server._voice_said(v._answer("deny", None, secret, B, "is it? ok", {**PERM, "what": "Run: curl -H token123"}))
+    assert "token123" in asked["confirm"] and "token123" not in server._voice_said(asked, False) and "api-server" in server._voice_said(asked, False)
+    assert "token123" not in server._voice_said(v._answer("deny", None, secret, B, "is it? ok", {**PERM, "what": "Run: curl -H token123"}), False)
+    menu = {"do": "ask", "say": "api-server: Use token123? 1: a", "confirm": "", "post": None}
+    pick = {"do": "choose", "say": "", "confirm": "Pick “token123” in x?", "post": {"path": "api/screen-choose"}}
+    told = [{"do": k, "say": "It wants to run curl -H token123", "confirm": "", "post": None} for k in ("answer", "ask", "none")]
+    sent = {"do": "send", "say": "", "confirm": "Send “token123” to x?", "post": {"path": "api/voice/send"}}
+    assert not any("token123" in server._voice_said(x, True) for x in [menu, pick, sent] + told) and "token123" not in server._voice_said(pick, False)
+    assert server._voice_said(told[0], False) == told[0]["say"] and "End" in server._voice_said({"confirm": "End x?", "post": {"path": "api/voice/end"}}, True)
     server.note_voice(heard="open the blog", do="open", chat="", answer="x" * 900)
     row = server.voice_history()[0]
     assert row["heard"] == "open the blog" and "chat" not in row and len(row["answer"]) == 600
