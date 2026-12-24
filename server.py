@@ -877,7 +877,19 @@ def _still_asked(sid, seen):
 
 
 def answer_key(sid, key, seen=""):
-    return press_key(sid, key) if _still_asked(sid, seen) else "changed"
+    if not _still_asked(sid, seen):
+        return "changed"
+    s = _session_of(sid) or {}
+    pt = s.get("pending_tool") or {}
+    if key == "3" and s.get("agent") == "claude-code" and s.get("state") == "approval" and pt.get("name") \
+            and not pt.get("questions") and not pt.get("screen_menu"):
+        # the apps' No button. On screen No can be 2, 3 or 4, and 3 can be "Yes, and switch to auto mode"
+        menu = providers.screen_menu(providers.screen_text(s.get("tty") or "", lines=60, max_age=0)) or {}
+        no = [i for i, o in enumerate(menu.get("options") or []) if re.match(r"No\b", o.strip())]
+        if len(no) != 1:
+            return "couldn't find No on its screen, so nothing was pressed. Answer it in the chat"
+        key = str(no[0] + 1)
+    return press_key(sid, key)
 
 
 def answer_menu(sid, index, seen=""):
@@ -896,10 +908,50 @@ def _voice_recent(s):
         return []
 
 
+def _open_commands(sid):
+    """Shell commands in the chat's transcript that have no result yet."""
+    paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if SID_RE.match(sid or "") else []
+    if not paths:
+        return []
+    with open(max(paths, key=os.path.getmtime), "rb") as f:
+        f.seek(max(0, os.path.getsize(f.name) - 400_000))
+        lines = f.read().decode("utf-8", "replace").split("\n")
+    asked, done = {}, set()
+    for line in lines:
+        try:
+            blocks = json.loads(line)["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance((b.get("input") or {}).get("command"), str):
+                asked[b.get("id")] = b["input"]["command"]
+            elif isinstance(b, dict) and b.get("type") == "tool_result":
+                done.add(b.get("tool_use_id"))
+    return [c for i, c in asked.items() if i not in done]
+
+
+def _permission(s):
+    """The permission prompt on a Claude Code chat's screen right now (voicectl.permission), or None."""
+    if s.get("agent") != "claude-code" or not TTY_RE.match(s.get("tty") or ""):
+        return None
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    return voicectl.permission(text, providers.screen_menu(text), _open_commands(s["session_id"]))
+
+
+def voice_answer(sid, do, seen):
+    """Answer the request that was read out, if that exact one is still on screen."""
+    invalidate_sessions()
+    s = _session_of(sid)
+    p = _permission(s) if s and s.get("state") == "approval" else None
+    if not p or not seen or p["print"] != seen or do not in ("approve", "deny") or (do == "approve" and not p["what"]):
+        return {"ok": False, "error": "changed"}
+    return screen_choose(s["session_id"], p["yes"] if do == "approve" else p["no"])
+
+
 def voice_decide(heard, open_sid, asked):
     ss = [s for s in sessions() if s.get("agent") != "shell" and not s.get("archived")]
     t0 = time.time()
-    d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")))
+    d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission)
     # what was decided and how long it took, never the words
     _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
     return d
@@ -1041,7 +1093,7 @@ def avatar_chats():
         except Exception:
             continue
         sid = s.get("sessionId")
-        if not s.get("pid") or not sid or not alive(s["pid"]):
+        if not s.get("pid") or not sid or s["pid"] == VOICE.pid or not alive(s["pid"]):
             continue
         tr = transcript_info(sid)
         state = classify(s.get("status"), marker(sid) is not None, tr.get("last_reply", ""))
@@ -1067,7 +1119,7 @@ def _sessions_uncached():
         except Exception:
             continue
         pid = s.get("pid")
-        if not pid or not s.get("sessionId") or not alive(pid):
+        if not pid or not s.get("sessionId") or pid == VOICE.pid or not alive(pid):  # voice control's own Claude isn't a chat
             continue
         sid = s["sessionId"]
         tr = transcript_info(sid)
@@ -3995,7 +4047,9 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(voice_decide(str(body.get("heard", "")), str(body.get("open", "")), body.get("asked"))))
             if self.path == "/api/voice/brief":
                 cur = _session_of(str(body.get("sid", "")))
-                return self._send(200, json.dumps(voicectl.brief(cur, VOICE, _voice_recent) if cur else voicectl._say("ask", "That chat is gone.")))
+                return self._send(200, json.dumps(voicectl.brief(cur, VOICE, _voice_recent, _permission) if cur else voicectl._say("ask", "That chat is gone.")))
+            if self.path == "/api/voice/answer":
+                return self._send(200, json.dumps(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or ""))))
             if self.path == "/api/voice/send":
                 return self._send(200, json.dumps(voice_send(str(body.get("sid", "")), str(body.get("text", "")), str(body.get("view", "")))))
         if self.path == "/api/mark":

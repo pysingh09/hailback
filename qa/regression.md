@@ -49,3 +49,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
   - "Approve it": the request itself is read out, and only a yes answers it. If the chat asks something else meanwhile, the yes does nothing.
   - "What needs me?" goes through the waiting chats one by one; "skip" moves on, "stop" ends it.
   - Press the key while Hailback is speaking: it goes quiet before the microphone opens.
+  - With voice control used once: Hailback's own helper Claude must not appear in the chat list.
