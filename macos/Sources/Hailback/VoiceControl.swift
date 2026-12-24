@@ -127,7 +127,8 @@ final class VoiceControl: ObservableObject {
         store?.refresh()
         guard me == turn else { return }
         if r?["ok"] as? Bool == true {
-            note(r?["queued"] as? Bool == true ? "Queued: it's still working" : "Done")
+            if path == "api/new", let tty = r?["tty"] as? String { store?.openWhenListed(tty: tty) }
+            note(path == "api/new" ? "Starting the new chat…" : path == "api/voice/end" ? "Chat ended" : r?["queued"] as? Bool == true ? "Queued: it's still working" : "Done")
             if visited != nil { try? await Task.sleep(for: .milliseconds(700)); if me == turn { walk(me) } }
         }
         else if r?["error"] as? String == "changed" { say("That chat has moved on since I asked, so I did nothing. Take another look.") }

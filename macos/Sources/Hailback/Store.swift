@@ -272,7 +272,7 @@ final class Store: ObservableObject {
     private func post(_ s: Session, body: String, sound: String) {
         // WhatsApp rules: nothing for the chat you're looking at, nothing while you're using the phone app
         if lookingAtApp && (selected == s.id || !UserDefaults.standard.bool(forKey: Prefs.notifyFront)) { return }
-        if HailbackAPI.shared.phoneOpen { Self.log("notify skipped (phone app open): \(body) for \(s.title)"); return }
+        if HailbackAPI.shared.phoneOpen { Self.log("notify skipped (phone app open): \(s.state) \(s.id.prefix(8))"); return }
         let quiet = Prefs.inQuietHours()
         let c = UNMutableNotificationContent()
         c.title = s.title
@@ -282,8 +282,9 @@ final class Store: ObservableObject {
         c.interruptionLevel = quiet ? .passive : .active
         c.userInfo = ["sid": s.id, "tty": s.tty ?? "", "print": s.pending_print ?? ""]
         c.categoryIdentifier = category(for: s)
+        // the body can hold a whole command, with secrets in it: never in the log
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id + "-" + String(Int(Date().timeIntervalSince1970)), content: c, trigger: nil)) { err in
-            Self.log("notify \(body) for \(s.title): \(err.map { String(describing: $0) } ?? "ok")")
+            Self.log("notify \(s.state) \(s.id.prefix(8)): \(err.map { String(describing: $0) } ?? "ok")")
         }
     }
 
@@ -387,6 +388,19 @@ final class Store: ObservableObject {
                 if let tty = r?["tty"] as? String, let s = sessions.first(where: { $0.tty == tty }) { selected = s.id; return }
             }
             status = "The new chat started but hasn't shown up yet; it will appear in the list."
+        }
+    }
+
+    /// A chat started by voice: shows it once it's listed, unless you open another one first.
+    func openWhenListed(tty: String) {
+        let was = selected
+        Task {
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if selected != was { return }
+                refresh()
+                if let s = sessions.first(where: { $0.tty == tty }) { selected = s.id; return }
+            }
         }
     }
 
