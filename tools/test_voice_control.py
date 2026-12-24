@@ -624,6 +624,21 @@ assert _r["do"] == "wait" and _r["sid"] == A and _r["post"] is None
 assert v.decide("tell me when it's done", None, [{**shop, "state": "done"}], None, _w)["do"] == "answer"
 print("wait: ok")
 
+# what goes out can't be a command, and can't say the opposite of what was said
+def _send(text, heard, **k):
+    return v.decide(heard, A, [{**shop, "state": "done"}], None, lambda p: json.dumps({"do": "send", "chat": "c1", "text": text}), trust=True, **k)["post"]["body"]["text"]
+assert _send("!ls", "bang ls") == "ls" or _send("!ls", "bang ls") == "bang ls"
+assert not any(_send(t, h)[0] in "!/#" for t, h in (("!ls", "bang ls"), ("/clear", "slash clear"), ("#x", "hash x"), (" ! /clear", "/clear")))
+assert "\x1b" not in _send("fix\x1b[A it", "fix it")
+for said, wrong in (("enable the login check", "disable the login check"), ("include the tests", "exclude the tests"), ("install it again", "uninstall it again"), ("turn it off", "turn it on"),
+                    ("raise it to fifteen", "raise it to fifty"), ("set 100 rows", "set 1000 rows"), ("upload the file", "download the file"), ("increase the limit", "decrease the limit")):
+    assert _send(wrong, said) == said, wrong
+assert _send("reply to Murtaza", "reply to Murtaja") == "reply to Murtaza"      # a name heard wrong is still put right
+_mn = lambda p: '{"do":"main"}'
+assert v.decide("review it all", A, [shop], None, _mn)["confirm"] and v.decide("review it all", A, [shop], None, _mn, trust=True, open_mic=True)["wait"] == 3.0
+assert "wait" not in v.decide("review it all", A, [shop], None, _mn, trust=True) and v.decide("/clear", A, [shop], None, _mn, trust=True)["post"]["body"]["text"] == "clear"
+print("plain messages: ok")
+
 assert v.meant("end", "No worries, for now we can exit and close this chat") and not v.meant("end", "no, don't close this chat")
 _o = v.decide("open the shop and see what is pending", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"It asks about the footer."}')
 assert _o["do"] == "open" and _o["say"] == "It asks about the footer." and _o["sid"] == A

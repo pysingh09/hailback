@@ -73,3 +73,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - Voice: after "tell <chat> to <long job>" or "tell me when <working chat> is done", stay silent: the panel shrinks to "Waiting for <chat>", the microphone closes, and the result is read out when it is there, however long that takes; then it listens again.
 - Voice: "no worries, I'll continue later, for now close this chat" closes it at once; "I already answered" or an annoyed reply makes it do what you asked before; "open <chat> and see what is pending" opens it and answers aloud.
 - Read aloud: tables, headings and quoted blocks (lines starting with ">") are left out of the short version.
+- Voice: a message can't start with !, / or #; "enable" is never sent as "disable" (nor include/exclude, on/off, fifteen/fifty); a job for the main chat counts down 3 seconds when the microphone was open by itself, and asks when `voice_trust` is off.

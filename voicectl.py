@@ -114,11 +114,34 @@ def permission(text, menu, calls, cwd=""):
     return {"what": what, "yes": yes[0], "no": no[0], "print": sha256(seen.encode()).hexdigest()[:12]}
 
 
+PREFIX = r"^(?:dis|un|in|im|en|ex|de|non|up|down|over|under|re|pre|post|mis)"
+COUNT = r"\d|^(?:one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|twenty|hundred|thousand|million|\w+teen|(?:thir|for|four|fif|six|seven|eigh|nine)ty)$"
+
+
+def _sounds(w, h):
+    """The word that was heard could be this one. Not when they only sound alike but say something else: enable and
+    disable, include and exclude, fifteen and fifty, 100 and 1000."""
+    if w == h:
+        return True
+    if re.search(COUNT, w) or re.search(COUNT, h):
+        return False
+    a, b = {w, re.sub(PREFIX, "", w)}, {h, re.sub(PREFIX, "", h)}
+    if any(len(x) > 2 and x == y for x in a for y in b):
+        return False
+    return difflib.SequenceMatcher(None, w, h).ratio() >= 0.6
+
+
+def plain_message(text):
+    """Only words for a chat to read: a first ! would run a shell command there, / a command of Claude Code, # writes to
+    its memory, and control characters press keys."""
+    return re.sub(r"[\x00-\x1f\x7f-\x9f]+", " ", text).strip().lstrip("!/# \u00a0").strip()
+
+
 def added_words(text, heard):
     """Words of the message that nothing in what was heard sounds like."""
     said = re.findall(r"[^\W_]+", _plain(heard))
     return [w for w in re.findall(r"[^\W_]+", _plain(text))
-            if not any(difflib.SequenceMatcher(None, w, h).ratio() >= 0.6 for h in said)]
+            if not any(_sounds(w, h) for h in said)]
 
 
 def _say(do, text, sid=None):
@@ -211,12 +234,13 @@ def _named_chat(heard, ss):
     return named([f"{title(c)} {re.split(r'[/]', c.get('cwd') or '')[-1]}" for c in ss], heard)
 
 
-SMALL = set("a an the i we you it its is are am be to of in on for and so that this with my me our can could please do does have has would will should just also as by from or there".split())
+SMALL = set("a an the i we you it its is are am be to of for and so that this with my me our can could please do does have has would will should just also as by or there".split())
 
 
 def own_words(text, heard):
     """The message without speech noise, if every word that matters was really said and no "don't" is lost; else exactly
     what was heard. The chat can read a clumsy sentence, so this is never worth a question."""
+    heard = plain_message(heard)
     return text if not set(added_words(text, heard)) - SMALL and not lost_limit(text, heard) else heard
 
 
@@ -283,7 +307,7 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         do = d["do"]
     except Exception:
         return _say("none", "I couldn't work that out. Say it again.")
-    s, text = ids.get(d.get("chat")), str(d.get("text") or "").strip()
+    s, text = ids.get(d.get("chat")), plain_message(str(d.get("text") or ""))
     if do not in ACTIONS:
         return _say("none", "I couldn't work that out. Say it again.")
     if do == "none" and open_mic:
@@ -305,7 +329,9 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     if do in ("next", "stop", "bye"):
         return _say(do, "")
     if do == "main" or (do == "send" and s and s.get("main")):  # your words as they were heard, not Claude's version of them
-        return {**_say("main", "Passed to the main chat"), "post": {"path": "api/voice/main", "body": {"text": heard}}}
+        words = plain_message(heard)  # it can use files and every chat: with nobody at the key you have time to stop it
+        out = {**_say("main", "Passing it to the main chat." if open_mic else "Passed to the main chat"), "post": {"path": "api/voice/main", "body": {"text": words}}}
+        return {**out, "confirm": f"Pass this to the main chat: “{words}”?"} if not trust else {**out, "wait": 3.0} if open_mic else out
     if do in ("answer", "ask", "none"):
         return _say(do, text or "I didn't get that.")
     if do == "new":

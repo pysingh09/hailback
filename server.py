@@ -1152,7 +1152,7 @@ def _main_named(tty):
 
 def voice_main(text):
     """Give your words to the main chat; start it if it isn't open."""
-    text = text.strip()[:4000]
+    text = voicectl.plain_message(text)[:4000]
     if not text:
         return {"ok": False, "error": "nothing was said"}
     with _main_lock:
@@ -1236,6 +1236,9 @@ def _voice_said(d, waiting):
 
 def voice_send(sid, text, seen):
     """Send a spoken message by chat id, only if the chat still looks the way it did when you were asked."""
+    text = voicectl.plain_message(text)
+    if not text:
+        return {"ok": False, "error": "there is no message to send"}
     invalidate_sessions()
     s = _session_of(sid)
     if not s:
