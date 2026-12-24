@@ -156,6 +156,16 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/agents":
             return self.send({"agents": [{"id": "claude-code", "name": "Claude Code"}, {"id": "codex", "name": "Codex"},
                                          {"id": "shell", "name": "Shell"}]})
+        if u.path == "/api/search":
+            def hit(role, text, ago):
+                ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - ago))
+                return {"role": role, "text": text, "snippet": text[:120], "ts": ts}
+            return self.send({"results": [
+                {"session_id": "demo-01", "title": "storefront", "cwd": "~/code/storefront", "open": True, "ts": "", "count": 2, "hits": [
+                    hit("you", "The coupon field accepts expired codes. Fix it and run the checkout tests.", 300),
+                    hit("claude", "The coupon check now refuses expired codes. All 14 checkout tests pass.", 60)]},
+                {"session_id": "old-01", "title": "pricing page", "cwd": "~/code/storefront", "open": False, "ts": "", "count": 1, "hits": [
+                    hit("claude", "The coupon banner is hidden when the cart is empty.", 86400)]}]})
         if u.path == "/api/resolve":
             return self.send({"sid": q.get("sid", "")})
         if u.path == "/api/term/stream":

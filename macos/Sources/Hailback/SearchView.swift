@@ -23,15 +23,27 @@ struct SearchView: View {
                     .focused($focused)
                     .onSubmit { openPicked() }
                 if busy { ProgressView().controlSize(.small) }
-                Button("Done") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button { dismiss() } label: { Keycap("esc") }.buttonStyle(.plain).keyboardShortcut(.cancelAction).help("Close").accessibilityLabel("Close")
             }
-            .padding(12)
-            Divider()
+            .padding(.horizontal, 16).padding(.vertical, 14)
+            line
             HSplitView {
-                list.frame(minWidth: 320, idealWidth: 380)
-                detail.frame(minWidth: 320)
+                list.frame(minWidth: 320, idealWidth: 380, maxHeight: .infinity)
+                detail.frame(minWidth: 320, maxWidth: .infinity, maxHeight: .infinity)
             }
+            line
+            HStack(spacing: 6) {  // what the keys do, like a command palette
+                Text(results.isEmpty ? "All chats, open or not" : "\(results.count) \(results.count == 1 ? "chat" : "chats")")
+                Spacer()
+                if picked != nil {
+                    Text("Choose"); Keycap("↑↓")
+                    if picked?.chat.open == true { Text("Open chat").padding(.leading, 10); Keycap("↩") }
+                }
+            }
+            .font(.caption).foregroundStyle(Look.muted).padding(.horizontal, 16).frame(height: 34)
         }
+        .buttonStyle(LookButton()).tint(Look.newsDot)
+        .background(Look.surface).presentationBackground(Look.surface)
         .frame(minWidth: 860, idealWidth: 960, minHeight: 520, idealHeight: 620)
         .onAppear { focused = true }
         .task(id: query) {
@@ -53,6 +65,8 @@ struct SearchView: View {
         }
     }
 
+    private var line: some View { Rectangle().fill(Look.hairline).frame(height: 1) }
+
     private var list: some View {
         List(selection: $picked) {
             if !note.isEmpty { Text(note).foregroundStyle(.secondary) }
@@ -68,6 +82,9 @@ struct SearchView: View {
                             }
                         }
                         .tag(Pick(chat: c, hit: h))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(RoundedRectangle(cornerRadius: Look.row, style: .continuous)
+                            .fill(picked == Pick(chat: c, hit: h) ? Look.raised : .clear).padding(.horizontal, 10))
                     }
                     if c.count > c.hits.count {
                         Text("and \(c.count - c.hits.count) more in this chat").font(.caption).foregroundStyle(.tertiary)
@@ -84,6 +101,7 @@ struct SearchView: View {
                 }
             }
         }
+        .listStyle(.sidebar).scrollContentBackground(.hidden)
         .contextMenu(forSelectionType: Pick.self, menu: { _ in }) { sel in  // double-click or Return opens the chat
             if let p = sel.first { picked = p; openPicked() }
         }
@@ -104,11 +122,12 @@ struct SearchView: View {
                     }
                     if p.chat.open {
                         Button { openPicked() } label: { Label("Open Chat", systemImage: "arrow.up.forward.square") }
+                            .buttonStyle(LookButton(main: true))
                             .keyboardShortcut(.defaultAction)
                     }
                 }
                 .padding(12)
-                Divider()
+                line
                 ScrollView {
                     Text(markdown(p.hit.text)).textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(12)

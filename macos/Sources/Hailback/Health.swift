@@ -347,8 +347,7 @@ struct HealthView: View {
     @State private var sortByCPU = false
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+        Page {
                 summary
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 170), spacing: 12)], spacing: 12) {
                     Gauge3(title: "CPU", value: h.cpu / 100, text: "\(Int(h.cpu.rounded()))%",
@@ -373,14 +372,14 @@ struct HealthView: View {
                 }
                 if !h.issues.isEmpty {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("What to do").font(.headline)
+                        SectionTitle("What to do")
                         ForEach(h.issues) { IssueRow(issue: $0) }
                     }
                 }
                 usageTable
-            }
-            .padding(20)
         }
+        .background(WindowLook())
+        .toolbarBackground(Look.surface, for: .windowToolbar).toolbarBackground(.visible, for: .windowToolbar)
         .frame(minWidth: 560, minHeight: 520)
         .onAppear { h.watch(true) }
         .onDisappear { h.watch(false) }
@@ -389,9 +388,9 @@ struct HealthView: View {
     private var summary: some View {
         let n = h.problems.count
         let (icon, color, title): (String, Color, String) =
-            h.level == .critical ? ("exclamationmark.octagon.fill", .red, n == 1 ? "1 problem needs attention now" : "\(n) problems need attention now")
-            : h.level == .warning ? ("exclamationmark.triangle.fill", .orange, n == 1 ? "1 thing to look at" : "\(n) things to look at")
-            : ("checkmark.seal.fill", .green, "Your Mac is healthy")
+            h.level == .critical ? ("exclamationmark.octagon.fill", Look.bad, n == 1 ? "1 problem needs attention now" : "\(n) problems need attention now")
+            : h.level == .warning ? ("exclamationmark.triangle.fill", Look.needs, n == 1 ? "1 thing to look at" : "\(n) things to look at")
+            : ("checkmark.seal.fill", Look.works, "Your Mac is healthy")
         return HStack(spacing: 12) {
             Image(systemName: icon).font(.system(size: 28)).foregroundStyle(color)
             VStack(alignment: .leading, spacing: 2) {
@@ -408,10 +407,9 @@ struct HealthView: View {
         let rows = h.usage.sorted { sortByCPU ? $0.cpu > $1.cpu : $0.memory > $1.memory }.prefix(10)
         return VStack(alignment: .leading, spacing: 8) {
             HStack {
-                Text("Using the most").font(.headline)
+                SectionTitle("Using the most")
                 Spacer()
-                Picker("", selection: $sortByCPU) { Text("Memory").tag(false); Text("CPU").tag(true) }
-                    .pickerStyle(.segmented).frame(width: 160).labelsHidden()
+                Segments(pick: $sortByCPU, choices: [(false, "Memory"), (true, "CPU")])
             }
             VStack(spacing: 0) {
                 ForEach(Array(rows.enumerated()), id: \.element.id) { i, u in
@@ -426,11 +424,12 @@ struct HealthView: View {
                         Button("Quit") { h.perform(.quit(u.name)) }
                             .controlSize(.small).opacity(Health.canQuit(u.name) ? 1 : 0).disabled(!Health.canQuit(u.name))
                     }
-                    .padding(.horizontal, 10).padding(.vertical, 6)
-                    .background(i % 2 == 0 ? Color.primary.opacity(0.04) : .clear)
+                    .padding(.horizontal, 12).frame(height: 36)
+                    .overlay(alignment: .top) { if i > 0 { Rectangle().fill(Look.hairline).frame(height: 1) } }
                 }
             }
-            .clipShape(RoundedRectangle(cornerRadius: 8))
+            .background(RoundedRectangle(cornerRadius: Look.box, style: .continuous).fill(Look.card))
+            .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.hairline))
             Text("Apps include their helper processes. CPU is % of one core, as in Activity Monitor.")
                 .font(.caption).foregroundStyle(.secondary)
         }
@@ -463,18 +462,33 @@ private struct Gauge3: View {
     var fillIsGood = false
 
     var body: some View {
-        let tint: Color = level == .critical ? Look.bad : level == .warning ? Look.needs : fillIsGood ? Look.works : Look.news
+        let tint: Color = level == .critical ? Look.bad : level == .warning ? Look.needs : fillIsGood ? Look.worksDot : Look.newsDot
         VStack(alignment: .leading, spacing: 6) {
             Label(title, systemImage: icon).font(.subheadline).foregroundStyle(.secondary)
             Text(text).font(.title3.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7)
                 .foregroundStyle(level == nil ? Color.primary : tint)
-            if let v = value { ProgressView(value: min(max(v, 0), 1)).tint(tint) }
+            if let v = value { Bar(value: v, color: tint) }
             Text(note).font(.caption).foregroundStyle(.secondary).lineLimit(2)
         }
         .padding(12)
         .frame(maxWidth: .infinity, minHeight: 104, alignment: .topLeading)
         .background(RoundedRectangle(cornerRadius: Look.box).fill(Look.card))
         .overlay(RoundedRectangle(cornerRadius: Look.box).strokeBorder(level == nil ? Look.hairline : tint.opacity(0.5)))
+    }
+}
+
+/// A thin level bar.
+private struct Bar: View {
+    let value: Double
+    let color: Color
+    var body: some View {
+        GeometryReader { g in
+            ZStack(alignment: .leading) {
+                Capsule().fill(Look.raised)
+                Capsule().fill(color).frame(width: max(5, g.size.width * min(max(value, 0), 1)))
+            }
+        }
+        .frame(height: 5).accessibilityHidden(true)  // the number above says it
     }
 }
 

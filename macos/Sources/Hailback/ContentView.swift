@@ -97,7 +97,7 @@ struct ContentView: View {
 
     @ViewBuilder private func section(_ title: String, _ list: [Session]) -> some View {
         if !list.isEmpty {
-            Section(title) {
+            Section {
                 ForEach(list) { s in
                     HStack(spacing: 8) {
                         Circle().fill(Look.state(s, unseen: store.finishedUnseen(s)))
@@ -112,12 +112,14 @@ struct ContentView: View {
                         }
                     }
                     .tag(s.id)
+                    .listRowBackground(RoundedRectangle(cornerRadius: Look.row, style: .continuous)
+                        .fill(store.selected == s.id ? Look.raised : .clear).padding(.horizontal, 10))
                     .contextMenu {
                         Button("Rename…") { store.rename(s.id) }
                         Button("End Chat…", role: .destructive) { store.confirmEnd(s.id) }
                     }
                 }
-            }
+            } header: { SectionTitle(title) }
         }
     }
 }
@@ -144,8 +146,9 @@ struct DesktopChatPane: View {
                     }
                 }
             }
-            .padding(10)
-            Divider()
+            .buttonStyle(LookButton())
+            .padding(10).background(Look.surface)
+            Rectangle().fill(Look.hairline).frame(height: 1)
             ScrollView {
                 Group {
                     if let reply {
