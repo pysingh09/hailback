@@ -1099,6 +1099,8 @@ def voice_end_many(chats):
 
 VOICE_HISTORY = os.path.expanduser("~/.config/hailback/voice-history.jsonl")
 VOICE_KEEP = 1000  # newest entries
+VOICE_OUTCOMES = {"done": "Done", "started": "The new chat was started", "failed": "It didn't work",
+                  "unanswered": "No answer within 90 seconds, so nothing was done", "cancelled": "Cancelled, so nothing was done"}
 _vh_lock = __import__("threading").Lock()
 
 
@@ -4282,6 +4284,11 @@ class H(BaseHTTPRequestHandler):
                     if os.path.exists(VOICE_HISTORY):
                         os.remove(VOICE_HISTORY)
                 return self._send(200, json.dumps({"ok": True}))
+            if self.path == "/api/voice/outcome":  # how a command ended, when only the app knows
+                said = VOICE_OUTCOMES.get(str(body.get("what", "")))
+                if keep and said:
+                    note_voice(do="result", answer=said)
+                return self._send(200, json.dumps({"ok": bool(said)}))
             if self.path == "/api/voice/history":
                 return self._send(200, json.dumps({"ok": True, "history": voice_history()[::-1][:300]}))
             if self.path == "/api/voice/decide":

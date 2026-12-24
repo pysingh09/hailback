@@ -24,7 +24,7 @@ approve / deny = answer a chat whose state is approval. choose = pick an option 
 next = go to the next chat that needs them: "what needs me?", "next", "skip". stop = stop going through chats, or never mind (never "end this chat"). answer = you answer aloud from CHATS; text is one or two short sentences.
 ask = one short question, 20 words at most, naming the likely choices. none = it wasn't meant for you, or makes no sense.
 send: text is the user's own words, without the part that only names the chat, and with misheard words fixed. Never add anything. A yes to a chat that is waiting for an answer, but not in state approval, is send.
-warn: only for send. If the message would make that chat change data, contact someone, delete, pay, publish or deploy, say in 15 words or fewer what will happen. Otherwise "".
+warn: only for send and new. If the message would make that chat change data, contact someone, delete, pay, publish or deploy, say in 15 words or fewer what will happen. Otherwise "".
 Act when one chat clearly fits best. Ask when two or more fit about equally, or the words could mean something different from what the chat is waiting for."""
 
 
@@ -178,8 +178,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         path = places.get(d.get("folder")) or (None if d.get("folder") else next((c.get("cwd") for c in ss if c["session_id"] == open_sid), None))
         if not path:
             return _say("ask", "Which folder should the new chat start in?")
-        text = text[:1000]
-        return {**_say("new", ""), "confirm": f"Start a new Claude chat in {_place(path)}" + (f", and tell it: “{text}”?" if text else "?"),
+        text, warn = text[:1000], str(d.get("warn") or "").strip()
+        return {**_say("new", ""), "confirm": f"Start a new Claude chat in {_place(path)}" + (f", and tell it: “{text}”?" + (f" {warn.rstrip('.')}." if warn else "") if text else "?"),
                 "post": {"path": "api/new", "body": {"path": path, "prompt": text, "agent": "claude-code", "terminal_tab": False}}}
     if do == "end" and isinstance(d.get("chats"), list) and len(d["chats"]) > 1:
         return _end_many([ids[c] for c in dict.fromkeys(x for x in d["chats"] if isinstance(x, str)) if c in ids])

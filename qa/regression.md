@@ -55,3 +55,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - Voice history (Settings, off by default): after a few commands, Show… lists what was heard and answered; an approval's command isn't in it. Off: nothing new is saved. Clear… empties it.
 - "End all finished chats except <one>" names each chat, leaves busy and waiting ones, and ends them after one yes.
 - Voice history while a chat waits for an approval: ask "what is it asking?"; the answer is spoken but the history shows "(not saved...)".
+- Voice history: "Copy Latest" and "Copy All" paste as plain text, oldest first; a question left unanswered shows "No answer within 90 seconds".

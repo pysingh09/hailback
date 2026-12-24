@@ -151,6 +151,7 @@ PLACES = ["~/code/shop", "~"]
 r = go("new chat in shop, fix the header", {"do": "new", "folder": "f1", "text": "fix the header"}, folders=PLACES, trust=True)
 assert r["confirm"] == "Start a new Claude chat in shop in code, and tell it: “fix the header”?", r
 assert r["post"] == {"path": "api/new", "body": {"path": "~/code/shop", "prompt": "fix the header", "agent": "claude-code", "terminal_tab": False}}
+assert "This deploys the site." in go("new chat in shop, deploy it", {"do": "new", "folder": "f1", "text": "deploy it", "warn": "This deploys the site"}, folders=PLACES)["confirm"]
 assert go("new chat", {"do": "new", "folder": None}, folders=PLACES)["post"]["body"]["path"] == "~/code/storefront"  # the open chat's
 assert "home folder" in go("new chat at home", {"do": "new", "folder": "f2"}, folders=PLACES)["confirm"]
 assert nothing(go("new chat in x", {"do": "new", "folder": "/etc"}, folders=PLACES)) and nothing(go("new chat", {"do": "new"}, open_sid=""))
