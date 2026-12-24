@@ -31,12 +31,11 @@ struct VoiceHistoryView: View {
             }
             Rectangle().fill(Look.hairline).frame(height: 1)
             HStack {
-                Text("Only on this Mac.").font(.system(size: 11)).foregroundStyle(Look.muted)
+                Text(copied.isEmpty ? "Only on this Mac." : copied).lineLimit(1).font(.system(size: 11)).foregroundStyle(Look.muted)
                 Spacer()
-                if !copied.isEmpty { Text(copied).font(.system(size: 11)).foregroundStyle(Look.muted) }
-                Button("Copy Latest") { copy(latest, "Copied the latest conversation") }.disabled(rows.isEmpty)
+                Button("Copy Latest") { copy(latest, "Copied the latest") }.disabled(rows.isEmpty)
                     .help("The last things you said and what it answered, up to the last pause of 3 minutes or more")
-                Button("Copy All") { copy(rows, "Copied everything") }.disabled(rows.isEmpty)
+                Button("Copy All") { copy(rows, "Copied all") }.disabled(rows.isEmpty)
                 Button("Refresh") { load() }
                 Button("Clear…", role: .destructive) { asking = true }.disabled(rows.isEmpty)
             }.padding(10).buttonStyle(LookButton())
