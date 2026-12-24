@@ -16,17 +16,27 @@ final class VoicePanel {
         let w = p.frame.width, h = p.frame.height
         // beside the avatar, like a speech bubble, on the side with room; without one, at the bottom of the screen
         if let a = AvatarPanel.shared.place, let f = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: a.midX, y: a.midY)) })?.visibleFrame {
-            let left = a.midX - 72 - w >= f.minX, high = a.midY > f.midY
-            side.corner = high ? (left ? .topTrailing : .topLeading) : (left ? .bottomTrailing : .bottomLeading)
-            let y = high ? min(f.maxY - 8, a.midY + 52) - h : max(f.minY + 8, a.midY - 52)
-            p.setFrameOrigin(NSPoint(x: left ? a.midX - 72 - w : min(a.midX + 72, f.maxX - w), y: y))
+            let (o, corner) = Self.beside(a, in: f, NSSize(width: w, height: h))
+            side.corner = corner; p.setFrameOrigin(o)
         } else if let f = screen?.visibleFrame {
             side.corner = .bottom
             p.setFrameOrigin(NSPoint(x: f.midX - w / 2, y: f.minY + 60))
         }
+        AvatarPanel.shared.onMove = { [weak self] in self?.follow() }
         p.orderFrontRegardless()
     }
     func hide() { panel?.orderOut(nil) }
+    /// The avatar was dragged: the conversation goes with it.
+    func follow() { if panel?.isVisible == true { show() } }
+
+    static let card = 432.0
+    /// Level with the avatar, 16 points from it: on its left, or on its right when there's no room; it grows away from the nearer edge of the screen.
+    static func beside(_ a: NSRect, in f: NSRect, _ window: NSSize) -> (NSPoint, Alignment) {
+        let ball = 56.0, gap = 16.0, left = a.midX - ball - gap - card >= f.minX, high = a.midY > f.midY
+        let y = high ? min(f.maxY - 8, a.midY + ball) - window.height : max(f.minY + 8, a.midY - ball)
+        return (NSPoint(x: left ? a.midX - ball - gap - window.width : a.midX + ball + gap, y: y),
+                high ? (left ? .topTrailing : .topLeading) : (left ? .bottomTrailing : .bottomLeading))
+    }
 
     private func make() -> NSPanel {
         let p = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 560, height: 520), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -116,7 +126,7 @@ private struct VoiceView: View {
             }
             if v.talking || v.phase == .listening || v.phase == .thinking { bar }
         }
-        .multilineTextAlignment(.leading).frame(width: 400, alignment: .leading)
+        .multilineTextAlignment(.leading).frame(width: VoicePanel.card - 32, alignment: .leading)
         .padding(.horizontal, 16).padding(.vertical, 12)
         .background(Look.card, in: RoundedRectangle(cornerRadius: Look.box, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.hairline))
@@ -174,7 +184,7 @@ private struct Wave: View {
                 ForEach(0..<5, id: \.self) { i in
                     Capsule().fill(turn == .listening ? Look.bad : turn == .speaking ? Look.ink : Look.muted).frame(width: 3.5, height: height(i, t))
                 }
-            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
         }.accessibilityHidden(true)
     }
     private func height(_ i: Int, _ t: Double) -> Double {

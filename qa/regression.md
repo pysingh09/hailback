@@ -68,3 +68,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - Avatar: looks friendly in all three looks and both themes (`tools/test_avatar_mac.sh picture.png`); in a voice conversation it listens, thinks and talks, stays put, and the panel opens beside it on the side with room.
 - Voice: "what is <chat> asking?", then "tell it no": goes to that chat without asking which one or for a yes.
 - An approval asked in a voice conversation: "yes" without the key held asks for "approve" (or a click on Yes). The main chat can't send a message that starts with !, / or # to another chat.
+- Voice panel position (`VoicePanel.beside`): with the avatar in each corner of the screen, the card is level with it, 16 points away, never over it or off the screen; dragging the avatar takes the card along.

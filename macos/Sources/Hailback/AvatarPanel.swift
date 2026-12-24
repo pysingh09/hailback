@@ -17,6 +17,7 @@ final class AvatarPanel: NSObject {
     private var asking = false
     /// While you talk with Hailback it shows that conversation: it listens, thinks and speaks, and stays put.
     var talk: AvatarMood? { didSet { if talk != oldValue { show(state) } } }
+    var onMove: (() -> Void)?
     /// Where it is, for the conversation panel to open beside it; nil when it isn't on screen.
     var place: NSRect? { panel.flatMap { p in p.isVisible ? NSRect(x: dodge.home.x - Self.side / 2, y: dodge.home.y - Self.side / 2, width: Self.side, height: Self.side) : nil } }
     private func show(_ s: AvatarState) {
@@ -99,6 +100,7 @@ final class AvatarPanel: NSObject {
         guard let f = panel?.frame else { return }
         dodge.settle(at: NSPoint(x: f.midX, y: f.midY))
         UserDefaults.standard.set(NSStringFromPoint(f.origin), forKey: Prefs.avatarOrigin)
+        onMove?()
     }
 
     /// A double-click: Hailback, on the chat the avatar is reacting to.
