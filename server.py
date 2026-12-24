@@ -908,8 +908,8 @@ def _voice_recent(s):
         return []
 
 
-def _open_commands(sid):
-    """Shell commands in the chat's transcript that have no result yet."""
+def _open_calls(sid):
+    """Tool calls in the chat's transcript that have no result yet: [(name, input)]."""
     paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if SID_RE.match(sid or "") else []
     if not paths:
         return []
@@ -923,19 +923,20 @@ def _open_commands(sid):
         except (ValueError, KeyError, TypeError):
             continue
         for b in blocks if isinstance(blocks, list) else []:
-            if isinstance(b, dict) and b.get("type") == "tool_use" and isinstance((b.get("input") or {}).get("command"), str):
-                asked[b.get("id")] = b["input"]["command"]
+            if isinstance(b, dict) and b.get("type") == "tool_use":
+                asked[b.get("id")] = (b.get("name") or "", b.get("input") if isinstance(b.get("input"), dict) else {})
             elif isinstance(b, dict) and b.get("type") == "tool_result":
                 done.add(b.get("tool_use_id"))
     return [c for i, c in asked.items() if i not in done]
 
 
-def _permission(s):
+def _permission(s, text=None):
     """The permission prompt on a Claude Code chat's screen right now (voicectl.permission), or None."""
     if s.get("agent") != "claude-code" or not TTY_RE.match(s.get("tty") or ""):
         return None
-    text = providers.screen_text(s["tty"], lines=60, max_age=0)
-    return voicectl.permission(text, providers.screen_menu(text), _open_commands(s["session_id"]))
+    if text is None:
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    return voicectl.permission(text, providers.screen_menu(text), _open_calls(s["session_id"]), os.path.expanduser(s.get("cwd") or ""))
 
 
 def voice_answer(sid, do, seen):
@@ -945,7 +946,8 @@ def voice_answer(sid, do, seen):
     p = _permission(s) if s and s.get("state") == "approval" else None
     if not p or not seen or p["print"] != seen or do not in ("approve", "deny") or (do == "approve" and not p["what"]):
         return {"ok": False, "error": "changed"}
-    return screen_choose(s["session_id"], p["yes"] if do == "approve" else p["no"])
+    return screen_choose(s["session_id"], p["yes"] if do == "approve" else p["no"],
+                         still=lambda text: (_permission(s, text) or {}).get("print") == seen)
 
 
 def voice_decide(heard, open_sid, asked):
@@ -1646,14 +1648,18 @@ def press_keys(sid, key):
 
 
 @terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
-def screen_choose(sid, index):
+def screen_choose(sid, index, still=None):
     """Pick option `index` of the menu on the tab's screen: arrow to it, then Enter (System Events).
-    When the option is already the selected one, a plain Enter (do script) does it, which works locked too."""
+    When the option is already the selected one, a plain Enter (do script) does it, which works locked too.
+    `still(text)`: is this screen the one the answer is for? Asked when picking, and again right before Enter."""
     s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
     sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
-    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
+    menu = providers.screen_menu(text)
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
     if not (0 <= index < len(menu["options"])):
@@ -1686,11 +1692,14 @@ def screen_choose(sid, index):
     check = None
     for _ in range(8):  # Terminal redraws a moment after the key: wait for the highlight to arrive
         time.sleep(0.15)
-        check = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+        check = providers.screen_menu(text)
         if check and check["selected"] == index:
             break
     if not check or check["selected"] != index:  # never confirm something other than what was tapped
         return {"ok": False, "error": "the menu didn't move as expected, so nothing was confirmed. Try again or use Screen + keys"}
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
     return press_keys(sid, "enter")
 
 
@@ -2617,11 +2626,14 @@ def _win_press_keys(sid, key):
 
 
 @windows_action("screen_choose")
-def _win_screen_choose(sid, index):
+def _win_screen_choose(sid, index, still=None):
     s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
-    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
+    menu = providers.screen_menu(text)
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
     if not (0 <= index < len(menu["options"])):
@@ -2754,11 +2766,14 @@ def _tmux_press_keys(sid, key):
 
 
 @tmux_action("screen_choose")
-def _tmux_screen_choose(sid, index):
+def _tmux_screen_choose(sid, index, still=None):
     s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
-    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
+    menu = providers.screen_menu(text)
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
     if not (0 <= index < len(menu["options"])):
@@ -2771,9 +2786,12 @@ def _tmux_screen_choose(sid, index):
         if check and check.get("selected") == index:
             break
         time.sleep(0.12)
-        check = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+        check = providers.screen_menu(text)
     if not check or check.get("selected") != index:
         return {"ok": False, "error": "the menu didn't move as expected, so nothing was confirmed"}
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
     ok = tmuxctl.keys(s["tty"], "enter")
     return {"ok": ok, "error": None if ok else "couldn't press Enter"}
 
