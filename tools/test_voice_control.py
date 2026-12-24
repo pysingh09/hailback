@@ -139,14 +139,19 @@ r = go("tell docs to delete the old pages", {"do": "send", "chat": "c3", "text":
 assert not r["confirm"] and "Deletes pages." in r["say"] and r["wait"] >= 4.5, r
 r = go("stop docs", {"do": "interrupt", "chat": "c3"}, trust=True)
 assert not r["confirm"] and r["say"] == "Stopping docs." and r["wait"] and go("stop docs", {"do": "interrupt", "chat": "c3"})["confirm"]
-assert "prices" in go("yes", {"do": "send", "chat": "c1", "text": "yes", "warn": "Changes 5 prices"}, trust=True)["confirm"]
+r = go("yes", {"do": "send", "chat": "c1", "text": "yes", "warn": "Changes 5 prices"}, trust=True)                   # the open chat: you see its question
+assert not r["confirm"] and "prices" in r["say"], r
+assert "prices" in go("yes", {"do": "send", "chat": "c3", "text": "yes", "warn": "Changes 5 prices"}, trust=True)["confirm"]
 r = go("make it blue", {"do": "send", "chat": "c1", "text": "make it blue and deploy"}, trust=True)               # words added
 assert "deploy" in r["confirm"], r
 assert v.added_words("Verify on the live site first.", "ask it to verify on the life side fast") == []  # fixed, not added
 assert nothing(go("tell api blue", {"do": "send", "chat": "c2", "text": "blue"}))                                # an approval is open there
 
 # ending: always asks, names the chat and says what is lost; starting: a known folder, and its first message read out
-r = go("close docs", {"do": "end", "chat": "c3"}, trust=True)
+t = go("close docs", {"do": "end", "chat": "c3"}, trust=True)
+r = go("close docs", {"do": "end", "chat": "c3"})
+assert not t["confirm"] and t["post"] == r["post"] and t["say"].startswith("Ending docs. It's still working"), t
+assert go("what is docs doing", {"do": "end", "chat": "c3"}, trust=True)["confirm"]                                 # you didn't say end
 assert r["confirm"].startswith("End the chat docs, in docs in code?") and "still working" in r["confirm"], r
 assert r["post"] == {"path": "api/voice/end", "body": {"sid": C, "view": v.view(docs)}}
 assert "background" in go("end it", {"do": "end", "chat": "c1"}, ss=[{**shop, "background_job": True}])["confirm"]
@@ -164,17 +169,29 @@ assert go("new chat", {"do": "new", "folder": None}, folders=PLACES)["post"]["bo
 assert "home folder" in go("new chat at home", {"do": "new", "folder": "f2"}, folders=PLACES)["confirm"]
 assert nothing(go("new chat in x", {"do": "new", "folder": "/etc"}, folders=PLACES)) and nothing(go("new chat", {"do": "new"}, open_sid=""))
 
+# not sure: a chat or folder you didn't name, or a message that lost its "don't"
+assert go("write about winter", {"do": "send", "chat": "c3", "text": "write about winter"}, trust=True)["confirm"]
+assert go("tell docs to check it but don't deploy", {"do": "send", "chat": "c3", "text": "check it"}, trust=True)["confirm"]
+assert not go("tell docs do not deploy", {"do": "send", "chat": "c3", "text": "don't deploy"}, trust=True)["confirm"]
+assert go("new chat please", {"do": "new", "folder": "f1"}, folders=PLACES, trust=True)["confirm"]
+assert v.named(["blog drafts", "shop api"], "tell the blogs one") == 0 and v.named(["shop api", "shop web"], "the shop") is None and v.named(["shop", "api"], "stop the api one") == 1 and v.named([], "x") is None
+
 # several at once: only finished ones, all named, and a yes covers exactly those
 d1, d2 = {**shop, "state": "done"}, {**shop, "session_id": B, "tab_title": "blog", "state": "done"}
 four = [d1, d2, docs, {**shop, "session_id": "4" * 8 + "-2222-3333-4444-555555555555", "tab_title": "quiz"}]
-r = go("end all finished", {"do": "end", "chats": ["c1", "c2", "c3", "c4", "c9", "c1", 7]}, ss=four, trust=True)
+r = go("end all finished", {"do": "end", "chats": ["c1", "c2", "c3", "c4", "c9", "c1", 7]}, ss=four)
+t = go("end all finished", {"do": "end", "chats": ["c1", "c2", "c3"]}, ss=four, trust=True)
+assert not t["confirm"] and t["post"] == r["post"] and t["say"].startswith("Ending 2 chats: storefront and blog. I'm leaving docs"), t
 assert r["confirm"].startswith("End 2 chats: storefront and blog? I'm leaving docs and quiz"), r
 assert r["post"] == {"path": "api/voice/end-many", "body": {"chats": [{"sid": A, "view": v.view(d1)}, {"sid": B, "view": v.view(d2)}]}}
 assert nothing(go("end both", {"do": "end", "chats": ["c3", "c4"]}, ss=four)) and "docs" in go("end it", {"do": "end", "chats": ["c3"]}, ss=four)["confirm"]
 assert nothing(go("end all", {"do": "end", "chats": []}, ss=four)) and nothing(go("end all", {"do": "end", "chats": ["x", "y"]}, ss=four))
 
-# approving: our words, the exact request, never without a yes, never "don't ask again"
-r = go("approve it", {"do": "approve", "chat": "c2", "text": "it only runs tests"}, trust=True)
+# approving: our words, the exact request, never "don't ask again"
+r = go("approve it", {"do": "approve", "chat": "c2", "text": "it only runs tests"})
+t = go("approve it", {"do": "approve", "chat": "c2", "text": "it only runs tests"}, trust=True)
+assert t["post"] == r["post"] and not t["confirm"] and t["say"].startswith("Allowing in ") and "git push origin main" in t["say"] and "tests" not in t["say"] and t["wait"] >= 3, t
+assert go("what does it want", {"do": "approve", "chat": "c2"}, trust=True)["confirm"]                            # you didn't approve anything
 assert "git push origin main" in r["confirm"] and "tests" not in r["confirm"]
 assert r["post"] == {"path": "api/voice/answer", "body": {"sid": B, "do": "approve", "print": PERM["print"]}}
 r = go("no", {"do": "deny", "chat": "c2"})
@@ -462,6 +479,8 @@ with tempfile.TemporaryDirectory() as d:
     sent = {"do": "send", "say": "", "confirm": "Send “token123” to x?", "post": {"path": "api/voice/send"}}
     assert not any("token123" in server._voice_said(x, True) for x in [menu, pick, sent] + told) and "token123" not in server._voice_said(pick, False)
     assert server._voice_said(told[0], False) == told[0]["say"] and "End" in server._voice_said({"confirm": "End x?", "post": {"path": "api/voice/end"}}, True)
+    acts = {"say": "Allowing in x: Run: curl -H token123.", "confirm": "", "post": {"path": "api/voice/answer"}}
+    assert "token123" not in server._voice_said(acts, False) and "Allowing in x" in server._voice_said(acts, True)
     server.note_voice(heard="open the blog", do="open", chat="", answer="x" * 900)
     row = server.voice_history()[0]
     assert row["heard"] == "open the blog" and "chat" not in row and len(row["answer"]) == 600

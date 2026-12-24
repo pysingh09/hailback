@@ -100,7 +100,8 @@ final class VoiceControl: ObservableObject {
         let confirm = d["confirm"] as? String ?? "", text = d["say"] as? String ?? ""
         if !confirm.isEmpty { ask(confirm, d, open: sid); return }
         if let wait = d["wait"] as? Double {  // it goes ahead by itself: this long to stop it
-            phase = .sending; message = text; VoicePanel.shared.show()
+            let words = d["text"] as? String ?? ""  // the exact message, on the panel
+            phase = .sending; message = text + (words.isEmpty ? "" : "\n“\(words)”"); VoicePanel.shared.show()
             Speaker.shared.speak(text, id: "voice")
             HotKey.escape.onPress = { [weak self] in Speaker.shared.stop(); self?.cancel() }
             HotKey.escape.register()
