@@ -218,30 +218,30 @@ final class TermController: NSObject, TerminalViewDelegate, UIGestureRecognizerD
 
 /// The terminal in SwiftUI. One controller is kept and switched between chats.
 struct TerminalPane: UIViewRepresentable {
+    @Environment(\.colorScheme) private var scheme  // redraws the pane when the phone switches light / dark
     let controller: TermController
     let sid: String
 
     func makeUIView(context: Context) -> TerminalView { controller.view }
     func updateUIView(_ v: TerminalView, context: Context) {
-        PhoneTheme.apply(to: v)
+        PhoneTheme.apply(to: v, dark: scheme == .dark)
         guard controller.sid != sid else { return }
         controller.open(sid: sid)
     }
 }
 
-/// The Mac app's soft palette (no pure black or white), following the phone's light/dark setting.
+/// The Mac app's terminal colours (macos/Sources/Hailback/Theme.swift), following the phone's light/dark setting.
 enum PhoneTheme {
-    static func apply(to v: TerminalView) {
-        let dark = v.traitCollection.userInterfaceStyle == .dark
-        v.nativeBackgroundColor = dark ? hex(0x1E1F24) : hex(0xFAF8F3)
-        v.nativeForegroundColor = dark ? hex(0xD5D6DB) : hex(0x2E3138)
-        v.caretColor = dark ? hex(0x8AB4F8) : hex(0x3B6FD8)
-        v.selectedTextBackgroundColor = dark ? hex(0x3A3F4B) : hex(0xDCE6F7)
+    static func apply(to v: TerminalView, dark: Bool = UITraitCollection.current.userInterfaceStyle == .dark) {
+        v.nativeBackgroundColor = dark ? hex(0x07080A) : hex(0xFFFFFF)
+        v.nativeForegroundColor = dark ? hex(0xCDCDCD) : hex(0x1A1A1A)
+        v.caretColor = dark ? hex(0xF4F4F6) : hex(0x1757AC)
+        v.selectedTextBackgroundColor = dark ? hex(0x1D3A4E) : hex(0xCCE3FD)
         let ansi: [UInt32] = dark
-            ? [0x2B2D33, 0xE06C75, 0x98C379, 0xD7BA7D, 0x61AFEF, 0xC678DD, 0x56B6C2, 0xC8CCD4,
-               0x5C6370, 0xEF8A92, 0xAED89A, 0xE5C890, 0x82C0F3, 0xD49AE6, 0x7CC7D1, 0xECEFF4]
-            : [0x3B3F47, 0xB4424C, 0x4C7F36, 0x8A6A12, 0x2F65B8, 0x8A4AAE, 0x1F7A86, 0x6E727A,
-               0x7A7F88, 0xC9545E, 0x5E9545, 0xA07E1E, 0x4079D0, 0x9E5CC2, 0x2E8E9B, 0x8E9299]
+            ? [0x242728, 0xFF6161, 0x59D499, 0xFFC533, 0x57C1FF, 0xC792EA, 0x5FD3D3, 0xCDCDCD,
+               0x6A6B6C, 0xFF8A8A, 0x86E3B5, 0xFFD670, 0x8AD4FF, 0xD9B0F2, 0x8FE3E3, 0xF4F4F6]
+            : [0x383838, 0xA42528, 0x006C10, 0x794C02, 0x1757AC, 0x5437B8, 0x1A6B76, 0x6B6B6B,
+               0x515151, 0xB62E30, 0x007B14, 0x895902, 0x1B64BE, 0x6042CD, 0x217A86, 0x6B6B6B]
         v.installColors(ansi.map { SwiftTerm.Color(red8: UInt16($0 >> 16 & 0xFF), green8: UInt16($0 >> 8 & 0xFF), blue8: UInt16($0 & 0xFF)) })
     }
 

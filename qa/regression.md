@@ -40,6 +40,8 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - 2026-12-23 (avatar, before release): if the Mac app crashed, its `avatar-on` flag stayed and chats kept getting the avatar note. Fixed: the flag expires (automated: `tools/test_avatar.py`). The Mac avatar has its own check: `tools/test_avatar_mac.sh`.
 - 2026-12-23 (live check): the avatar showed the last tool while Claude was thinking, and lagged by seconds. Fixed: `/api/avatar` with the tool running now (automated: `tools/test_avatar.py`). By hand: watch it during a long reply; it looks up, thinking.
 - 2026-12-23 (reported by the user): the avatar covered things on screen, and a click meant for a button under it opened Hailback. Fixed: clicks go through it, it moves out of the pointer's way, ⌥ grabs it (automated: `tools/test_avatar_mac.sh`).
+- 2026-12-24 (found in QA): web Settings on a wide screen was squeezed into the first column with a tiny title, because the `.settings-page {` selector was missing in `index.html`. Check: open Settings at 1400×900; it is centred, 640 px wide.
+- 2026-12-24 (found in QA): the iPhone terminal kept its old colours when the phone switched light / dark with a chat open. Check: open a chat, switch the phone's appearance; the terminal follows.
 
 ## Known gaps (not bugs fixed)
 

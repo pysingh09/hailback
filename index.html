@@ -108,7 +108,8 @@
   .stats { display:grid; grid-template-columns:1fr 1fr; gap:10px 14px; }
   .stats div { font-size:12.5px; color:var(--faint); } .stats b { display:block; font-size:16px; color:var(--fg); font-weight:600; }
   .advice { margin:0; padding-left:18px; } .advice li { margin:4px 0; font-size:14.5px; } .advice li.warn { color:var(--need); }
-  .info-actions .set-row { border-radius:0; } grid-column:1/-1; max-width:640px; width:100%; justify-self:center; padding-bottom:20px; }
+  .info-actions .set-row { border-radius:0; }
+  .settings-page { grid-column:1/-1; max-width:640px; width:100%; justify-self:center; padding-bottom:20px; }
   .settings-page h1 { margin:6px 4px 14px; font-size:30px; font-weight:700; }
   .set-group { margin:0 0 22px; }
   .set-group h3 { margin:0 16px 6px; font-size:13px; font-weight:500; color:var(--faint); }
@@ -911,6 +912,83 @@
   }
   @media (prefers-reduced-motion: reduce) { #reader:not([hidden]) { animation:none !important; } }
   @media (prefers-reduced-motion: reduce) { .s.work .dot, .s.fresh, .pill .dot, .working-now .dot { animation:none; } body { transition:none; } }
+
+  /* ---------- the look (rules in DESIGN.md): near-black or white layers, hairlines instead of shadows, corners of
+     4/6/10, one solid main button, colour only for meaning: yellow waits on you, green works, blue has news, red failed.
+     Light and Dark get the colours; Match Terminal keeps its own colours and gets the same shapes. ---------- */
+  :root { --action:var(--fg); --on-action:var(--bg); --quiet:var(--faint); --needdot:var(--need); --workdot:var(--work); --newsdot:var(--idle); }
+  [data-theme="dark"]  { --bg:#07080a; --panel:#0d0d0d; --raise:#1b1c1e; --line:#242728; --fg:#f4f4f6; --dim:#b4b4b6; --faint:#9c9c9d;
+                         --need:#ffc533; --work:#59d499; --idle:#57c1ff; --danger:#ff6161; --quiet:#6a6b6c; --action:#fff; --on-action:#000;
+                         --needdot:#ffc533; --workdot:#59d499; --newsdot:#57c1ff;
+                         --t-red:#ff6161; --t-green:#59d499; --t-yellow:#ffc533; --t-blue:#57c1ff; --t-cyan:#6fd3e0; --t-purple:#c4a1ff; --t-orange:#ff9f5a; }
+  [data-theme="light"] { --bg:#fff; --panel:#f7f7f8; --raise:#ededef; --line:#e2e2e5; --fg:#1a1a1a; --dim:#4a4a4e; --faint:#626266; --field:#fff;
+                         --need:#7a4f00; --work:#0a7a3b; --idle:#1757ac; --danger:#b62e30; --quiet:#a6a6ab; --action:#1a1a1a; --on-action:#fff;
+                         --needdot:#e59a00; --workdot:#22a565; --newsdot:#2b7de0; }
+  body { font-family:-apple-system, BlinkMacSystemFont, "SF Pro Text", Inter, "Segoe UI", sans-serif; }
+  button:focus-visible, select:focus-visible, textarea:focus-visible, .s:focus-visible, summary:focus-visible { outline-color:var(--idle); }
+  /* no shadows: a hairline says where a layer ends */
+  .toast, .fab, .switch::after, #tv-note, .info-page, .sheet, .slash { box-shadow:none !important; }
+  .toast { border-radius:10px; }
+  .info-page { border-left:1px solid var(--line); }
+  .lane, #reader, .set-list, .info-card, .app.split:not(.reading) .empty-pane { border:1px solid var(--line); border-radius:10px; }
+  .set-list, .info-card { background:var(--panel); }
+  /* the one main button */
+  .fab, .sheet .nc-go, .empty-pane button, .appr .btns button.yes, .compose button, .r-compose button#r-send {
+    background:var(--action); color:var(--on-action); }
+  .rail-new { background:var(--action) !important; color:var(--on-action) !important; }
+  .sheet .nc-go, .empty-pane button, .appr .btns button, .compose button, .sheet .rule button, .sheet .p-row button, .sheet .keys button { border-radius:6px; }
+  .fab { border-radius:10px; }
+  /* tabs and filters */
+  .tab, .chat, .s, .folder, .archived-row, .sl-item { border-radius:6px !important; }
+  .chips-bar button, .sheet .agent-chips button, .sheet .prow button { border-radius:6px; background:none; border:1px solid transparent; color:var(--faint); }
+  .sheet .agent-chips button, .sheet .prow button { border-color:var(--line); color:var(--fg); }
+  .chips-bar button[aria-pressed="true"], .sheet .agent-chips button[aria-pressed="true"], .sheet .prow button[aria-pressed="true"] {
+    background:var(--raise); color:var(--fg); border-color:var(--line); font-weight:600; }
+  .search { background:var(--panel); border:1px solid var(--line); border-radius:6px !important; }
+  .search:focus-within { border-color:var(--quiet); }
+  .tab .badge { background:var(--needdot); color:#07080a; }
+  .ucount { background:var(--newsdot) !important; color:#07080a !important; }
+  .chat.muted .ucount { background:var(--quiet) !important; }
+  .via { border-radius:6px; background:none; }
+  .av { background:var(--raise); color:var(--fg); }  /* the ring around it carries the meaning */
+  .c-prev .typing, #r-sub.work { color:var(--work); }
+  .r-head .back, #reader .r-head .back { color:var(--fg); }
+  details.step > summary .sd { background:var(--quiet); } details.step > summary .sd.run { background:var(--workdot); }
+  details.step > summary .sd.err { background:var(--danger); }
+  .sh-live-h { background:var(--panel); border-bottom:1px solid var(--line); }
+  .agent-tag { background:var(--raise) !important; color:var(--fg); border:1px solid var(--line); font-weight:600; }
+  /* lists */
+  .lane.idle h2 { color:var(--faint); }
+  .s.idle { --c:var(--quiet); }
+  .s[aria-current="true"] { box-shadow:none; }
+  .s .dot { background:var(--quiet); } .s.need .dot { background:var(--needdot); } .s.work .dot { background:var(--workdot); }
+  .s.need .av::after, .chat.need .av::after { border-color:var(--needdot); }
+  .s.work .av::after, .chat.work .av::after { border-color:var(--workdot); }
+  /* a chat */
+  .turn.you { border-radius:10px; border:1px solid var(--line); } .turn.claude { border-radius:10px; }
+  body.term .turn.you { border:0; border-radius:0; color:var(--fg); font-weight:600; }
+  .turn.you .who, .turn.claude .who { color:var(--faint); }
+  .appr { border-radius:10px; border-color:var(--line); background:var(--panel); }
+  .appr .btns button.no { color:var(--fg); }
+  .qform .qopt { border-radius:6px; }
+  .qform > .btns { background:var(--panel); }
+  .r-compose textarea, .compose textarea { border-radius:10px !important; border:1px solid var(--line) !important; }
+  /* settings and chat info: plain icons, hairline rows from edge to edge */
+  .settings-page h1 { font-size:20px; font-weight:600; margin-left:2px; }
+  .set-foot { text-align:left; margin-left:2px; }
+  .set-group h3 { margin-left:2px; font-weight:600; }
+  .set-row + .set-row::before { left:0; }
+  .set-row .ic { background:none; color:var(--faint); width:22px; }
+  .set-row.row-danger .ic { color:var(--danger); }
+  .switch { width:40px; height:24px; background:var(--quiet); }
+  .switch::after { width:20px; height:20px; }
+  .switch:checked { background:var(--workdot); }
+  .switch:checked::after { transform:translateX(16px); }
+  .meter { height:5px; } .meter i { background:var(--newsdot); }
+  .meter.warn i { background:var(--needdot); } .meter.bad i { background:var(--danger); }
+  .info-page .top button, .sheet .nc-foot .linkbtn { color:var(--fg); }
+  #termtabs button[aria-current="true"] { box-shadow:none; background:var(--raise); }
+  #termtabs .tdot { background:var(--quiet); } #termtabs .need .tdot { background:var(--needdot); } #termtabs .work .tdot { background:var(--workdot); }
 </style>
 </head>
 <body>

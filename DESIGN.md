@@ -2,10 +2,13 @@
 
 The look follows the character of Raycast's site (reference: `design-md/raycast` in VoltAgent/awesome-design-md, MIT):
 near-black layers, hairlines instead of shadows, keycaps, and colour only where it means something. Don't use Raycast's
-logo, artwork, red stripes, product names or icons. Mac app first; the web page and the iPhone app's own screens still
-have their old look.
+logo, artwork, red stripes, product names or icons. It covers the Mac app, the iPhone app, the web page and the pairing page.
 
-The values live in `macos/Sources/Hailback/Look.swift` (app) and `Theme.swift` (terminal). Use them; no raw colours in views.
+Where the values live (change them together):
+- Mac and iPhone: `macos/Sources/Hailback/Look.swift`; terminal colours in `Theme.swift` (Mac) and `PhoneTheme` (iPhone).
+- Web: the "the look" block at the end of the styles in `index.html`, and the top of `pair.html`.
+
+Use the names, not raw colours in views.
 
 ## Colours (dark / light)
 | Name | Dark | Light | For |
@@ -29,7 +32,18 @@ The values live in `macos/Sources/Hailback/Look.swift` (app) and `Theme.swift` (
 - One solid main button per bar (white in dark, black in light). The others are quiet, with a hairline.
 - Show the shortcut next to what it does (`Keycap`, or small inside a button).
 - A bar that waits on you has a 2 pt yellow edge, not a coloured background.
-- Fonts: the Mac's own (SF Pro, SF Mono).
+- Fonts: the system's own (SF Pro, SF Mono).
+- Initials and icons are neutral; the ring or dot next to them carries the state.
+
+## Navigation and settings
+- The open item in any list, sidebar or tab row is a `raised` fill with a 6 corner. No accent colour, no side stripe.
+- Settings (Mac): a sidebar of sections; each page is titled cards of rows split by hairlines, label left, control right.
+  Build them from `LookParts.swift` (`Page`, `Card`, `Row`, `Segments`, `LookToggle`, `LookField`). The web uses the same rows.
+- A choice of 2 to 4 short options is a segmented row (`Segments`); longer lists are the system's menu.
+- Search (Mac) works like a command palette: field on top, results left, preview right, keys in a bar at the bottom.
+- Every window has `WindowLook()` and never paints over its title bar, or the close button disappears.
+- Web "Match Terminal" keeps the terminal palettes' own colours and takes only the shapes.
+- System parts stay native: menus, alerts, sliders, steppers, the iPhone's lists and sheets (recoloured only).
 
 ## Avatar
 Dark theme: light in near-black glass. Light theme: ink in pale glass, dark eyes. It follows the app's Auto / Light / Dark

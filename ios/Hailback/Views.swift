@@ -8,7 +8,7 @@ struct PairView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            LookForm {
                 Section {
                     Text("On the Mac, open Hailback in the browser (http://127.0.0.1:7788) → Settings → Paired devices. Enter the HTTPS address this iPhone can reach (for example your Wi-Fi address), create a link, and copy it. It works once, within five minutes.")
                         .font(.callout).foregroundStyle(.secondary)
@@ -23,7 +23,7 @@ struct PairView: View {
                         HStack { Text("Pair this iPhone"); if busy { Spacer(); ProgressView() } }
                     }
                     .disabled(link.isEmpty || busy)
-                    if let e = store.error { Text(e).font(.callout).foregroundStyle(.red) }
+                    if let e = store.error { Text(e).font(.callout).foregroundStyle(Look.bad) }
                 }
             }
             .navigationTitle("Hailback")
@@ -38,11 +38,12 @@ struct ChatListView: View {
     var body: some View {
         NavigationStack {
             List {
-                if let e = store.error { Text(e).font(.callout).foregroundStyle(.red) }
+                if let e = store.error { Text(e).font(.callout).foregroundStyle(Look.bad) }
                 section("Needs you", store.needsYou)
                 section("Working", store.working)
                 section("Idle", store.idle)
             }
+            .lookList()
             .navigationTitle("Chats")
             .navigationDestination(for: String.self) { sid in ChatView(sid: sid) }
             .refreshable { store.refresh() }
@@ -66,20 +67,18 @@ struct ChatListView: View {
                 ForEach(list) { s in
                     NavigationLink(value: s.id) {
                         HStack(spacing: 10) {
-                            Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green : Color.secondary.opacity(0.4))
-                                .frame(width: 9, height: 9)
+                            Circle().fill(Look.state(s, unseen: false)).frame(width: 8, height: 8)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(s.title).lineLimit(1)
-                                Text(s.hasTerminal ? s.folder : "Terminal tab · " + s.folder).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                Text(s.title).foregroundStyle(Look.ink).lineLimit(1)
+                                Text(s.hasTerminal ? s.folder : "Terminal tab · " + s.folder).font(.caption).foregroundStyle(Look.muted).lineLimit(1)
                             }
                             if s.needsYou {
                                 Spacer()
-                                Text(s.state == "approval" ? "approve" : "you").font(.caption2.weight(.semibold))
-                                    .padding(.horizontal, 6).padding(.vertical, 2)
-                                    .background(Capsule().fill(Color.orange)).foregroundStyle(.white)
+                                Tag(text: s.state == "approval" ? "approve" : "you", color: Look.needs)
                             }
                         }
                     }
+                    .lookRow()
                     .swipeActions {
                         Button("End", role: .destructive) { store.end(s.id) }
                     }
@@ -166,13 +165,13 @@ struct SettingsView: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            LookForm {
                 ConnectionSection(conn: store.conn)
                 Section {
                     Button("Unpair this iPhone", role: .destructive) { store.unpair(); dismiss() }
                 }
                 Section("Chats") {
-                    Toggle("Show idle chats", isOn: $store.showIdle)
+                    Toggle("Show idle chats", isOn: $store.showIdle).tint(Look.worksDot)
                 }
             }
             .navigationTitle("Settings")
@@ -191,7 +190,7 @@ struct ConnectionChip: View {
                 .font(.caption.weight(.semibold))
                 .labelStyle(.titleAndIcon)
                 .padding(.horizontal, 8).padding(.vertical, 3)
-                .background(Capsule().fill(conn.color.opacity(0.15)))
+                .background(RoundedRectangle(cornerRadius: Look.row).fill(Look.raised))
                 .foregroundStyle(conn.color)
         }
         .buttonStyle(.plain)
@@ -224,14 +223,14 @@ struct ConnectionSection: View {
                     }
                     Spacer()
                     switch conn.status[r.url] ?? .unknown {
-                    case .ok: Image(systemName: conn.current == r ? "checkmark.circle.fill" : "checkmark.circle").foregroundStyle(.green)
+                    case .ok: Image(systemName: conn.current == r ? "checkmark.circle.fill" : "checkmark.circle").foregroundStyle(Look.works)
                     case .signIn: Button("Sign in") { if let u = URL(string: r.url) { conn.signIn(to: u) } }.buttonStyle(.bordered).controlSize(.small)
                     case .unreachable: Text("Not reachable").font(.caption).foregroundStyle(.secondary)
                     case .unknown: Text("Not tried").font(.caption).foregroundStyle(.secondary)
                     }
                 }
             }
-            if let e = conn.signInError { Text(e).font(.callout).foregroundStyle(.red) }
+            if let e = conn.signInError { Text(e).font(.callout).foregroundStyle(Look.bad) }
             Button { Task { await conn.refreshRoutes(); await conn.choose() } } label: {
                 HStack { Text("Check again"); if conn.checking { Spacer(); ProgressView() } }
             }
