@@ -200,6 +200,11 @@ def named(names, heard):
     return hits.index(best) if best and hits.count(best) == 1 else None
 
 
+def _named_chat(heard, ss):
+    """The index of the chat you named, by its title or its folder's name."""
+    return named([f"{title(c)} {re.split(r'[/]', c.get('cwd') or '')[-1]}" for c in ss], heard)
+
+
 SMALL = set("a an the i we you it its is are am be to of in on for and so that this with my me our can could please do does have has would will should just also as by from or there".split())
 
 
@@ -240,11 +245,12 @@ def describe(ss, open_sid, recent):
     return json.dumps(rows, ensure_ascii=False), ids
 
 
-def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=False, look=lambda s: None, folders=(), open_mic=False):
+def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=False, look=lambda s: None, folders=(), open_mic=False, about=None):
     """-> {"do", "sid", "say", "confirm", "post"}. `confirm` is a question to read out: `post` may only be made after a
     yes to it. The caller sends the whole decision back as `asked` with what you said next. `trust` lets a
     message, a new chat or a stop go without one, if the words are yours (see _go). `look` reads a chat's permission prompt off its screen. `folders`: paths a new chat can start in.
-    `open_mic`: the microphone had opened by itself, so it may have heard other people."""
+    `open_mic`: the microphone had opened by itself, so it may have heard other people.
+    `about`: the chat you named earlier in this conversation: "tell it ..." may mean that one."""
     heard = " ".join(heard.split())[:1000]
     if not heard:
         return _say("none", "I didn't hear anything.")
@@ -311,8 +317,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         return _say("ask", "Which chat do you mean?")
     sid, name = s["session_id"], title(s)
     # A chat's own text can talk Claude into picking it: without a yes only the open chat, or the one you named
-    i = named([f"{title(c)} {re.split(r'[/]', c.get('cwd') or '')[-1]}" for c in ss], heard)
-    trust = trust and (sid == open_sid or (asked and asked.get("sid") == sid) or (question and named([title(c) for c in ss], question) == ss.index(s)) or (i is not None and ss[i] is s)
+    i = _named_chat(heard, ss)
+    trust = trust and (sid == open_sid or (i is None and sid == about) or (asked and asked.get("sid") == sid) or (question and named([title(c) for c in ss], question) == ss.index(s)) or (i is not None and ss[i] is s)
                        or (do in ("approve", "deny") and [c for c in ss if c.get("state") == "approval"] == [s]))
     if do == "open":
         return _say("open", "", sid)

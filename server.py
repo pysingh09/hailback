@@ -1051,11 +1051,19 @@ def voice_answer(sid, do, seen):
     return screen_choose(s["session_id"], p["yes"], still=same)
 
 
+_voice_about = (None, 0.0)  # the chat you last named by voice, and when
+
+
 def voice_decide(heard, open_sid, asked, open_mic=False):
+    global _voice_about
     ss = [s for s in sessions() if s.get("agent") != "shell" and not s.get("archived")]
     t0 = time.time()
     d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission,
-                        folders=[f["path"] for f in trusted_folders()[:30]], open_mic=open_mic)
+                        folders=[f["path"] for f in trusted_folders()[:30]], open_mic=open_mic, about=_voice_about[0] if t0 - _voice_about[1] < 180 else None)
+    if not d.get("ignored"):
+        i = voicectl._named_chat(heard, ss)
+        sid = ss[i]["session_id"] if i is not None else _voice_about[0] if t0 - _voice_about[1] < 180 else None
+        _voice_about = (sid, t0)
     # what was decided and how long it took, never the words
     _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
     return d

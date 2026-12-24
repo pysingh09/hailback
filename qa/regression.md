@@ -66,3 +66,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - Voice conversation (`tools/test_voice_mac.sh`): tap the key once and talk; a pause sends it, and after each answer the microphone opens again by itself. It is never open while Hailback speaks. "That's all", 12 quiet seconds, End, or a tap while it listens closes it. Mute keeps the conversation but not the microphone.
 - Voice conversation with other people talking or a TV on: it does and says nothing, keeps none of it in the history, and closes after two of those in a row.
 - Avatar: looks friendly in all three looks and both themes (`tools/test_avatar_mac.sh picture.png`); in a voice conversation it listens, thinks and talks, stays put, and the panel opens beside it on the side with room.
+- Voice: "what is <chat> asking?", then "tell it no": goes to that chat without asking which one or for a yes.

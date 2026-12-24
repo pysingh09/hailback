@@ -594,6 +594,15 @@ assert "ignored" not in d and d["say"] and "MICROPHONE" not in seen[-1]
 assert v.decide("that's all, thanks", A, [shop], None, lambda p: '{"do":"bye"}')["do"] == "bye"
 print("open microphone: ok")
 
+# "tell it ...": the chat you named just before, and no other
+two = [{**shop, "session_id": A, "tab_title": "shop", "cwd": "~/code/shop", "state": "done"}, {**shop, "session_id": B, "tab_title": "blog", "cwd": "~/code/blog", "state": "done"}]
+_it = lambda p: '{"do":"send","chat":"c2","text":"no, keep them all"}'
+assert "wait" in v.decide("tell it no, keep them all", None, two, None, _it, trust=True, about=B)
+assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True, about=A)["confirm"]
+assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True)["confirm"]
+assert v.decide("tell shop no, keep them all", None, two, None, _it, trust=True, about=B)["confirm"]
+print("it: ok")
+
 import hb
 assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None
 assert "approv" not in " ".join(k for k in dir(hb) if not k.startswith("_"))    # it has no way to approve anything
