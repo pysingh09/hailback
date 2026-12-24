@@ -207,6 +207,12 @@ class H(BaseHTTPRequestHandler):
         if u.path in ("/api/key", "/api/screen-choose", "/api/send") and not ACKED[0]:
             ACKED[0] = True
             T0[0] = time.time() - 4.5  # straight to "picked"
+        if u.path == "/api/voice/history":
+            return self.send({"ok": True, "history": [
+                {"ts": time.time() - 120, "heard": "What is storefront doing?", "do": "answer", "chat": "storefront",
+                 "answer": "It wants to run the checkout tests."},
+                {"ts": time.time() - 900, "heard": "Tell blog to fix the broken links", "do": "send", "chat": "blog",
+                 "answer": "Sent to blog."}]})
         self.send({"ok": True})
 
 

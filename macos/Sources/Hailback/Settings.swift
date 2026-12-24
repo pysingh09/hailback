@@ -11,6 +11,7 @@ enum Prefs {
     static let menuBar = "showMenuBar"
     static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
     static let voiceControl = "voiceControl"    // hold ⌥` to talk; off until you turn it on
+    static let voiceHistory = "voiceHistory"      // off; what you said by voice and what it answered, see VoiceHistory
     static let recordOpenChat = "recordOpenChat"  // off; see OpenChatLog
     static let avatarOrigin = "avatarOrigin"    // where you dragged it
     static let avatarDodges = "avatarDodges"    // it keeps out of the pointer's way
@@ -180,6 +181,8 @@ private struct GeneralTab: View {
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
     @AppStorage(Prefs.voiceControl) private var voiceControl = false
     @State private var talkKeyTaken = false
+    @AppStorage(Prefs.voiceHistory) private var voiceHistory = false
+    @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.showAvatar) private var showAvatar = false
     @AppStorage(Prefs.avatarDodges) private var avatarDodges = true
@@ -206,6 +209,13 @@ private struct GeneralTab: View {
                     .onChange(of: voiceControl) { _, _ in talkKeyTaken = !VoiceControl.shared.sync() }
                     .help("Hold the key (above Tab), say what you want in any chat, let go. The microphone is on only while you hold it. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also hold ⌥ and press it.")
                 if talkKeyTaken { Text("Another app is using ⌥`, so Hailback can't.").font(.caption).foregroundStyle(Look.bad) }
+                HStack(spacing: 12) {
+                    Text("Keep a voice history on this Mac").frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
+                    Button("Show…") { openWindow(id: "voice-history") }
+                    Toggle("Keep a voice history on this Mac", isOn: $voiceHistory).toggleStyle(.switch).labelsHidden().controlSize(.small)
+                        .disabled(!voiceControl)
+                }
+                .help("Saves what it heard and what it answered as text, so you can see what went wrong. Never sound, and never the command of an approval. The newest 1,000 entries.")
                 Toggle("Show in the menu bar", isOn: $menuBar)
                 Toggle("Show the avatar", isOn: $showAvatar)
                     .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Clicks go through it. Hold ⌥ to grab it: drag it anywhere, double-click to open the chat it's reacting to.")

@@ -54,3 +54,5 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
   - With voice control used once: Hailback's own helper Claude must not appear in the chat list.
 - Approval buttons (Mac, web, phone): they show the command itself, never the agent's description. Ask a scratch chat for two shell commands at once, with misleading descriptions: the bar shows the one that is open, Yes runs only that one, and the same Yes again does nothing. The middle button says what it really does.
 - Voice: "end this chat" names the chat and its folder, warns if it is still working, and ends it only after a yes; "stop" (work) and "never mind" don't end a chat. "New chat in <folder>, <message>" reads both back, starts it and opens it.
+- Voice history (Settings, off by default): after a few commands, Show… lists what was heard and answered; an approval's command isn't in it. Off: nothing new is saved. Clear… empties it.
+- "End all finished chats except <one>" names each chat, leaves busy and waiting ones, and ends them after one yes.

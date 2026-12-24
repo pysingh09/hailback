@@ -1072,6 +1072,77 @@ def voice_end(sid, seen):
     return end_session(s["session_id"])
 
 
+def voice_end_many(chats):
+    """End the finished chats you said yes to, a few at a time (each takes seconds). One that changed since is left
+    alone, and named."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(c):
+        sid, seen = (str(c.get("sid", "")), str(c.get("view") or "")) if isinstance(c, dict) else ("", "")
+        s = _session_of(sid)
+        if not s:
+            return "gone", ""
+        r = voice_end(sid, seen) if s.get("state") == "done" else {"error": "changed"}
+        return "ended" if r.get("ok") else "changed" if r.get("error") == "changed" else "failed", voicectl.title(s)
+    with ThreadPoolExecutor(4) as ex:
+        res = list(ex.map(one, chats[:10] if isinstance(chats, list) else []))
+    of = lambda how: [t for h, t in res if h == how]
+    said = f"Ended {len(of('ended'))}."
+    if of("changed"):
+        said += f" I left {', '.join(of('changed'))}: something changed there."
+    if of("failed"):
+        said += f" {', '.join(of('failed'))} didn't stop."
+    if of("gone"):
+        said += f" {len(of('gone'))} had already ended."
+    return {"ok": bool(of("ended")), "said": said, "error": None if of("ended") else "changed"}
+
+
+VOICE_HISTORY = os.path.expanduser("~/.config/hailback/voice-history.jsonl")
+VOICE_KEEP = 1000  # newest entries
+_vh_lock = __import__("threading").Lock()
+
+
+def voice_history():
+    try:
+        with open(VOICE_HISTORY, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def note_voice(**e):
+    """One line of the voice history: what was heard, what it answered, how it went. On this computer only, readable by
+    you only, and only when the app asks for it (Settings). Never sound, and never the command of an approval."""
+    e = {"ts": round(time.time(), 1), **{k: v[:600] if isinstance(v, str) else v for k, v in e.items() if v not in (None, "")}}
+    with _vh_lock:
+        rows = voice_history()[-VOICE_KEEP + 1:] + [e]
+        os.makedirs(os.path.dirname(VOICE_HISTORY), exist_ok=True)
+        tmp = VOICE_HISTORY + ".tmp"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        os.replace(tmp, VOICE_HISTORY)
+
+
+def _voice_result(r, keep):
+    if keep:
+        note_voice(do="result", answer="Queued" if r.get("queued") and r.get("ok") else "Done" if r.get("ok") else f"Not done: {r.get('error') or 'unknown reason'}")
+    return r
+
+
+def _voice_said(d):
+    """The answer as it was shown and spoken, without the command it asked about."""
+    if (d.get("post") or {}).get("path") == "api/voice/answer":
+        return d["confirm"].split("? ")[0] + "? (the request itself isn't saved)"
+    return d.get("confirm") or d.get("say") or ""
+
+
 def voice_send(sid, text, seen):
     """Send a spoken message by chat id, only if the chat still looks the way it did when you were asked."""
     invalidate_sessions()
@@ -4196,17 +4267,38 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/voice/warm":
                 VOICE.warm()
                 return self._send(200, json.dumps({"ok": True}))
+            keep = body.get("keep") is True
+            if self.path == "/api/voice/clear-history":
+                with _vh_lock:
+                    if os.path.exists(VOICE_HISTORY):
+                        os.remove(VOICE_HISTORY)
+                return self._send(200, json.dumps({"ok": True}))
+            if self.path == "/api/voice/history":
+                return self._send(200, json.dumps({"ok": True, "history": voice_history()[::-1][:300]}))
             if self.path == "/api/voice/decide":
-                return self._send(200, json.dumps(voice_decide(str(body.get("heard", "")), str(body.get("open", "")), body.get("asked"))))
+                t0, heard = time.time(), str(body.get("heard", ""))
+                d = voice_decide(heard, str(body.get("open", "")), body.get("asked"))
+                if keep:
+                    s = _session_of(d["sid"]) if d.get("sid") else None
+                    note_voice(heard=heard, do=d["do"], chat=voicectl.title(s) if s else "", answer=_voice_said(d), sec=round(time.time() - t0, 1))
+                return self._send(200, json.dumps(d))
+            if self.path == "/api/voice/end-many":
+                r = voice_end_many(body.get("chats"))
+                if keep:
+                    note_voice(do="result", answer=r["said"])
+                return self._send(200, json.dumps(r))
             if self.path == "/api/voice/brief":
                 cur = _session_of(str(body.get("sid", "")))
-                return self._send(200, json.dumps(voicectl.brief(cur, VOICE, _voice_recent, _permission) if cur else voicectl._say("ask", "That chat is gone.")))
+                d = voicectl.brief(cur, VOICE, _voice_recent, _permission) if cur else voicectl._say("ask", "That chat is gone.")
+                if keep:
+                    note_voice(do="read out", chat=voicectl.title(cur) if cur else "", answer=_voice_said(d))
+                return self._send(200, json.dumps(d))
             if self.path == "/api/voice/answer":
-                return self._send(200, json.dumps(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or ""))))
+                return self._send(200, json.dumps(_voice_result(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or "")), keep)))
             if self.path == "/api/voice/end":
-                return self._send(200, json.dumps(voice_end(str(body.get("sid", "")), str(body.get("view") or ""))))
+                return self._send(200, json.dumps(_voice_result(voice_end(str(body.get("sid", "")), str(body.get("view") or "")), keep)))
             if self.path == "/api/voice/send":
-                return self._send(200, json.dumps(voice_send(str(body.get("sid", "")), str(body.get("text", "")), str(body.get("view", "")))))
+                return self._send(200, json.dumps(_voice_result(voice_send(str(body.get("sid", "")), str(body.get("text", "")), str(body.get("view", ""))), keep)))
         if self.path == "/api/mark":
             sid = str(body.get("sid", ""))
             if not SID_RE.match(sid):
