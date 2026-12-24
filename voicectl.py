@@ -59,10 +59,11 @@ def permission(text, menu, commands):
     box, tight = lines[top + 1:q], lambda t: re.sub(r"\s+", "", t)
     kind, rules, what = next((l.strip() for l in box if l.strip()), ""), [i for i, l in enumerate(box) if re.match(r"\s*╌{20,}\s*$", l)], ""
     if kind == "Bash command" and len(rules) == 2 and not "".join(box[rules[1] + 1:]).strip():
-        real = [c for c in commands if tight(c) == tight("".join(box[rules[0] + 1:rules[1]]))]
-        if real and len(real[0]) <= 160 and "\n" not in real[0].strip():
-            what = f"Run: {real[0].strip()}"
-    elif kind in ("Create file", "Edit file", "Overwrite file"):
+        # only when a single command is waiting and it has no box lines in it: then there's nothing to mix up
+        c = commands[0].strip() if len(commands) == 1 else ""
+        if c and len(c) <= 160 and not re.search(r"[\n\r─╌]", c) and tight(c) == tight("".join(box[rules[0] + 1:rules[1]])):
+            what = f"Run: {c}"
+    elif kind in ("Create file", "Edit file", "Overwrite file") and re.match(r"\s*Do you want to (create|overwrite|make this edit)\b", lines[q]):
         what = lines[q].strip()[len("Do you want to "):].rstrip("?") + ". The contents are on screen"
         what = what[0].upper() + what[1:]
     seen = json.dumps([box, lines[q], opts])

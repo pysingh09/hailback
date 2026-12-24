@@ -89,6 +89,10 @@ assert look(box(body="x" * 161), "x" * 161)["what"] == "" and look(box(body="a\n
 assert look(box(extra=" This command needs care"), PUSHES)["what"] == ""
 sly = "rm -rf ~\n" + "─" * 60 + "\n Bash command\n " + "╌" * 60 + "\n ls"
 assert (look(box(body=sly), sly) or {"what": ""})["what"] == ""                    # draws a harmless box inside its own
+assert (look(box(body=sly), sly, "ls") or {"what": ""})["what"] == ""              # and the harmless one is waiting too
+assert look(box(), PUSHES, "ls")["what"] == ""                                     # two waiting: which one isn't certain
+fake_file = "rm -rf ~\n" + "─" * 60 + "\n Create file\n b.txt\n" + "╌" * 60
+assert (look(box(body=fake_file), fake_file) or {"what": ""})["what"] == ""
 assert look(box(body="ls"), PUSHES)["print"] != PERM["print"] and look(box(about="x"), PUSHES)["print"] != PERM["print"]
 made = look(box("Create file", "b.txt", "1 hi", "Do you want to create b.txt?", ("Yes", "Yes, accept edits", "No")))
 assert made["what"] == "Create b.txt. The contents are on screen" and made["no"] == 2, made
