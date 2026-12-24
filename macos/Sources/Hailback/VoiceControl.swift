@@ -10,6 +10,11 @@ final class VoiceControl: ObservableObject {
     @Published private(set) var phase = Phase.idle
     @Published private(set) var heard = ""
     @Published private(set) var message = ""
+    /// The rounds before this one, oldest first, so you see the conversation you're in. It starts over after 3 quiet minutes.
+    struct Round: Identifiable { let id = UUID(); let me, it: String }
+    @Published private(set) var rounds: [Round] = []
+    private var answer = ""  // what it first said in this round; `message` goes on to how it ended
+    private var lastTalk = Date.distantPast
     weak var store: Store?
 
     private var listener: SpeechListener?
@@ -39,7 +44,7 @@ final class VoiceControl: ObservableObject {
         Speaker.shared.stop()  // before the microphone opens, so its voice is never taken for yours
         HotKey.escape.unregister()
         listener?.cancel(); listener = nil
-        heard = ""; message = ""; phase = .listening
+        keepRound(); phase = .listening
         Dictation.busy = true
         VoicePanel.shared.show()
         Task {
@@ -96,9 +101,16 @@ final class VoiceControl: ObservableObject {
     }
 
     private func carryOut(_ d: [String: Any], _ me: Int) {
+        lastTalk = Date()
         let act = d["do"] as? String ?? "none", sid = d["sid"] as? String
         let confirm = d["confirm"] as? String ?? "", text = d["say"] as? String ?? ""
+        answer = confirm.isEmpty ? text : confirm; message = answer
         if !confirm.isEmpty { ask(confirm, d, open: sid); return }
+        if let wait = d["wait"] as? Double, wait == 0 {  // plain and clear: it happens now, and you hear what
+            Speaker.shared.speak(text, id: "voice")
+            Task { await run(d, me) }
+            return
+        }
         if let wait = d["wait"] as? Double {  // it goes ahead by itself: this long to stop it
             let words = d["text"] as? String ?? ""  // the exact message, on the panel
             phase = .sending; message = text + (words.isEmpty ? "" : "\n“\(words)”"); VoicePanel.shared.show()
@@ -121,7 +133,7 @@ final class VoiceControl: ObservableObject {
         case "stop": endWalk(); note("Okay")
         case "no": if visited != nil { walk(me) } else { note("Okay, I won't") }
         case "ask": ask(text, d, open: nil)
-        case "run", "interrupt": Task { await run(d, me) }
+        case "run", "interrupt", "main": Task { await run(d, me) }
         default: say(text.isEmpty ? "I didn't get that." : text)
         }
     }
@@ -140,7 +152,7 @@ final class VoiceControl: ObservableObject {
         if let said = r?["said"] as? String { say(said) }
         else if r?["ok"] as? Bool == true {
             if path == "api/new", let tty = r?["tty"] as? String { store?.openWhenListed(tty: tty) }
-            note(path == "api/new" ? "Starting the new chat…" : path == "api/voice/end" ? "Chat ended" : r?["queued"] as? Bool == true ? "Queued: it's still working" : "Done")
+            note(path == "api/voice/main" ? "The main chat is on it" : path == "api/new" ? "Starting the new chat…" : path == "api/voice/end" ? "Chat ended" : r?["queued"] as? Bool == true ? "Queued: it's still working" : "Done")
             if visited != nil { try? await Task.sleep(for: .milliseconds(700)); if me == turn { walk(me) } }
         }
         else if r?["error"] as? String == "changed" { say("That chat has moved on since I asked, so I did nothing. Take another look.") }
@@ -173,6 +185,41 @@ final class VoiceControl: ObservableObject {
         guard Self.keep else { return }
         Task { _ = try? await HailbackAPI.shared.post("api/voice/outcome", ["what": what, "keep": true]) }
     }
+    /// The pointer is on the panel, or it's pinned: it stays.
+    var hovering = false { didSet { if !hovering, phase == .note { hideLater(3) } } }
+    @Published var pinned = false { didSet { if !pinned, phase == .note || phase == .idle { hideLater(3) } } }
+    /// A yes or no can be clicked, when it waits for one and knows what a yes does.
+    var canAnswer: Bool { phase == .question && pending?.decision["post"] is [String: Any] && !(pending?.decision["confirm"] as? String ?? "").isEmpty }
+    func click(yes: Bool) {
+        guard canAnswer, let d = pending?.decision else { return }
+        pending = nil; turn += 1; Speaker.shared.stop()
+        let me = turn
+        if yes { phase = .thinking; Task { await run(d, me) } }
+        else { outcome("cancelled"); if visited != nil { walk(me) } else { note("Okay, I won't") } }
+    }
+    /// The conversation on the panel, or one round of it, as text to paste into a chat.
+    func copy(_ one: Round? = nil) {
+        let now = Round(me: heard, it: answer.isEmpty || answer == message ? message : "\(answer)\n\(message)")
+        let text = (one.map { [$0] } ?? rounds + [now]).map { r in
+            [r.me.isEmpty ? "" : "Me (as heard): \(r.me)", r.it.isEmpty ? "" : "Hailback: \(r.it)"].filter { !$0.isEmpty }.joined(separator: "\n")
+        }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setString(text, forType: .string)
+    }
+    /// The × on the panel. A question on it counts as not answered.
+    func dismiss() { hovering = false; pinned = false; Speaker.shared.stop(); cancel() }
+    private func keepRound() {
+        if Date().timeIntervalSince(lastTalk) > 180 { rounds = [] }
+        let it = answer.isEmpty || answer == message ? message : message.isEmpty ? answer : "\(answer)\n\(message)"
+        if !heard.isEmpty || !it.isEmpty, Date().timeIntervalSince(lastTalk) <= 180 { rounds = (rounds + [Round(me: heard, it: it)]).suffix(4) }
+        heard = ""; message = ""; answer = ""; lastTalk = Date()
+    }
+    /// The main chat finished: its spoken line joins the conversation, unless you're talking right now.
+    func mainSaid(_ text: String) {
+        guard phase == .idle || phase == .note else { return }
+        if message != text { keepRound() }
+        answer = text; note(text, 12)
+    }
     private func endWalk() { visited = nil; ready.values.forEach { $0.cancel() }; ready = [:] }
 
     private func ask(_ q: String, _ d: [String: Any], open sid: String?) {
@@ -183,13 +230,13 @@ final class VoiceControl: ObservableObject {
         hideLater(Self.answerWithin)
     }
     private func say(_ s: String) { note(s, 9); Speaker.shared.speak(s, id: "voice") }
-    private func note(_ s: String, _ sec: Double = 2.2) {
+    private func note(_ s: String, _ sec: Double = 5) {
         Dictation.busy = false
         message = s; phase = .note; VoicePanel.shared.show(); hideLater(sec)
     }
     private func hideLater(_ sec: Double) {
         let me = turn, p = phase
-        Task { try? await Task.sleep(for: .seconds(sec)); if me == turn, phase == p { if p == .question { outcome("unanswered") }; pending = nil; phase = .idle; endWalk(); VoicePanel.shared.hide() } }
+        Task { try? await Task.sleep(for: .seconds(sec)); if me == turn, phase == p { if hovering || pinned { if p == .question || pinned { hideLater(3) }; return }; if p == .question { outcome("unanswered") }; pending = nil; phase = .idle; endWalk(); VoicePanel.shared.hide() } }
     }
     private func show(_ sid: String) { store?.selected = sid; NSApp.activate(ignoringOtherApps: true) }
     private func name(_ sid: String?) -> String { store?.sessions.first { $0.id == sid }?.title ?? "the chat" }

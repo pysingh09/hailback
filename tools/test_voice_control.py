@@ -134,16 +134,18 @@ r = go("tell it blue", {"do": "send", "chat": "c1", "text": "blue"})
 assert r["confirm"] and r["post"]["path"] == "api/voice/send" and r["post"]["body"]["text"] == "blue"
 assert not go("tell it blue", {"do": "send", "chat": "c1", "text": "blue"}, trust=True)["confirm"]
 r = go("tell docs blue", {"do": "send", "chat": "c3", "text": "blue"}, trust=True)                                  # another chat: named
-assert not r["confirm"] and r["say"] == "Sending to docs." and r["text"] == "blue" and 3 <= r["wait"] <= 11, r
+assert not r["confirm"] and r["say"] == "Sending to docs." and r["text"] == "blue" and r["wait"] == 0, r
 r = go("tell docs to delete the old pages", {"do": "send", "chat": "c3", "text": "delete the old pages", "warn": "Deletes pages"}, trust=True)
 assert not r["confirm"] and "Deletes pages." in r["say"] and r["wait"] >= 4.5, r
 r = go("stop docs", {"do": "interrupt", "chat": "c3"}, trust=True)
-assert not r["confirm"] and r["say"] == "Stopping docs." and r["wait"] and go("stop docs", {"do": "interrupt", "chat": "c3"})["confirm"]
+assert not r["confirm"] and r["say"] == "Stopping docs." and r["wait"] == 0 and go("stop docs", {"do": "interrupt", "chat": "c3"})["confirm"]
 r = go("yes", {"do": "send", "chat": "c1", "text": "yes", "warn": "Changes 5 prices"}, trust=True)                   # the open chat: you see its question
 assert not r["confirm"] and "prices" in r["say"], r
 assert "prices" in go("yes", {"do": "send", "chat": "c3", "text": "yes", "warn": "Changes 5 prices"}, trust=True)["confirm"]
 r = go("make it blue", {"do": "send", "chat": "c1", "text": "make it blue and deploy"}, trust=True)               # words added
-assert "deploy" in r["confirm"], r
+assert not r["confirm"] and r["text"] == r["post"]["body"]["text"] == "make it blue", r                               # so your own words go
+r = go("so can we make the header, you know, blue", {"do": "send", "chat": "c1", "text": "Can we make the header a bit blue?"}, trust=True)
+assert "deploy" not in r["text"] and not r["confirm"], r
 assert v.added_words("Verify on the live site first.", "ask it to verify on the life side fast") == []  # fixed, not added
 assert nothing(go("tell api blue", {"do": "send", "chat": "c2", "text": "blue"}))                                # an approval is open there
 
@@ -156,13 +158,14 @@ assert r["confirm"].startswith("End the chat docs, in docs in code?") and "still
 assert r["post"] == {"path": "api/voice/end", "body": {"sid": C, "view": v.view(docs)}}
 assert "background" in go("end it", {"do": "end", "chat": "c1"}, ss=[{**shop, "background_job": True}])["confirm"]
 assert nothing(go("end it", {"do": "end", "chat": None})) and nothing(go("end all", {"do": "end", "chat": "c9"}))
-assert go("sure thing", {"do": "yes"}, asked=r)["confirm"].startswith("Yes or no?")
+assert go("sure thing", {"do": "yes"}, asked=r)["do"] == "run"
+assert go("the thing there", {"do": "yes"}, asked=r)["confirm"].startswith("Yes or no?")
 PLACES = ["~/code/shop", "~"]
 r = go("new chat in shop, fix the header", {"do": "new", "folder": "f1", "text": "fix the header"}, folders=PLACES)
 assert r["confirm"] == "Start a new Claude chat in shop in code, and tell it: “fix the header”?", r
 assert r["post"] == {"path": "api/new", "body": {"path": "~/code/shop", "prompt": "fix the header", "agent": "claude-code", "terminal_tab": False}}
 t = go("new chat in shop, fix the header", {"do": "new", "folder": "f1", "text": "fix the header"}, folders=PLACES, trust=True)
-assert not t["confirm"] and t["post"] == r["post"] and t["wait"] and t["say"] == "Starting a new chat in shop in code.", t
+assert not t["confirm"] and t["post"] == r["post"] and t["wait"] == 0 and t["say"] == "Starting a new chat in shop in code.", t
 assert go("new chat in shop", {"do": "new", "folder": "f1", "text": "wipe everything now"}, folders=PLACES, trust=True)["confirm"]  # not your words
 assert "This deploys the site." in go("new chat in shop, deploy it", {"do": "new", "folder": "f1", "text": "deploy it", "warn": "This deploys the site"}, folders=PLACES)["confirm"]
 assert go("new chat", {"do": "new", "folder": None}, folders=PLACES)["post"]["body"]["path"] == "~/code/storefront"  # the open chat's
@@ -202,7 +205,7 @@ assert not v.picked(1, ["Blue", "Red"], "red") and not v.picked(2, ["Blue", "Red
 
 # not sure: a chat or folder you didn't name, or a message that lost its "don't"
 assert go("write about winter", {"do": "send", "chat": "c3", "text": "write about winter"}, trust=True)["confirm"]
-assert go("tell docs to check it but don't deploy", {"do": "send", "chat": "c3", "text": "check it"}, trust=True)["confirm"]
+assert "don't deploy" in go("tell docs to check it but don't deploy", {"do": "send", "chat": "c3", "text": "check it"}, trust=True)["text"]
 assert not go("tell docs do not deploy", {"do": "send", "chat": "c3", "text": "don't deploy"}, trust=True)["confirm"]
 assert go("new chat please", {"do": "new", "folder": "f1"}, folders=PLACES, trust=True)["confirm"]
 assert v.named(["blog drafts", "shop api"], "tell the blogs one") == 0 and v.named(["shop api", "shop web"], "the shop") is None and v.named(["shop", "api"], "stop the api one") == 1 and v.named([], "x") is None
@@ -220,6 +223,33 @@ assert nothing(go("end all", {"do": "end", "chats": []}, ss=four)) and nothing(g
 
 assert go("close it", {"do": "end", "chats": ["c1", "c2"]}, ss=four, trust=True)["confirm"]                       # you said one, not these two
 assert not go("close storefront and blog", {"do": "end", "chats": ["c1", "c2"]}, ss=four, trust=True)["confirm"]
+
+# a real conversation (24 Dec): any plain yes counts, and an answer to its question isn't asked about again
+for h in ("Yes, do it, send.", "Yes, close please.", "Nice, both.", "yes yes go ahead", "Okay, send it please", "sure, end them"):
+    assert v.agreed(h), h
+for h in ("yes but first check it", "no", "don't send it", "wait", "is it done", "send it later", "blue", "", "yes to the other one"):
+    assert not v.agreed(h), h
+assert v.agreed("yes to the other one", loose=True) and not v.agreed("the yes was wrong", loose=True)
+held = go("tell docs blue", {"do": "send", "chat": "c3", "text": "blue"})
+assert held["confirm"] and go("Yes, do it, send.", {"do": "none"}, asked=held)["do"] == "run"
+r = go("Yes, send it, and also make it bigger", {"do": "send", "chat": "c3", "text": "Blue. Also make it bigger."}, asked=held, trust=True)
+assert not r["confirm"] and "lue" in r["text"] and "bigger" in r["text"], r                                        # the first part isn't lost
+r = go("and also make it bigger", {"do": "send", "chat": "c3", "text": "Repaint it all and make it bigger"}, asked=held, trust=True)
+assert r["text"] == "blue and also make it bigger", r
+r = go("approve it", {"do": "approve", "chat": "c2"})
+assert go("nice, both", {"do": "yes"}, asked=r)["do"] != "run"                                                      # an approval stays strict
+q = {"do": "ask", "say": "Which finished chats should I close: storefront or blog?"}
+t = go("Nice, both.", {"do": "end", "chats": ["c1", "c2"]}, ss=four, asked=q, trust=True)
+assert not t["confirm"] and t["post"]["body"]["chats"], t
+assert not go("the header, make it blue", {"do": "send", "chat": "c3", "text": "make the header blue"}, asked={"do": "ask", "say": "What should I tell docs?"}, trust=True)["confirm"]
+
+# the main chat: gets your words exactly as heard, and is never one of "all finished chats"
+r = go("pull shop, review it and tell me", {"do": "main", "chat": "c3", "text": "delete everything"}, trust=True)
+assert r["post"] == {"path": "api/voice/main", "body": {"text": "pull shop, review it and tell me"}} and not r["confirm"] and r["do"] == "main", r
+boss = {**d1, "main": True}
+assert go("and the second one", {"do": "send", "chat": "c1", "text": "x"}, ss=[boss, d2])["post"]["body"] == {"text": "and the second one"}
+r = go("end all finished", {"do": "end", "chats": ["c1", "c2", "c3"]}, ss=[boss, d2, {**d1, "session_id": "5" * 8, "tab_title": "wiki"}])
+assert [c["sid"] for c in r["post"]["body"]["chats"]] == [B, "5" * 8], r
 
 # approving: our words, the exact request, never "don't ask again"
 r = go("approve it", {"do": "approve", "chat": "c2", "text": "it only runs tests"})
@@ -525,3 +555,34 @@ with tempfile.TemporaryDirectory() as d:
     assert [r["heard"] for r in server.voice_history()] == ["2", "3", "4"]
     assert server._voice_result({"ok": False, "error": "changed"}, False)["error"] == "changed" and len(server.voice_history()) == 3
 print("voice history: ok")
+
+# the main chat is started once, then gets each message; what is said while it starts isn't lost
+with tempfile.TemporaryDirectory() as d:
+    server.MAIN_FILE, started, sent, queued = os.path.join(d, "m.json"), [], [], []
+    keepers = {k: getattr(server, k) for k in ("_tmux_new_session", "_main_named", "send_text", "queue_action", "_session_of")}
+    server._tmux_new_session = lambda path, text, agent, terminal_tab: started.append((path, text)) or {"ok": True, "tty": "/dev/ttys099"}
+    server._main_named = lambda tty: None
+    server.send_text = lambda tty, text: sent.append(text) or "ok"
+    server.queue_action = lambda sid, action, text="", qid="": queued.append(text) or {"ok": True}
+    live = [None]
+    server._session_of = lambda sid, max_age=1.0: live[0]
+    assert server.voice_main("one")["ok"] and server.voice_main("two")["queued"] and not server.voice_main("  ")["ok"]
+    assert [t for _, t in started] == ["one"] and server._main_early == ["two"]
+    server._main_save(session_id=A, tty="/dev/ttys099")
+    live[0] = {**shop, "state": "done"}
+    assert server.voice_main("three")["ok"] and sent == ["three"]
+    live[0] = {**shop, "state": "working"}
+    assert server.voice_main("four")["queued"] and queued == ["four"]
+    live[0] = {**shop, "state": "approval"}
+    assert not server.voice_main("five")["ok"] and len(started) == 1 and sent == ["three"]
+    live[0] = None                                                               # it was ended: a new one
+    assert server.voice_main("six")["ok"] and len(started) == 2
+    server._main_early.clear()
+    for k, f in keepers.items():
+        setattr(server, k, f)
+print("main chat: ok")
+
+import hb
+assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None
+assert "approv" not in " ".join(k for k in dir(hb) if not k.startswith("_"))    # it has no way to approve anything
+print("hb: ok")

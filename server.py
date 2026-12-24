@@ -1097,6 +1097,78 @@ def voice_end_many(chats):
     return {"ok": bool(of("ended")), "said": said, "error": None if of("ended") else "changed"}
 
 
+# The main chat: one Claude chat that runs the others for you (tools/hb.py), started when it's first needed.
+MAIN_FILE = os.environ.get("HAILBACK_MAIN") or os.path.join(HOME, ".config", "hailback", "main-chat.json")
+_main_lock = __import__("threading").Lock()
+_main_early = []  # said while it was still starting
+
+
+def _main_info():
+    try:
+        with open(MAIN_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _main_save(**kw):
+    os.makedirs(os.path.dirname(MAIN_FILE), exist_ok=True)
+    with os.fdopen(os.open(MAIN_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump({**kw, "url": f"http://127.0.0.1:{PORT}"}, f)
+    os.replace(MAIN_FILE + ".tmp", MAIN_FILE)
+
+
+def _main_named(tty):
+    """Wait for the new chat to be listed, then mark it: the hook tells it what it is by its id."""
+    for _ in range(240):
+        time.sleep(0.5)
+        invalidate_sessions()
+        s = next((x for x in sessions() if x["tty"] == tty and x.get("agent") == "claude-code" and not x.get("starting")), None)
+        if not s:
+            continue
+        sid = s["session_id"]
+        with _state_lock:
+            st = load_state()
+            st["sessions"].setdefault(sid, {}).update(title="Main chat", pinned=True)
+            save_state(st)
+        with _main_lock:
+            _main_save(session_id=sid, tty=tty)
+            early, _main_early[:] = _main_early[:], []
+        invalidate_sessions()
+        for t in early:
+            queue_action(sid, "add", t)
+        return
+    with _main_lock:
+        _main_early.clear()
+
+
+def voice_main(text):
+    """Give your words to the main chat; start it if it isn't open."""
+    text = text.strip()[:4000]
+    if not text:
+        return {"ok": False, "error": "nothing was said"}
+    with _main_lock:
+        info = _main_info()
+        s = _session_of(info["session_id"]) if info.get("session_id") else None
+        if not s and time.time() - info.get("starting", 0) < 120:
+            _main_early.append(text)
+            return {"ok": True, "queued": True}
+        if not s:
+            r = _tmux_new_session(str(CONFIG.get("main_chat") or "~"), text, "claude-code", terminal_tab=False)
+            if not r.get("ok"):
+                return r
+            _main_save(starting=time.time(), tty=r["tty"])
+            __import__("threading").Thread(target=_main_named, args=(r["tty"],), daemon=True).start()
+            return {"ok": True, "tty": r["tty"]}
+    if s.get("state") == "approval":
+        return {"ok": False, "error": "the main chat is waiting for your approval first"}
+    if s.get("state") == "working":
+        res = queue_action(s["session_id"], "add", text)
+        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True}
+    res = send_text(s.get("tty") or "", text)
+    return {"ok": res == "ok", "error": None if res == "ok" else res}
+
+
 VOICE_HISTORY = os.path.expanduser("~/.config/hailback/voice-history.jsonl")
 VOICE_KEEP = 1000  # newest entries
 VOICE_OUTCOMES = {"done": "Done", "started": "The new chat was started", "failed": "It didn't work",
@@ -1413,11 +1485,14 @@ def _sessions_uncached():
     except Exception as e:
         print(f"providers error: {e!r:.200}", flush=True)
     qs = st.get("queue") or {}
+    main_sid = _main_info().get("session_id")
     for x in out:
         x["queue"] = qs.get(x["session_id"], [])
         # a name you gave the chat wins over the Terminal tab title everywhere (list, pushes, alerts)
         custom = ((st.get("sessions") or {}).get(x["session_id"]) or {}).get("title")
         x["terminal_title"] = x.get("tab_title", "")
+        if main_sid and x["session_id"] == main_sid:
+            x["main"] = True
         x["term"] = term_eligible(x) == ""
         if custom:
             x["tab_title"], x["custom_title"] = custom, True
@@ -4314,6 +4389,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(_voice_result(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or "")), keep)))
             if self.path == "/api/voice/end":
                 return self._send(200, json.dumps(_voice_result(voice_end(str(body.get("sid", "")), str(body.get("view") or "")), keep)))
+            if self.path == "/api/voice/main":
+                return self._send(200, json.dumps(_voice_result(voice_main(str(body.get("text", ""))), keep)))
             if self.path == "/api/voice/send":
                 return self._send(200, json.dumps(_voice_result(voice_send(str(body.get("sid", "")), str(body.get("text", "")), str(body.get("view", ""))), keep)))
         if self.path == "/api/mark":

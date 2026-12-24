@@ -6,7 +6,7 @@ Claude runs headless through your own Claude Code login, with no tools; it only 
 import difflib, json, os, queue, re, shutil, subprocess, threading, time
 from hashlib import sha256
 
-ACTIONS = ("yes", "no", "open", "send", "approve", "deny", "choose", "interrupt", "end", "new", "answer", "ask", "next", "stop", "none")
+ACTIONS = ("yes", "no", "open", "send", "approve", "deny", "choose", "interrupt", "end", "new", "main", "answer", "ask", "next", "stop", "none")
 TIMEOUT = 8.0         # seconds to wait for a decision
 IDLE_STOP = 30 * 60   # stop the Claude process after this long unused
 MAX_TURNS = 20        # restart it after this many decisions: old chat lists only slow it down
@@ -22,8 +22,9 @@ end = close a chat for good: "end / close / kill / get rid of this chat". Only w
 new = start a new chat. folder is its id from FOLDERS, matched by sound and meaning; null if they named none (then it is the open chat's folder). If they named one that isn't there, ask. text = the first message for it, in their own words, or "".
 approve / deny = answer a chat whose state is approval. choose = pick an option of its question; option is its number.
 next = go to the next chat that needs them: "what needs me?", "next", "skip". stop = stop going through chats, or never mind (never "end this chat"). answer = you answer aloud from CHATS; text is one or two short sentences.
+main = hand the user's words to the main chat: a full assistant that remembers, and can use files, the web, other apps and every chat, old ones too. For anything the others don't do in one step: several steps or chats, "and tell me when", "if it's fine, then", old chats and past decisions, research, a question CHATS doesn't answer, or an answer to what the main chat (main: true) just said. Plain work or a reply that fits the open chat is send. Never say that something can't be done: use main.
 ask = one short question, 20 words at most, naming the likely choices. none = it wasn't meant for you, or makes no sense.
-send: text is the user's own words, without the part that only names the chat, and with misheard words fixed. Never add anything. A yes to a chat that is waiting for an answer, but not in state approval, is send.
+send: text is the user's own words, without the part that only names the chat, and with misheard words fixed. Never add anything, and never ask for a fuller or clearer message: pass on what they said, that chat can ask. A yes to a chat that is waiting for an answer, but not in state approval, is send.
 warn: only for send and new. If the message would make that chat change data, contact someone, delete, pay, publish or deploy, say in 15 words or fewer what will happen. Otherwise "".
 Act when one chat clearly fits best. Ask when two or more fit about equally, or the words could mean something different from what the chat is waiting for."""
 
@@ -149,6 +150,18 @@ def approves(heard, name, is_open):
     return bool(set(said) & key) and "?" not in heard and all(ours(w) for w in said)
 
 
+def agreed(heard, loose=False):
+    """A yes to something that isn't an approval, however you put it: "yes close please", "nice, both", "yes, do it, send".
+    loose: Claude took it for a yes too, so it only has to start like one."""
+    h = _plain(heard)
+    said = re.findall(r"[^\W_]+", h)
+    if not said or re.search(UNSURE, h) or re.search(r"\b(?:but|later|instead|skip|except|only)\b", h):
+        return False
+    start = {"yes", "yeah", "yep", "yup", "ok", "okay", "sure", "right", "correct", "exactly", "perfect", "nice", "good", "great", "send", "do", "go", "both", "all"}
+    rest = start | set(FILLER) | set(AGREE) | {"close", "end", "start", "open", "quiet", "quite", "them", "these", "those", "message"}
+    return said[0] in start and (loose or all(w in rest for w in said))
+
+
 def picked(option, labels, heard):
     """You named this option yourself: by its number, or by its words and no other option's."""
     said, h = re.findall(r"[^\W_]+", _plain(heard)), _plain(heard)
@@ -184,14 +197,24 @@ def named(names, heard):
     return hits.index(best) if best and hits.count(best) == 1 else None
 
 
+SMALL = set("a an the i we you it its is are am be to of in on for and so that this with my me our can could please do does have has would will should just also as by from or there".split())
+
+
+def own_words(text, heard):
+    """The message without speech noise, if every word that matters was really said and no "don't" is lost; else exactly
+    what was heard. The chat can read a clumsy sentence, so this is never worth a question."""
+    return text if not set(added_words(text, heard)) - SMALL and not lost_limit(text, heard) else heard
+
+
 def _go(d, line, text="", heard="", warn="", here=False):
-    """Do it without a yes: say what is happening, and leave time to stop it (`wait` seconds: long enough to hear it).
+    """Do it without a yes: say what is happening, and leave time to stop it (`wait` seconds: long enough to hear it;
+    0 for a plain message, a new chat or a stop: those happen at once).
     None if it still needs a yes: words you didn't say, or a warning about a bare "yes" to a chat
     that isn't the open one (`here`), so you may not have its question in front of you."""
-    if added_words(text, heard) or lost_limit(text, heard) or (warn and not here and len(text.split()) < 4):
+    if set(added_words(text, heard)) - SMALL or lost_limit(text, heard) or (warn and not here and len(text.split()) < 4):
         return None
     say = line + (f" {warn.rstrip('.')}." if warn else "")
-    return {**d, "say": say, "confirm": "", "wait": round(min(14, max(3, len(say) / 15 + 1.5)) + (1.5 if warn else 0), 1)}
+    return {**d, "say": say, "confirm": "", "wait": 0 if d["do"] in ("send", "new", "interrupt") and not warn else round(min(14, max(3, len(say) / 15 + 1.5)) + (1.5 if warn else 0), 1)}
 
 
 def describe(ss, open_sid, recent):
@@ -206,6 +229,8 @@ def describe(ss, open_sid, recent):
                "user_said": recent(s), "last_reply": (s.get("last_reply") or "")[-400:]}
         if s.get("session_id") == open_sid:
             row["open_now"] = True
+        if s.get("main"):
+            row["main"] = True
         if s.get("state") == "approval":
             row["asking"] = pt.get("questions") or pt.get("screen_menu") or pt.get("brief", "")
         rows.append(row)
@@ -221,7 +246,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         return _say("none", "I didn't hear anything.")
     before = str(asked.get("say") or "")[:300] if isinstance(asked, dict) and asked.get("do") == "ask" else ""
     asked = asked if isinstance(asked, dict) and asked.get("post") and asked.get("confirm") else None
-    if asked and is_yes(heard):
+    risky = asked and asked["post"].get("path") in ("api/voice/answer", "api/key", "api/screen-choose")
+    if asked and (is_yes(heard) or (not risky and agreed(heard))):
         return {**_say("run", "", asked.get("sid")), "post": asked["post"]}
     question = asked["confirm"] if asked else before
     chats, ids = describe(ss, open_sid, recent)
@@ -239,6 +265,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     s, text = ids.get(d.get("chat")), str(d.get("text") or "").strip()
     if do not in ACTIONS:
         return _say("none", "I couldn't work that out. Say it again.")
+    if do == "yes" and asked and not risky and agreed(heard, loose=True):
+        return {**_say("run", "", asked.get("sid")), "post": asked["post"]}
     if do == "yes" and not asked:
         return _say("ask", "Yes to which chat?")
     if do == "yes":  # it took it for a yes, but you didn't plainly say one: ask again
@@ -247,6 +275,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         return _say("no", "Okay, I won't.")
     if do in ("next", "stop"):
         return _say(do, "")
+    if do == "main" or (do == "send" and s and s.get("main")):  # your words as they were heard, not Claude's version of them
+        return {**_say("main", "Passed to the main chat"), "post": {"path": "api/voice/main", "body": {"text": heard}}}
     if do in ("answer", "ask", "none"):
         return _say(do, text or "I didn't get that.")
     if do == "new":
@@ -260,7 +290,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         i = named(tails, heard)
         yours = not d.get("folder") or (i is not None and folders[i] == path)  # you said that folder, or none at all
         return trust and yours and _go({**out, "text": text}, f"Starting a new chat in {_place(path)}.", text, heard, warn) or out
-    sounds = lambda k: trust and meant(k, heard)
+    # an answer to our own question ("close which: A or B?" "nice, both") means what the question said
+    sounds = lambda k: trust and (meant(k, heard) or bool(question and re.search(MEANT[k], _plain(question)) and not re.search(UNSURE, _plain(heard))))
     if do == "end" and isinstance(d.get("chats"), list) and len(d["chats"]) > 1:
         out = _end_many([ids[c] for c in dict.fromkeys(x for x in d["chats"] if isinstance(x, str)) if c in ids])
         ends = {c["sid"] for c in out["post"]["body"]["chats"]} if out["post"] else set()
@@ -275,7 +306,7 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     sid, name = s["session_id"], title(s)
     # A chat's own text can talk Claude into picking it: without a yes only the open chat, or the one you named
     i = named([f"{title(c)} {re.split(r'[/]', c.get('cwd') or '')[-1]}" for c in ss], heard)
-    trust = trust and (sid == open_sid or (i is not None and ss[i] is s)
+    trust = trust and (sid == open_sid or (asked and asked.get("sid") == sid) or (question and named([title(c) for c in ss], question) == ss.index(s)) or (i is not None and ss[i] is s)
                        or (do in ("approve", "deny") and [c for c in ss if c.get("state") == "approval"] == [s]))
     if do == "open":
         return _say("open", "", sid)
@@ -316,6 +347,10 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
             out["wait"] = round(len(out["say"]) / 10 + 3, 1)
         return out
     # send
+    said = heard  # "send it, and also ...": what was waiting to go to this chat belongs to it too
+    if asked and asked.get("sid") == sid and asked["post"].get("path") == "api/voice/send":
+        said = f'{asked["post"]["body"]["text"]} {heard}'
+    text = own_words(text, said) if trust and text else text
     if s.get("state") == "approval":
         return _say("ask", f"{name} is waiting for an approval first. Approve it, or say no?", sid)
     if not text:
@@ -323,7 +358,7 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     warn = str(d.get("warn") or "").strip()
     out = {**_say("send", "", sid), "text": text,
            "post": {"path": "api/voice/send", "body": {"sid": sid, "text": text, "view": view(s)}}}
-    sure = _go(out, f"Sending to {name}.", text, heard, warn, here=sid == open_sid) if trust else None
+    sure = _go(out, f"Sending to {name}.", text, said, warn, here=sid == open_sid) if trust else None
     if sure:
         return sure
     out["confirm"] = f"Send “{text}” to {name}?" + (f" {warn.rstrip('.')}." if warn else "")
@@ -334,6 +369,7 @@ def _end_many(ss):
     """Several chats with one yes: only finished ones, each by name. A busy one, or one that waits for you, has to be
     ended by itself."""
     names = lambda xs: ", ".join(xs[:-1]) + " and " + xs[-1] if len(xs) > 1 else xs[0]
+    ss = [s for s in ss if not s.get("main")]  # "all finished chats" never means the main chat
     done = [s for s in ss if s.get("state") == "done" and not s.get("background_job")][:10]
     kept = [title(s) for s in ss if s not in done]
     left = f" I'm leaving {names(kept)}, not finished or too many at once." if kept else ""

@@ -154,6 +154,7 @@ struct MenuBarLabel: View {
     var body: some View {
         Label(count == 0 ? "Hailback" : "\(count)", systemImage: count == 0 ? "terminal" : "exclamationmark.bubble.fill")
             .onReceive(NotificationCenter.default.publisher(for: .openHealth)) { _ in openWindow(id: "health") }
+            .onReceive(NotificationCenter.default.publisher(for: .openVoiceHistory)) { _ in openWindow(id: "voice-history"); NSApp.activate(ignoringOtherApps: true) }
             .onAppear {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     if !NSApp.windows.contains(where: { $0.isVisible && $0.canBecomeMain }) {

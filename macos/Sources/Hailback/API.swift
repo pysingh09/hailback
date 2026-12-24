@@ -19,6 +19,7 @@ struct Session: Decodable, Identifiable, Hashable {
     let pending_tool: PendingTool?
     let pending_print: String?  // which request is open: sent back with an answer, so it can't land on another one
     let entrypoint: String?
+    let main: Bool?  // the chat that runs the others for you
 
     // the name you gave the chat (or the tab's title) first, like the web app
     var title: String { [tab_title, name, agent_label].compactMap { $0 }.first { !$0.isEmpty } ?? "Chat" }
