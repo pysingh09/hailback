@@ -79,10 +79,31 @@ Settings live in a private config file, `~/.config/hailback/config.json` (or the
 | **Push via ntfy** | the [ntfy](https://ntfy.sh) app on your phone | `ntfy_topic` (long and random), `ntfy_server`, `push_hours` |
 | **Voice messages** | `brew install ffmpeg whisper-cpp`, a Whisper model, and `whisper-server` running | `whisper_url`, `ffmpeg`, `voice_vocabulary` |
 | **Listen with natural voices** (Mac app) | `./tools/kokoro_setup.sh` (free Kokoro voice model, ~110 MB, runs on this Mac at login) | `tts_url` (default `http://127.0.0.1:8179`) |
+| **Voice control** (Mac app) | see [below](#voice-control-mac-app) | `voice_trust`, `main_chat` |
 | **New chat's agents** | the agent CLIs installed on the computer (up to 4, recently used first) + Terminal (PowerShell on Windows) | `agents`: `[{"name": "...", "command": "..."}]` sets a launch command (e.g. a wrapper) or adds an agent of your own |
 | **List idle shell tabs** | none | `show_idle_shells` |
 
 `push_hours` is in local time: outside it, pushes wait (urgent P0 ones still go through).
+
+### Voice control (Mac app)
+
+Turn it on in the Mac app: Settings → General → **Talk to Hailback with ⌥\`**. macOS then asks for the microphone. How to use it:
+[`macos/README.md`](../macos/README.md#voice-control).
+
+It needs:
+- **Claude Code**, installed and signed in on this computer. Hailback runs it in the background, with no tools, to work out
+  what you mean; this counts towards your Claude usage.
+- **Speech to text:** macOS 26 or later uses Apple's recogniser on the Mac (it may download its language model the first time).
+  Older Macs use the Whisper server from *Voice messages* above.
+- **A voice** (optional): the natural voices above. Without them it uses the Mac's system voice, and you can't talk over an answer.
+
+**What leaves your Mac:** the sound never does. The text of what you said goes to Claude through your own Claude Code login,
+with what your open chats are about: names, folders, recent messages and what they are waiting for.
+
+| Config key | What it does |
+|---|---|
+| `voice_trust` | `true`: clear requests go ahead without a spoken yes, approvals included. Leave it out to be asked every time. Speech can be misheard, and an approval can run a command on your computer. |
+| `main_chat` | The folder where the main chat starts (default: your home folder) |
 
 ### Flag "needs you at the Mac"
 
@@ -98,6 +119,7 @@ instructions.
 | App state: pins, mutes, queue, paired devices, push subscriptions | `~/.claude/dashboard-state.json` |
 | Uploads | `~/.claude/dashboard-uploads/` |
 | Your config | `~/.config/hailback/config.json` |
+| Voice history, only if you turn it on (newest 1,000 entries, text only) | `~/.config/hailback/voice-history.jsonl` |
 
 The dashboard reads agent transcripts and status files (`~/.claude/`, `~/.codex/`). It never changes them,
 apart from the permission rules you edit in the Permissions panel.

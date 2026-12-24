@@ -29,8 +29,10 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 - **Attach File** (⌘O) uploads files and types their paths into the chat (no Enter).
 - **End Chat** (⇧⌘W, toolbar ⓧ, or right-click a chat in the list or a tab, or a tab's ✕) asks first, then stops the agent
   and closes its tab; works for plain Terminal tab chats too.
-- Appearance (Settings): colour mode Auto, Light or Dark (nothing else to tune); soft low-glare colours (no pure black/white), terminal text
-  size. Short fades when switching; none with Reduce Motion.
+- Look: near-black layers in dark, a white page in light, hairlines instead of shadows, and colour only where it means
+  something: yellow waits on you, green works, blue is new, red failed (rules in [`DESIGN.md`](../DESIGN.md)). Colour mode Auto, Light or
+  Dark, and the terminal text size, are in Settings → Appearance. Short fades when switching; none with Reduce Motion.
+- **Search** (⌘F): every message in your chats; results on the left, the message on the right. ↑↓ chooses, ↩ opens the chat.
 - **Moving between chats:** ⌘J jumps to the next chat waiting on you (approvals, then questions, then finished-unread; longest
   wait first; press again to move on; ⌥Space uses the same order). ⇧⌘] / ⇧⌘[ next / previous tab, ⌘R rename. Tabs show the
   project folder before the name; the end-chat ✕ shows on hover. The list has a Finished section for chats that finished
@@ -48,6 +50,27 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 - Notifications need the app signed with a real certificate: `build-app.sh` uses your Apple Development (or
   Developer ID) certificate when there is one; an ad-hoc signed build runs but macOS refuses its notifications.
   Problems are logged to `~/Library/Logs/Hailback.log`.
+
+## Voice control
+
+Talk to Hailback from any app. Off by default: turn on **Settings → General → Talk to Hailback with ⌥\`** (the key above Tab).
+
+- **Hold ⌥\`** while you speak and let go, or **tap it** and talk; a pause ends what you say. With the avatar on, holding ⌥ and
+  pressing the avatar works too.
+- **What you can say:** "what needs me?", "what is the docs chat doing?", "tell the API one to run the tests", "approve it",
+  "pick the second one", "stop", "end the finished ones", "new chat in shop, fix the header". Bigger requests go to a **main
+  chat**, a Claude Code chat that Hailback starts when it is first needed.
+- **Keep the conversation going** (a second switch): after each answer the microphone opens again, so you can just reply. **End**,
+  "that's all", a tap on the key or silence closes it; **Mute** keeps the conversation with the microphone off. With a natural
+  voice (Kokoro) you can talk over an answer to stop it.
+- **It asks for a yes** before it sends a message, approves, ends or starts a chat. Opening a chat, stopping the work in the
+  chat you have open and passing your words to the main chat happen straight away. With
+  `voice_trust` on (see [Setup](../docs/SETUP.md#voice-control-mac-app)) clear requests go ahead without one; endings and approvals are said
+  first with a few seconds to stop them: **Escape**, or **Stop** on the panel.
+- **Voice history** (off by default): what it heard and answered, as text on this Mac, with Copy and Clear. Never sound, and
+  never the command of an approval.
+
+What it needs and what leaves your Mac: [Setup](../docs/SETUP.md#voice-control-mac-app).
 
 ## Avatar
 
@@ -67,14 +90,17 @@ Turn it on with **Show Avatar** in the menu bar menu or in Settings.
 
 ## Settings (⌘,)
 
-- **General:** server address (with a connection test), chat list refresh rate, open at login, ⌥Space, menu bar item,
-  Dock badge.
-- **Chats:** chat tabs on/off, show idle chats, sort by recent or name, ask before ending, New Chat's agent and folder
-  (or ask each time).
-- **Notifications:** needs-you and finished on/off, Mac health alerts (critical only / with warnings / never), a sound for each (any macOS system sound, with preview), also while
-  Hailback is in front, quiet hours.
+Sections in a sidebar:
+
+- **General:** server address (with a connection test), open at login, ⌥Space, voice control and its history, menu bar item,
+  avatar (on/off, look, moving out of the way), Dock badge and bounce.
+- **Chats:** tabs, the Next bar, idle chats, chats without a live terminal, sort by recent or name, ask before ending, New Chat's
+  agent and folder (or ask each time).
+- **Notifications:** needs-you and finished on/off, a sound for each (any macOS system sound, with preview), also while Hailback
+  is in front, Mac health alerts (critical / with warnings / never), quiet hours.
 - **Appearance:** colour mode Auto / Light / Dark, hide the toolbar in full screen, text size.
-- **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps, refresh rate for plain Terminal tabs.
+- **Terminal:** floating buttons (dictate, paste, copy, listen), Option as Meta, copy on select, scroll speed for full-screen apps.
+- **Voice:** which voice reads aloud and how fast, and reading Claude's replies aloud (⇧⌘L).
 
 ## How it works
 

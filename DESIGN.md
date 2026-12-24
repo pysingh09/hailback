@@ -45,6 +45,14 @@ Use the names, not raw colours in views.
 - Web "Match Terminal" keeps the terminal palettes' own colours and takes only the shapes.
 - System parts stay native: menus, alerts, sliders, steppers, the iPhone's lists and sheets (recoloured only).
 
+## Voice panel and history
+- The panel is a `card` with a hairline and a 10 corner. It never takes the keyboard, and clicks beside it reach the window under it.
+- What you say is on the right in a bubble; what Hailback says is plain text on the left. Older rounds are smaller and `muted`.
+- Whatever a yes agrees to is shown in full, never cut off. Yes is the one main button. While something is about to go, it is **Stop**.
+- The bar at the bottom says whose turn it is (Listening, Thinking, Speaking) with five moving bars: red while the
+  microphone is open, because that must never be missed. **End** is the only red button.
+- Voice History is a plain list split by hairlines, with its buttons in a bar at the bottom.
+
 ## Avatar
 A small friendly face, never a glowing-eyed orb: round dark eyes with a catch-light, soft cheeks, a small mouth, gentle lids.
 Looks (Settings): Lantern (warm, the default), Pearl (pale), Glass (dark, softened). It follows Auto / Light / Dark and fades
