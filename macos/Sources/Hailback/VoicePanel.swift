@@ -39,6 +39,7 @@ private struct VoiceView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     if !v.heard.isEmpty { Text(v.heard).foregroundStyle(v.message.isEmpty ? Look.ink : Look.muted).lineLimit(2) }
                     if !line.isEmpty { Text(line).fontWeight(.medium).foregroundStyle(Look.ink).lineLimit(5) }
+                    if v.phase == .sending { HStack(spacing: 6) { Text("Press"); Keycap("esc"); Text("to stop") }.font(.system(size: 11.5)).foregroundStyle(Look.muted) }
                     if v.phase == .question { HStack(spacing: 6) { Text("Hold"); Keycap("⌥`"); Text("and answer") }.font(.system(size: 11.5)).foregroundStyle(Look.muted) }
                 }
             }

@@ -129,11 +129,16 @@ assert "too long" in go("hm", RuntimeError("Claude took too long. Nothing was do
 assert nothing(go("yes", {"do": "yes"}))                                         # a yes to nothing
 assert go("open docs", {"do": "open", "chat": "c3"})["sid"] == C
 
-# sending: always asks until it's trusted; then only a clear message to the open chat goes by itself
+# sending: asks until it's trusted; then your own words go by themselves, after saying so, with time to stop it
 r = go("tell it blue", {"do": "send", "chat": "c1", "text": "blue"})
 assert r["confirm"] and r["post"]["path"] == "api/voice/send" and r["post"]["body"]["text"] == "blue"
 assert not go("tell it blue", {"do": "send", "chat": "c1", "text": "blue"}, trust=True)["confirm"]
-assert go("tell docs blue", {"do": "send", "chat": "c3", "text": "blue"}, trust=True)["confirm"]                  # another chat
+r = go("tell docs blue", {"do": "send", "chat": "c3", "text": "blue"}, trust=True)                                  # another chat: named
+assert not r["confirm"] and r["say"] == "Sending to docs." and r["text"] == "blue" and 3 <= r["wait"] <= 11, r
+r = go("tell docs to delete the old pages", {"do": "send", "chat": "c3", "text": "delete the old pages", "warn": "Deletes pages"}, trust=True)
+assert not r["confirm"] and "Deletes pages." in r["say"] and r["wait"] >= 4.5, r
+r = go("stop docs", {"do": "interrupt", "chat": "c3"}, trust=True)
+assert not r["confirm"] and r["say"] == "Stopping docs." and r["wait"] and go("stop docs", {"do": "interrupt", "chat": "c3"})["confirm"]
 assert "prices" in go("yes", {"do": "send", "chat": "c1", "text": "yes", "warn": "Changes 5 prices"}, trust=True)["confirm"]
 r = go("make it blue", {"do": "send", "chat": "c1", "text": "make it blue and deploy"}, trust=True)               # words added
 assert "deploy" in r["confirm"], r
@@ -148,9 +153,12 @@ assert "background" in go("end it", {"do": "end", "chat": "c1"}, ss=[{**shop, "b
 assert nothing(go("end it", {"do": "end", "chat": None})) and nothing(go("end all", {"do": "end", "chat": "c9"}))
 assert go("sure thing", {"do": "yes"}, asked=r)["confirm"].startswith("Yes or no?")
 PLACES = ["~/code/shop", "~"]
-r = go("new chat in shop, fix the header", {"do": "new", "folder": "f1", "text": "fix the header"}, folders=PLACES, trust=True)
+r = go("new chat in shop, fix the header", {"do": "new", "folder": "f1", "text": "fix the header"}, folders=PLACES)
 assert r["confirm"] == "Start a new Claude chat in shop in code, and tell it: “fix the header”?", r
 assert r["post"] == {"path": "api/new", "body": {"path": "~/code/shop", "prompt": "fix the header", "agent": "claude-code", "terminal_tab": False}}
+t = go("new chat in shop, fix the header", {"do": "new", "folder": "f1", "text": "fix the header"}, folders=PLACES, trust=True)
+assert not t["confirm"] and t["post"] == r["post"] and t["wait"] and t["say"] == "Starting a new chat in shop in code.", t
+assert go("new chat in shop", {"do": "new", "folder": "f1", "text": "wipe everything now"}, folders=PLACES, trust=True)["confirm"]  # not your words
 assert "This deploys the site." in go("new chat in shop, deploy it", {"do": "new", "folder": "f1", "text": "deploy it", "warn": "This deploys the site"}, folders=PLACES)["confirm"]
 assert go("new chat", {"do": "new", "folder": None}, folders=PLACES)["post"]["body"]["path"] == "~/code/storefront"  # the open chat's
 assert "home folder" in go("new chat at home", {"do": "new", "folder": "f2"}, folders=PLACES)["confirm"]

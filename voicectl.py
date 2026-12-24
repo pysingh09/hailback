@@ -119,6 +119,15 @@ def _say(do, text, sid=None):
     return {"do": do, "sid": sid, "say": text, "confirm": "", "post": None}
 
 
+def _go(d, line, text="", heard="", warn=""):
+    """Do it without a yes: say what is happening, and leave time to stop it (`wait` seconds: long enough to hear it).
+    None if it still needs a yes: words you didn't say, or a warning about a bare "yes", which names nothing itself."""
+    if added_words(text, heard) or (warn and len(text.split()) < 4):
+        return None
+    say = line + (f" {warn.rstrip('.')}." if warn else "")
+    return {**d, "say": say, "confirm": "", "wait": round(min(9, max(3, len(say.split()) / 2.7 + 1.5)) + (1.5 if warn else 0), 1)}
+
+
 def describe(ss, open_sid, recent):
     """The chats as Claude sees them, under short ids, and the way back from those ids."""
     now, rows, ids = time.time(), [], {}
@@ -139,8 +148,8 @@ def describe(ss, open_sid, recent):
 
 def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=False, look=lambda s: None, folders=()):
     """-> {"do", "sid", "say", "confirm", "post"}. `confirm` is a question to read out: `post` may only be made after a
-    yes to it. The caller sends the whole decision back as `asked` with what you said next. `trust` lets a clear
-    message to the open chat go without a yes. `look` reads a chat's permission prompt off its screen. `folders`: paths a new chat can start in."""
+    yes to it. The caller sends the whole decision back as `asked` with what you said next. `trust` lets a
+    message, a new chat or a stop go without one, if the words are yours (see _go). `look` reads a chat's permission prompt off its screen. `folders`: paths a new chat can start in."""
     heard = " ".join(heard.split())[:1000]
     if not heard:
         return _say("none", "I didn't hear anything.")
@@ -179,8 +188,9 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         if not path:
             return _say("ask", "Which folder should the new chat start in?")
         text, warn = text[:1000], str(d.get("warn") or "").strip()
-        return {**_say("new", ""), "confirm": f"Start a new Claude chat in {_place(path)}" + (f", and tell it: “{text}”?" + (f" {warn.rstrip('.')}." if warn else "") if text else "?"),
+        out = {**_say("new", ""), "confirm": f"Start a new Claude chat in {_place(path)}" + (f", and tell it: “{text}”?" + (f" {warn.rstrip('.')}." if warn else "") if text else "?"),
                 "post": {"path": "api/new", "body": {"path": path, "prompt": text, "agent": "claude-code", "terminal_tab": False}}}
+        return trust and _go(out, f"Starting a new chat in {_place(path)}.", text, heard, warn) or out
     if do == "end" and isinstance(d.get("chats"), list) and len(d["chats"]) > 1:
         return _end_many([ids[c] for c in dict.fromkeys(x for x in d["chats"] if isinstance(x, str)) if c in ids])
     if do == "end" and not s and isinstance(d.get("chats"), list) and len(d["chats"]) == 1:
@@ -193,8 +203,9 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     if do == "interrupt":
         if s.get("state") != "working":
             return _say("none", f"{name} isn't working on anything.", sid)
-        return {**_say("interrupt", "", sid), "confirm": "" if sid == open_sid else f"Stop {name}?",
-                "post": {"path": "api/interrupt", "body": {"sid": sid}}}
+        out = {**_say("interrupt", "", sid), "confirm": "" if sid == open_sid else f"Stop {name}?",
+               "post": {"path": "api/interrupt", "body": {"sid": sid}}}
+        return _go(out, f"Stopping {name}.") if trust and out["confirm"] else out
     if do == "end":  # never without a yes, whatever `trust` says; the server refuses if the chat has moved on by then
         busy = {"working": " It's still working, and that stops it.", "approval": " It's waiting for your approval."}.get(s.get("state"), "")
         if not busy and s.get("background_job"):
@@ -211,8 +222,10 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
     warn = str(d.get("warn") or "").strip()
     out = {**_say("send", "", sid), "text": text,
            "post": {"path": "api/voice/send", "body": {"sid": sid, "text": text, "view": view(s)}}}
-    if not trust or warn or sid != open_sid or added_words(text, heard):
-        out["confirm"] = f"Send “{text}” to {name}?" + (f" {warn.rstrip('.')}." if warn else "")
+    sure = _go(out, f"Sending to {name}.", text, heard, warn) if trust else None
+    if sure:
+        return sure
+    out["confirm"] = f"Send “{text}” to {name}?" + (f" {warn.rstrip('.')}." if warn else "")
     return out
 
 
