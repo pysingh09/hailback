@@ -11,6 +11,7 @@ enum Prefs {
     static let menuBar = "showMenuBar"
     static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
     static let voiceControl = "voiceControl"    // hold ⌥` to talk; off until you turn it on
+    static let voiceTalk = "voiceTalk"          // the microphone opens again after each answer
     static let voiceHistory = "voiceHistory"      // off; what you said by voice and what it answered, see VoiceHistory
     static let recordOpenChat = "recordOpenChat"  // off; see OpenChatLog
     static let avatarOrigin = "avatarOrigin"    // where you dragged it
@@ -56,7 +57,7 @@ enum Prefs {
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
-            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, menuBar: true, showAvatar: false, avatarDodges: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
+            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, voiceTalk: true, menuBar: true, showAvatar: false, avatarDodges: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
             showStrip: true, nextBar: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8, healthAlerts: "critical",
@@ -181,10 +182,12 @@ private struct GeneralTab: View {
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
     @AppStorage(Prefs.voiceControl) private var voiceControl = false
     @State private var talkKeyTaken = false
+    @AppStorage(Prefs.voiceTalk) private var voiceTalk = true
     @AppStorage(Prefs.voiceHistory) private var voiceHistory = false
     @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.showAvatar) private var showAvatar = false
+    @AppStorage(AvatarLook.key) private var avatarLook = 0
     @AppStorage(Prefs.avatarDodges) private var avatarDodges = true
     @AppStorage(Prefs.dockBadge) private var dockBadge = true
     @AppStorage(Prefs.dockBounce) private var dockBounce = true
@@ -205,10 +208,12 @@ private struct GeneralTab: View {
                 Toggle("Open Hailback at login", isOn: $atLogin).onChange(of: atLogin) { _, on in setLogin(on) }
                 Toggle("⌥Space brings Hailback forward (on the chat that needs you)", isOn: $hotkeyOn)
                     .onChange(of: hotkeyOn) { _, on in if on { HotKey.shared.register() } else { HotKey.shared.unregister() } }
-                Toggle("Hold ⌥` to talk to Hailback", isOn: $voiceControl)
+                Toggle("Talk to Hailback with ⌥`", isOn: $voiceControl)
                     .onChange(of: voiceControl) { _, _ in talkKeyTaken = !VoiceControl.shared.sync() }
-                    .help("Hold the key (above Tab), say what you want in any chat, let go. The microphone is on only while you hold it. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also hold ⌥ and press it.")
+                    .help("Tap the key (above Tab) and say what you want in any chat, or hold it while you speak. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also hold ⌥ and press it.")
                 if talkKeyTaken { Text("Another app is using ⌥`, so Hailback can't.").font(.caption).foregroundStyle(Look.bad) }
+                Toggle("Keep the conversation going", isOn: $voiceTalk).disabled(!voiceControl)
+                    .help("After each answer the microphone opens again, so you can just reply. It closes when you say you're done, after a few seconds of silence, or when you tap the key. Off: it is on only while you hold the key.")
                 HStack(spacing: 12) {
                     Text("Keep a voice history on this Mac").frame(maxWidth: .infinity, alignment: .leading).accessibilityHidden(true)
                     Button("Show…") { openWindow(id: "voice-history") }
@@ -219,6 +224,8 @@ private struct GeneralTab: View {
                 Toggle("Show in the menu bar", isOn: $menuBar)
                 Toggle("Show the avatar", isOn: $showAvatar)
                     .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Clicks go through it. Hold ⌥ to grab it: drag it anywhere, double-click to open the chat it's reacting to.")
+                Picker("Avatar look", selection: $avatarLook) { ForEach(AvatarLook.names.indices, id: \.self) { Text(AvatarLook.names[$0]).tag($0) } }
+                    .disabled(!showAvatar).onChange(of: avatarLook) { _, _ in AvatarPanel.shared.restyle() }
                 Toggle("Avatar moves out of the pointer's way", isOn: $avatarDodges).disabled(!showAvatar)
                     .help("It fades as the pointer passes and slides aside if you stay. Off: it stays where you put it; clicks still go through it.")
                 Toggle("Dock icon shows how many chats need you", isOn: $dockBadge)

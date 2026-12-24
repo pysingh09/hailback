@@ -178,7 +178,7 @@ final class Store: ObservableObject {
     private func autoRead(_ s: Session) {
         let d = UserDefaults.standard
         let toMe = s.main == true && d.bool(forKey: Prefs.voiceControl)  // you talk to it, so it answers aloud
-        guard d.bool(forKey: Prefs.autoRead) || toMe, s.isClaude, !Prefs.inQuietHours(), !Dictation.busy else { return }
+        guard d.bool(forKey: Prefs.autoRead) || toMe, s.isClaude, !Prefs.inQuietHours(), !Dictation.busy || (toMe && VoiceControl.shared.phase != .idle) else { return }
         let all = d.string(forKey: Prefs.autoReadWhich) == "all"
         guard all || toMe || s.id == selected else { return }
         let full = !toMe && d.string(forKey: Prefs.autoReadLength) == "full"
@@ -187,7 +187,8 @@ final class Store: ObservableObject {
             guard let t = try? await HailbackAPI.shared.lastReply(s.id), !t.isEmpty else { return }
             // Claude's own line for listening (asked for by the hook) wins; else the opening and any question
             let spoken = full ? Speaker.withoutVoiceLine(t) : (Speaker.voiceLine(t) ?? Speaker.brief(t))
-            if toMe { VoiceControl.shared.mainSaid(spoken) }
+            if toMe { guard VoiceControl.shared.mainSaid(spoken) else { return } }
+            else if Dictation.busy { return }  // the microphone opened meanwhile
             Speaker.shared.enqueue(name + spoken, id: s.id)
         }
     }

@@ -6,12 +6,24 @@ import SwiftUI
 final class VoicePanel {
     static let shared = VoicePanel()
     private var panel: NSPanel?
+    let side = Side()
+    final class Side: ObservableObject { @Published var corner = Alignment.bottom }  // where the card sits in the window
 
     func show() {
         let p = panel ?? make()
         panel = p
         let screen = NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main
-        if let f = screen?.visibleFrame { p.setFrameOrigin(NSPoint(x: f.midX - p.frame.width / 2, y: f.minY + 60)) }
+        let w = p.frame.width, h = p.frame.height
+        // beside the avatar, like a speech bubble, on the side with room; without one, at the bottom of the screen
+        if let a = AvatarPanel.shared.place, let f = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: a.midX, y: a.midY)) })?.visibleFrame {
+            let left = a.midX - 72 - w >= f.minX, high = a.midY > f.midY
+            side.corner = high ? (left ? .topTrailing : .topLeading) : (left ? .bottomTrailing : .bottomLeading)
+            let y = high ? min(f.maxY - 8, a.midY + 52) - h : max(f.minY + 8, a.midY - 52)
+            p.setFrameOrigin(NSPoint(x: left ? a.midX - 72 - w : min(a.midX + 72, f.maxX - w), y: y))
+        } else if let f = screen?.visibleFrame {
+            side.corner = .bottom
+            p.setFrameOrigin(NSPoint(x: f.midX - w / 2, y: f.minY + 60))
+        }
         p.orderFrontRegardless()
     }
     func hide() { panel?.orderOut(nil) }
@@ -63,77 +75,115 @@ private struct PanelAnswer: View {
 
 private struct VoiceView: View {
     @ObservedObject private var v = VoiceControl.shared
+    @ObservedObject private var side = VoicePanel.shared.side
+    @ObservedObject private var speaker = Speaker.shared
+    @Environment(\.accessibilityReduceMotion) private var still
     @State private var over: UUID?
 
     var body: some View {
-        VStack {
-            Spacer(minLength: 0)
-            VStack(alignment: .leading, spacing: 10) {
-            if !v.rounds.isEmpty || v.phase == .note || v.phase == .question {
+        VStack(alignment: .leading, spacing: 10) {
+            if !v.talking, !v.rounds.isEmpty || v.phase == .note || v.phase == .question {
                 HStack(spacing: 2) {
                     Text(v.rounds.isEmpty ? "Hailback" : "This conversation").font(.system(size: 11.5)).foregroundStyle(Look.muted)
                     Spacer(minLength: 24)
-                    PanelButton(icon: "doc.on.doc", help: "Copy the conversation") { v.copy() }
-                    PanelButton(icon: "clock.arrow.circlepath", help: "Voice history") { NotificationCenter.default.post(name: .openVoiceHistory, object: nil) }
+                    tools
                     PanelButton(icon: v.pinned ? "pin.fill" : "pin", help: v.pinned ? "Let it close by itself" : "Keep it open") { v.pinned.toggle() }
                     PanelButton(icon: "xmark", help: "Close") { v.dismiss() }
                 }
             }
-            if !v.rounds.isEmpty {
-                ForEach(v.rounds) { r in
+            ForEach(v.rounds) { r in
+                VStack(alignment: .leading, spacing: 6) {
+                    if !r.me.isEmpty { mine(r.me, 2) }
                     HStack(alignment: .top, spacing: 8) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        if !r.me.isEmpty { Text(r.me).foregroundStyle(Look.muted).lineLimit(2) }
-                        if !r.it.isEmpty { Text(r.it).foregroundStyle(Look.ink).lineLimit(3) }
-                    }.font(.system(size: 12.5)).frame(maxWidth: .infinity, alignment: .leading)
-                    PanelButton(icon: "doc.on.doc", help: "Copy this round") { v.copy(r) }.opacity(over == r.id ? 1 : 0)
-                    }
-                    .contentShape(Rectangle()).onHover { over = $0 ? r.id : (over == r.id ? nil : over) }
-                }
-                Rectangle().fill(Look.hairline).frame(height: 1)
-            }
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Image(systemName: icon).foregroundStyle(v.phase == .listening ? Look.bad : v.phase == .question ? Look.needs : Look.muted)
-                VStack(alignment: .leading, spacing: 4) {
-                    if !v.heard.isEmpty { Text(v.heard).fixedSize(horizontal: false, vertical: true).foregroundStyle(v.message.isEmpty ? Look.ink : Look.muted).lineLimit(2) }
-                    // what a yes agrees to is never cut off
-                    if !line.isEmpty { Text(line).fontWeight(.medium).foregroundStyle(Look.ink).lineLimit(v.phase == .question || v.phase == .sending ? nil : 5).fixedSize(horizontal: false, vertical: true) }
-                    if v.phase == .sending { HStack(spacing: 8) { PanelAnswer(title: "Stop", main: true) { v.cancel() }; hint("or press", "esc", "") } }
-                    if v.phase == .question {
-                        HStack(spacing: 8) {
-                            if v.canAnswer { PanelAnswer(title: "Yes", main: true) { v.click(yes: true) }; PanelAnswer(title: "No", main: false) { v.click(yes: false) } }
-                            hint(v.canAnswer ? "or hold" : "Hold", "⌥`", "and answer")
-                        }
+                        Text(r.it).foregroundStyle(Look.muted).lineLimit(3).frame(maxWidth: .infinity, alignment: .leading)
+                        PanelButton(icon: "doc.on.doc", help: "Copy this round") { v.copy(r) }.opacity(over == r.id ? 1 : 0)
                     }
                 }
+                .font(.system(size: 12.5)).contentShape(Rectangle()).onHover { over = $0 ? r.id : (over == r.id ? nil : over) }
             }
-            .font(.system(size: 14))
+            if !v.heard.isEmpty { mine(v.heard, 4).font(.system(size: 14)) }
+            // what a yes agrees to is never cut off
+            if !v.message.isEmpty {
+                Text(v.message).font(.system(size: 14, weight: .medium)).foregroundStyle(Look.ink).frame(maxWidth: .infinity, alignment: .leading)
+                    .lineLimit(v.phase == .question || v.phase == .sending || v.canAnswer ? nil : 6).fixedSize(horizontal: false, vertical: true)
             }
-            .multilineTextAlignment(.leading).frame(maxWidth: v.rounds.isEmpty ? nil : .infinity, alignment: .leading)
-            .padding(.horizontal, 16).padding(.vertical, 12)
-            .background(Look.card, in: RoundedRectangle(cornerRadius: Look.box, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.hairline))
-            .onHover { v.hovering = $0 }
+            if v.phase == .sending { HStack(spacing: 8) { PanelAnswer(title: "Stop", main: true) { v.cancel() }; hint("or press", "esc", "") } }
+            if v.canAnswer || v.phase == .question {
+                HStack(spacing: 8) {
+                    if v.canAnswer { PanelAnswer(title: "Yes", main: true) { v.click(yes: true) }; PanelAnswer(title: "No", main: false) { v.click(yes: false) } }
+                    if !v.talking { hint(v.canAnswer ? "or hold" : "Hold", "⌥`", "and answer") }
+                }
+            }
+            if v.talking || v.phase == .listening || v.phase == .thinking { bar }
         }
-        .frame(width: 560, height: 520)
+        .multilineTextAlignment(.leading).frame(width: 400, alignment: .leading)
+        .padding(.horizontal, 16).padding(.vertical, 12)
+        .background(Look.card, in: RoundedRectangle(cornerRadius: Look.box, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.hairline))
+        .onHover { v.hovering = $0 }
+        .animation(still ? nil : .easeOut(duration: 0.18), value: v.phase)
+        .frame(width: 560, height: 520, alignment: side.corner)
+    }
+    /// What you say, as it is heard: on the right, like in a chat.
+    private func mine(_ t: String, _ lines: Int) -> some View {
+        Text(t).foregroundStyle(Look.ink).lineLimit(lines).truncationMode(.head).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 10).padding(.vertical, 6)
+            .background(Look.hairline, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 48)
+    }
+    @ViewBuilder private var tools: some View {
+        PanelButton(icon: "doc.on.doc", help: "Copy the conversation") { v.copy() }
+        PanelButton(icon: "clock.arrow.circlepath", help: "Voice history") { NotificationCenter.default.post(name: .openVoiceHistory, object: nil) }
+    }
+    /// Like a call: who has the turn, and the way out.
+    private var bar: some View {
+        HStack(spacing: 6) {
+            Wave(turn: turnNow, still: still).frame(width: 34, height: 20)
+            Text(turnNow.rawValue).font(.system(size: 12.5)).foregroundStyle(Look.muted).lineLimit(1)
+            Spacer(minLength: 12)
+            if v.talking {
+                if turnNow == .speaking { PanelButton(icon: "stop.fill", help: "Stop talking and listen (or tap ⌥`)") { v.interrupt() } }
+                tools
+                PanelButton(icon: v.muted ? "mic.slash.fill" : "mic.fill", help: v.muted ? "Turn the microphone on" : "Mute the microphone") { v.toggleMute() }
+                Button { v.dismiss() } label: {
+                    Text("End").font(.system(size: 12.5, weight: .medium)).foregroundStyle(.white).padding(.horizontal, 12).frame(height: 24)
+                        .background(Look.bad, in: Capsule()).contentShape(Capsule())
+                }.buttonStyle(.plain).help("End the conversation").padding(.leading, 4)
+            }
+        }
+    }
+    fileprivate enum Turn: String { case listening = "Listening", thinking = "Thinking", speaking = "Speaking", muted = "Microphone off", waiting = "One moment" }
+    private var turnNow: Turn {
+        if v.phase == .listening { return .listening }
+        if speaker.speakingID != nil { return .speaking }
+        if v.phase == .thinking { return .thinking }
+        return v.muted ? .muted : .waiting
     }
     private func hint(_ a: String, _ key: String, _ b: String) -> some View {
         HStack(spacing: 6) { Text(a); Keycap(key); if !b.isEmpty { Text(b) } }.font(.system(size: 11.5)).foregroundStyle(Look.muted)
     }
-    private var line: String {
-        switch v.phase {
-        case .listening: return v.heard.isEmpty ? "Listening…" : ""
-        case .thinking: return !v.message.isEmpty ? v.message : v.heard.isEmpty ? "…" : "Working it out…"
-        default: return v.message
-        }
+}
+
+/// Five bars that move with the real sound: yours at the microphone, or its voice.
+private struct Wave: View {
+    let turn: VoiceView.Turn, still: Bool
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: turn == .muted || turn == .waiting)) { c in
+            let t = c.date.timeIntervalSinceReferenceDate
+            HStack(spacing: 3) {
+                ForEach(0..<5, id: \.self) { i in
+                    Capsule().fill(turn == .listening ? Look.bad : turn == .speaking ? Look.ink : Look.muted).frame(width: 3.5, height: height(i, t))
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
+        }.accessibilityHidden(true)
     }
-    private var icon: String {
-        switch v.phase {
-        case .listening: return "mic.fill"
-        case .thinking: return "ellipsis"
-        case .question: return "questionmark.circle"
-        case .sending: return "paperplane"
-        default: return "waveform"
+    private func height(_ i: Int, _ t: Double) -> Double {
+        let x = Double(i), sway = still ? 0.8 : 0.55 + 0.45 * sin(t * 9 + x * 1.9)
+        switch turn {
+        case .listening: return 4 + 16 * Double(LiveSpeech.level) * sway
+        case .speaking: return 4 + 16 * (Speaker.shared.level ?? 0.5) * sway
+        case .thinking: return still ? 4 : 4 + 5 * max(0, sin(t * 4 - x * 0.8))
+        default: return 4
         }
     }
 }

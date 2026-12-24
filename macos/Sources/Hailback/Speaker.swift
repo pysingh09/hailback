@@ -13,12 +13,18 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
     static let shared = Speaker()
 
     /// What's being read now (a chat id or a search hit), so its button shows Stop.
-    @Published private(set) var speakingID: String?
+    @Published private(set) var speakingID: String? { didSet { if speakingID != oldValue { VoiceControl.shared.face(); if speakingID == nil { VoiceControl.shared.next() } } } }
     private let synth = AVSpeechSynthesizer()
     private var sayProc: Process?
     private var kokoroTask: Task<Void, Never>?
     private var player: AVAudioPlayer?
     private var playDone: CheckedContinuation<Void, Never>?
+    /// How loud its voice is right now, 0...1; nil when it can't be measured (the Mac's own voices).
+    var level: Double? {
+        guard let p = player, p.isPlaying else { return nil }
+        p.updateMeters()
+        return max(0, min(1, (Double(p.averagePower(forChannel: 0)) + 45) / 38))
+    }
     /// Last status of the natural voices, shown in Settings: "" when fine.
     @Published var note = ""
 
@@ -111,7 +117,7 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
                 if i == 0 { note = "" }
                 next = i + 1 < parts.count ? fetch(i + 1) : nil
                 guard let p = try? AVAudioPlayer(data: data) else { continue }
-                p.delegate = self
+                p.delegate = self; p.isMeteringEnabled = true
                 player = p
                 await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
                     playDone = c

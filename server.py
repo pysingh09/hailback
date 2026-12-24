@@ -1051,11 +1051,11 @@ def voice_answer(sid, do, seen):
     return screen_choose(s["session_id"], p["yes"], still=same)
 
 
-def voice_decide(heard, open_sid, asked):
+def voice_decide(heard, open_sid, asked, open_mic=False):
     ss = [s for s in sessions() if s.get("agent") != "shell" and not s.get("archived")]
     t0 = time.time()
     d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission,
-                        folders=[f["path"] for f in trusted_folders()[:30]])
+                        folders=[f["path"] for f in trusted_folders()[:30]], open_mic=open_mic)
     # what was decided and how long it took, never the words
     _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
     return d
@@ -4368,8 +4368,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"ok": True, "history": voice_history()[::-1][:300]}))
             if self.path == "/api/voice/decide":
                 t0, heard, waiting = time.time(), str(body.get("heard", "")), keep and _approval_open()
-                d = voice_decide(heard, str(body.get("open", "")), body.get("asked"))
-                if keep:
+                d = voice_decide(heard, str(body.get("open", "")), body.get("asked"), body.get("open_mic") is True)
+                if keep and not d.get("ignored"):  # other people's words are never kept
                     s = _session_of(d["sid"]) if d.get("sid") else None
                     note_voice(heard=heard, do=d["do"], chat=voicectl.title(s) if s else "", answer=_voice_said(d, waiting or _approval_open()), sec=round(time.time() - t0, 1))
                 return self._send(200, json.dumps(d))

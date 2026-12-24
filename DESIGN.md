@@ -46,6 +46,8 @@ Use the names, not raw colours in views.
 - System parts stay native: menus, alerts, sliders, steppers, the iPhone's lists and sheets (recoloured only).
 
 ## Avatar
-Dark theme: light in near-black glass. Light theme: ink in pale glass, dark eyes. It follows the app's Auto / Light / Dark
-setting and fades over. Feeling colours are the same in both, because they carry meaning.
+A small friendly face, never a glowing-eyed orb: round dark eyes with a catch-light, soft cheeks, a small mouth, gentle lids.
+Looks (Settings): Lantern (warm, the default), Pearl (pale), Glass (dark, softened). It follows Auto / Light / Dark and fades
+over. Feeling colours are the same in both themes, because they carry meaning. In a voice conversation it is the speaker: it
+listens, thinks and talks, stays put, and the conversation opens beside it.
 Check both with `tools/test_avatar_mac.sh picture.png`.

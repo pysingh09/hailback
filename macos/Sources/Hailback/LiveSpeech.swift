@@ -22,6 +22,8 @@ enum SpeechProblem: LocalizedError {
 
 @MainActor
 enum LiveSpeech {
+    /// How loud it is at the microphone right now, 0...1, for the moving bars. Never kept.
+    nonisolated(unsafe) static var level: Float = 0
     /// Apple's live recogniser when this Mac has it (macOS 26+, with its language model); otherwise the server's Whisper.
     static func make() async -> SpeechListener {
         if #available(macOS 26, *), let l = await AppleListener.make() { return l }
@@ -94,6 +96,11 @@ final class AppleListener: SpeechListener {
         guard from.sampleRate > 0, let conv = AVAudioConverter(from: from, to: to) else { throw SpeechProblem.cantRecord }
         if let q = Self.silence(0.3, to) { feed.yield(AnalyzerInput(buffer: q)) }  // one-word commands are missed without it
         e.inputNode.installTap(onBus: 0, bufferSize: 2048, format: from) { b, _ in
+            if let c = b.floatChannelData?[0], b.frameLength > 0 {
+                var sum: Float = 0
+                for i in 0..<Int(b.frameLength) { sum += c[i] * c[i] }
+                LiveSpeech.level = max(0, min(1, (20 * log10(max(1e-6, (sum / Float(b.frameLength)).squareRoot())) + 50) / 35))
+            }
             guard let o = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * to.sampleRate / from.sampleRate) + 64) else { return }
             var used = false
             conv.convert(to: o, error: nil) { _, st in
@@ -114,7 +121,7 @@ final class AppleListener: SpeechListener {
         return b
     }
 
-    private func closeMic() { engine?.inputNode.removeTap(onBus: 0); engine?.stop(); engine = nil }
+    private func closeMic() { engine?.inputNode.removeTap(onBus: 0); engine?.stop(); engine = nil; LiveSpeech.level = 0 }
 
     func stop() async -> String {
         closeMic()

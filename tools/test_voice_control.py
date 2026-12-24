@@ -582,6 +582,18 @@ with tempfile.TemporaryDirectory() as d:
         setattr(server, k, f)
 print("main chat: ok")
 
+# an open microphone hears other people too: that is dropped without a word; the same with the key held gets an answer
+seen = []
+def _none(prompt):
+    seen.append(prompt)
+    return '{"do":"none"}'
+d = v.decide("and then the goalkeeper", A, [shop], None, _none, open_mic=True)
+assert d["ignored"] and d["say"] == "" and d["post"] is None and "MICROPHONE" in seen[-1]
+d = v.decide("and then the goalkeeper", A, [shop], None, _none)
+assert "ignored" not in d and d["say"] and "MICROPHONE" not in seen[-1]
+assert v.decide("that's all, thanks", A, [shop], None, lambda p: '{"do":"bye"}')["do"] == "bye"
+print("open microphone: ok")
+
 import hb
 assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None
 assert "approv" not in " ".join(k for k in dir(hb) if not k.startswith("_"))    # it has no way to approve anything

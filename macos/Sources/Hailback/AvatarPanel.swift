@@ -15,6 +15,17 @@ final class AvatarPanel: NSObject {
     private var flagAt = 0.0
     private var timer: Timer?
     private var asking = false
+    /// While you talk with Hailback it shows that conversation: it listens, thinks and speaks, and stays put.
+    var talk: AvatarMood? { didSet { if talk != oldValue { show(state) } } }
+    /// Where it is, for the conversation panel to open beside it; nil when it isn't on screen.
+    var place: NSRect? { panel.flatMap { p in p.isVisible ? NSRect(x: dodge.home.x - Self.side / 2, y: dodge.home.y - Self.side / 2, width: Self.side, height: Self.side) : nil } }
+    private func show(_ s: AvatarState) {
+        var s = s
+        if let talk { s.mood = talk; s.feeling = nil; s.strength = 0 }
+        renderer?.state = s
+    }
+    /// Another look was picked: draw it anew.
+    func restyle() { if panel != nil { hide(); show() } }
     private(set) var dodge = AvatarDodge(home: .zero)
     /// Where the pointer is, and whether ⌥ is down (the checks put their own here).
     var pointer: () -> (NSPoint, Bool) = { (NSEvent.mouseLocation, NSEvent.modifierFlags.contains(.option)) }
@@ -57,7 +68,7 @@ final class AvatarPanel: NSObject {
             let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hailback/avatar-on")
             try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)
         }
-        renderer.state = state
+        show(state)
         let h = Calendar.current.component(.hour, from: Date())
         renderer.dim = h >= 20 || h < 7 ? 0.7 : 1
     }
@@ -73,7 +84,7 @@ final class AvatarPanel: NSObject {
         }
         // ⌥ anywhere keeps it from running away while you reach for it
         dodge.step(dt, pointer: m, held: option, area: area, still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                   on: UserDefaults.standard.object(forKey: Prefs.avatarDodges) as? Bool ?? true)
+                   on: talk == nil && UserDefaults.standard.object(forKey: Prefs.avatarDodges) as? Bool ?? true)
         let o = NSPoint(x: dodge.pos.x - half, y: dodge.pos.y - half)
         if o != panel.frame.origin { panel.setFrameOrigin(o) }
         if abs(panel.alphaValue - dodge.alpha) > 0.004 { panel.alphaValue = dodge.alpha }

@@ -12,7 +12,7 @@ struct AvatarChat {
     var feltAt: Double = 0
 }
 
-enum AvatarMood: String, CaseIterable { case idle, wait, think, read, focus, busy, fail, happy, need }
+enum AvatarMood: String, CaseIterable { case idle, listen, talk, wait, think, read, focus, busy, fail, happy, need }
 
 struct AvatarState: Equatable {
     var mood: AvatarMood = .idle
