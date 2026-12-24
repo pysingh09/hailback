@@ -63,7 +63,8 @@ Talk to Hailback from any app. Off by default: turn on **Settings â†’ General â†
 - **Keep the conversation going** (a second switch): after each answer the microphone opens again, so you can just reply. **End**,
   "that's all" or a tap on the key closes it, and so does a long silence (it asks "Anything else?" first); **Mute** keeps the
   conversation with the microphone off. With the natural voice (Kokoro) you can talk over an answer to stop it.
-- **What you asked for stays in view:** each job has a line on the panel (working, queued, needs you, done) with its running time.
+- **Your tasks stay in view:** each task you give has a line, in your words, on the panel (working, queued, needs you, done) with its running time.
+  The list belongs to this conversation and is cleared when it ends.
   The conversation stays open while one is running, with the microphone closed, and reads out the result. "Tell me when the
   API chat is done" does the same for work that was already running.
 - **Closing a chat** ("I'll continue later, close it for now") keeps it saved, so you can continue it later.

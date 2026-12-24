@@ -121,7 +121,7 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         api.answers["tell shop"] = ["do": "send", "say": "Sending to shop.", "wait": 0.0, "post": ["path": "api/voice/send", "body": ["sid": "s1", "text": "x"]]]
         fresh(["tell shop", "", "that is all"]); await tap(); await until(9) { v.holding }; try? await Task.sleep(for: .seconds(2.5))
         check(v.holding && !Mic.open && VoicePanel.shared.up && v.waitingFor == "Waiting for shop" && !Speaker.shared.said.contains("Anything else?"), "it waits as long as the chat works, with the microphone closed")
-        v.look(); check(v.jobs.count == 1 && v.jobs[0].name == "shop" && v.jobs[0].state == .running, "what you asked for is listed: \(v.jobs.map(\.state))")
+        v.look(); check(v.jobs.count == 1 && v.jobs[0].name == "shop" && v.jobs[0].text == "X" && v.jobs[0].state == .running, "what you asked for is listed: \(v.jobs.map(\.state))")
         st.sessions[0].needsApproval = true; v.look(); check(v.jobs[0].state == .needsYou, "it shows that it needs you"); st.sessions[0].needsApproval = false; VoiceControl.doneFor = 0.4
         st.sessions[0].working = false
         check(v.finished(st.sessions[0]) && v.mainSaid("shop. The header is blue."), "the answer comes into the conversation"); Speaker.shared.speak("shop. The header is blue.", id: "s1")
@@ -130,7 +130,10 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
 
         st.sessions[0].working = false; fresh(["tell shop", ""]); await tap(); await until(9) { !st.read.isEmpty }
         check(st.read == ["s1"], "a chat too quick to be seen working: its answer is still read")
+        st.sessions[0].working = true; fresh(["tell shop", "tell shop", ""]); await tap(); await until(9) { v.holding }
+        check(v.jobs.count == 2 && v.tally == "2 working", "two tasks for one chat are two lines: \(v.tally)")
         st.sessions[0].working = true; fresh(["tell shop", "", "that is all"]); await tap(); await until(9) { v.holding }; v.toggleMute(); await until(9) { over() }
+        check(v.jobs.isEmpty, "the tasks are cleared when the conversation ends")
         check(api.asked.count == 2 && !v.awaits(st.sessions[0]), "you can go on talking while it waits; ending the conversation ends the waiting")
         v.store = nil
 

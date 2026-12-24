@@ -148,7 +148,7 @@ private struct VoiceView: View {
         PanelButton(icon: "doc.on.doc", help: "Copy the conversation") { v.copy() }
         PanelButton(icon: "clock.arrow.circlepath", help: "Voice history") { NotificationCenter.default.post(name: .openVoiceHistory, object: nil) }
     }
-    /// What you asked for, and how far it is. A click opens the chat.
+    /// The tasks you gave, and how far each is. A click opens the chat that does it.
     private var jobs: some View {
         VStack(alignment: .leading, spacing: 6) {
             if !v.holding { Rectangle().fill(Look.hairline).frame(height: 1).padding(.bottom, 2) }
@@ -164,12 +164,15 @@ private struct VoiceView: View {
                             default: Circle().fill(j.state == .needsYou ? Look.needsDot : Look.worksDot).frame(width: 7, height: 7)
                             }
                         }.frame(width: 12)
-                        Text(j.name).foregroundStyle(Look.ink).lineLimit(1).truncationMode(.tail)
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text(j.text).foregroundStyle(j.state == .done ? Look.muted : Look.ink).lineLimit(1).truncationMode(.tail)
+                            Text(j.name).font(.system(size: 11)).foregroundStyle(Look.muted).lineLimit(1).truncationMode(.tail)
+                        }
                         Spacer(minLength: 8)
-                        Text(j.state.rawValue).foregroundStyle(j.state == .needsYou ? Look.needs : Look.muted)
+                        Text(j.state.rawValue).fixedSize().foregroundStyle(j.state == .needsYou ? Look.needs : Look.muted)
                         if j.state == .running || j.state == .queued { Text(j.since, style: .timer).monospacedDigit().foregroundStyle(Look.muted).frame(width: 44, alignment: .trailing) }
                     }.font(.system(size: 12.5)).contentShape(Rectangle())
-                }.buttonStyle(.plain).help("Open this chat").accessibilityLabel("\(j.name), \(j.state.rawValue)")
+                }.buttonStyle(.plain).help("Open this chat").accessibilityLabel("\(j.text), \(j.name), \(j.state.rawValue)")
             }
         }
         .animation(still ? nil : .easeOut(duration: 0.25), value: v.jobs)

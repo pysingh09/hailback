@@ -42,10 +42,11 @@ final class VoiceControl: ObservableObject {
     func interrupt() { Speaker.shared.stop() }
     // Waiting for what you asked for: the conversation has no time limit while a chat is still at it
     private var awaited: [String: (since: Date, seen: Bool)] = [:]  // by chat id, or "main", or "tty:…" for a chat that is starting
-    /// What you asked for in this conversation, one per chat, as the panel shows it. A finished one goes after a moment.
+    /// The tasks you gave in this conversation, in your words, as the panel shows them. A finished one goes after a moment,
+    /// and all of them when the conversation ends.
     struct Job: Identifiable, Equatable {
         enum State: String { case running = "working", queued, needsYou = "needs you", done, gone = "ended" }
-        let id: String  // its key in `awaited`
+        let id = UUID(), key: String, text: String  // key: the chat that does it, as in `awaited`
         var name: String, state: State, since: Date
     }
     @Published private(set) var jobs: [Job] = []
@@ -54,33 +55,33 @@ final class VoiceControl: ObservableObject {
     var tally: String {
         [Job.State.running, .queued, .needsYou, .done].compactMap { s in let n = jobs.filter { $0.state == s }.count; return n == 0 ? nil : "\(n) \(s == .needsYou && n > 1 ? "need you" : s.rawValue)" }.joined(separator: ", ")
     }
-    private func give(_ key: String, queued: Bool = false, seen: Bool = false, startsIn: Double = 0) {
+    private func give(_ key: String, _ task: String, queued: Bool = false, seen: Bool = false, startsIn: Double = 0) {
         awaited[key] = (Date().addingTimeInterval(startsIn), seen)
-        jobs.removeAll { $0.id == key }
-        jobs.append(Job(id: key, name: key == "main" ? "Main chat" : chat(key)?.title ?? "New chat", state: queued ? .queued : .running, since: Date()))
+        let t = task.split(whereSeparator: \.isNewline).joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        jobs.append(Job(key: key, text: t.prefix(1).uppercased() + t.dropFirst(), name: key == "main" ? "Main chat" : chat(key)?.title ?? "New chat", state: queued ? .queued : .running, since: Date()))
     }
     private func settle(_ key: String, _ state: Job.State) {
-        guard let i = jobs.firstIndex(where: { $0.id == key }) else { return }
-        jobs[i].state = state
-        guard state == .done || state == .gone else { return }  // one that asks you something stays
-        let job = jobs[i]
-        Task { try? await Task.sleep(for: .seconds(Self.doneFor)); jobs.removeAll { $0 == job } }
+        let over: Set<Job.State> = [.done, .gone]
+        let mine = Set(jobs.filter { $0.key == key && !over.contains($0.state) }.map(\.id))
+        for i in jobs.indices where mine.contains(jobs[i].id) { jobs[i].state = state }
+        guard over.contains(state), !mine.isEmpty else { return }  // one that asks you something stays
+        Task { try? await Task.sleep(for: .seconds(Self.doneFor)); jobs.removeAll { mine.contains($0.id) && over.contains($0.state) } }
     }
-    func open(_ j: Job) { if let s = chat(j.id) { show(s.id) } }
+    func open(_ j: Job) { if let s = chat(j.key) { show(s.id) } }
     /// The list of chats was read again: names and states of the jobs follow it.
     func look() {
         var now = jobs
         for i in now.indices where now[i].state != .done && now[i].state != .gone {
-            guard let s = chat(now[i].id) else { continue }
-            if now[i].id != "main" { now[i].name = s.title }
+            guard let s = chat(now[i].key) else { continue }
+            if now[i].key != "main" { now[i].name = s.title }
             if s.needsApproval { now[i].state = .needsYou } else if s.working {
-                if now[i].state == .needsYou, awaited[now[i].id] == nil { awaited[now[i].id] = (Date(), true) }  // you answered it: it's on again
+                if now[i].state == .needsYou, awaited[now[i].key] == nil { awaited[now[i].key] = (Date(), true) }  // you answered it: it's on again
                 if now[i].state != .queued { now[i].state = .running }
             }
         }
         if now != jobs { jobs = now }
-        for j in jobs where j.state == .needsYou && awaited[j.id] == nil {  // dealt with somewhere else
-            if let s = chat(j.id), !s.working, !s.asksYou, !s.needsApproval { settle(j.id, .done) }
+        for j in jobs where j.state == .needsYou && awaited[j.key] == nil {  // dealt with somewhere else
+            if let s = chat(j.key), !s.working, !s.asksYou, !s.needsApproval { settle(j.key, .done) }
         }
     }
     /// Nothing more was said and work is still running: the microphone is closed, the conversation waits for the result.
@@ -399,7 +400,7 @@ final class VoiceControl: ObservableObject {
         case "next":
             walk(me)
         case "wait":
-            if let sid { give(sid, seen: true) }
+            if let sid { give(sid, "Tell you when it's done", seen: true) }
             say(text)
         case "stop" where visited != nil: endWalk(); note("Okay")
         case "stop", "bye": talking = false; endWalk(); note("Okay", 2)  // the conversation is over
@@ -422,9 +423,9 @@ final class VoiceControl: ObservableObject {
         }
         store?.refresh()
         if talking, r?["ok"] as? Bool == true {  // the conversation stays until these have answered
-            if path == "api/voice/main" { give("main", queued: r?["queued"] as? Bool == true) }
-            if path == "api/voice/send", let sid = body["sid"] as? String { give(sid, queued: r?["queued"] as? Bool == true) }
-            if path == "api/new", let tty = r?["tty"] as? String, !(body["prompt"] as? String ?? "").isEmpty { give("tty:" + tty, startsIn: 40) }  // it has to start first
+            if path == "api/voice/main" { give("main", body["text"] as? String ?? "", queued: r?["queued"] as? Bool == true) }
+            if path == "api/voice/send", let sid = body["sid"] as? String { give(sid, body["text"] as? String ?? "", queued: r?["queued"] as? Bool == true) }
+            if path == "api/new", let tty = r?["tty"] as? String, !(body["prompt"] as? String ?? "").isEmpty { give("tty:" + tty, body["prompt"] as? String ?? "", startsIn: 40) }  // it has to start first
         }
         guard me == turn else { return }
         if let said = r?["said"] as? String { say(said) }
