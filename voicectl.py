@@ -120,17 +120,30 @@ def _say(do, text, sid=None):
 
 
 # Claude also reads text from the chats, so for these two your own words have to sound like it; otherwise it asks first.
-MEANT = {"approve that": r"\b(?:approved?|allow|accept|permit|grant)\b",  # a chat that isn't open: a loose "yes" or "run" could be about anything
-         "approve": r"\b(?:approved?|allow|accept|yes|yeah|yep|ok|okay|sure|go ahead|go for it|do it|run|let it|proceed|confirm|permit|grant)\b",
-         "end": r"\b(?:end|close|terminate|terminator|kill|finish|remove|delete|shut|exit|quit|get rid|clear|clean|done with)\b"}
+MEANT = {"end": r"\b(?:end|close|terminate|terminator|kill|finish|remove|delete|shut|exit|quit|get rid|clear|clean|done with)\b"}
 UNSURE = r"\b(?:not|no|never|stop|wait|hold on|cancel)\b|^\W*(?:what|why|when|who|which|how|is|are|was|does|did|should|shall|would)\b"
 NUMBERS = ("one first 1", "two second 2", "three third 3", "four fourth 4", "five fifth 5", "six sixth 6", "seven seventh 7", "eight eighth 8", "nine ninth 9")
 
 
 def meant(kind, heard):
-    """Your own words say approve / end, as whole words, and aren't a "don't", a "wait" or a question."""
+    """Your own words say it (end), as whole words, and aren't a "don't", a "wait" or a question."""
     h = _plain(heard)
     return bool(re.search(MEANT[kind], h)) and not re.search(UNSURE, h)
+
+
+APPROVE = "approve approved allow accept permit grant".split()
+AGREE = APPROVE + "yes yeah yep ok okay sure go ahead run proceed confirm do".split()
+FILLER = "it that this the one please now thanks thank you for can i we in to chat request command and go ahead do run let him her them just".split()
+
+
+def approves(heard, name, is_open):
+    """All you said is an approval: every word of it approves, names this chat, or is filler. "Yes but first check it",
+    "okay what does it do" and "it was approved before" aren't. A chat that isn't open needs "approve" or "allow"."""
+    said = re.findall(r"[^\W_]+", _plain(heard))
+    names = re.findall(r"[^\W_]+", name.lower())
+    ours = lambda w: w in AGREE or w in FILLER or any(difflib.SequenceMatcher(None, w, n).ratio() >= 0.8 for n in names)
+    key = {"yes", "yeah", "yep", "ok", "okay", "sure", "ahead", "run", "proceed", "confirm", "do", *APPROVE} if is_open else set(APPROVE)
+    return bool(set(said) & key) and "?" not in heard and all(ours(w) for w in said)
 
 
 def picked(option, labels, heard):
@@ -148,7 +161,8 @@ LIMITS = r"\b(?:not|never|except|only|without|unless|until)\b"
 
 
 def _plain(t):
-    return t.lower().replace("’", "'").replace("n't", " not").replace("cannot", "can not")
+    t = t.lower().replace("’", "'").replace("n't", " not").replace("cannot", "can not")
+    return re.sub(r"\b(do|does|did|ca|wo|is|are|was|should|would|could)nt\b", r"\1 not", t)  # speech drops the apostrophe
 
 
 def lost_limit(text, heard):
@@ -276,8 +290,8 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
                "post": {"path": "api/voice/end", "body": {"sid": sid, "view": view(s)}}}
         return _go(out, f"Ending {name}.", warn=busy.strip(), here=True) if sounds("end") else out
     if do in ("approve", "deny", "choose"):
-        out = _answer(do, d.get("option"), s, sid, name, look(s))
-        if not trust or not out["confirm"] or (do == "approve" and not sounds("approve" if sid == open_sid else "approve that")):
+        out = asks = _answer(do, d.get("option"), s, sid, name, look(s))
+        if not trust or not out["confirm"] or (do == "approve" and not approves(heard, name, sid == open_sid)):
             return out
         if do == "choose":
             pt = s.get("pending_tool") or {}
@@ -285,7 +299,12 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
             if not picked(d["option"], labels, heard):
                 return out
         line = out["confirm"].replace("Allow this in ", "Allowing in ", 1).replace("Say no to this in ", "Saying no in ", 1).replace("Pick ", "Picking ", 1)
-        return _go(out, line.replace(f"in {name}? ", f"in {name}: ", 1).rstrip("?.") + ".")
+        out = _go(out, line.replace(f"in {name}? ", f"in {name}: ", 1).rstrip("?.") + ".")
+        if do == "approve":  # you hear all of it, and have time to stop it. Commands are read slowly: a long one asks
+            if len(out["say"]) > 130:
+                return asks
+            out["wait"] = round(len(out["say"]) / 10 + 3, 1)
+        return out
     # send
     if s.get("state") == "approval":
         return _say("ask", f"{name} is waiting for an approval first. Approve it, or say no?", sid)

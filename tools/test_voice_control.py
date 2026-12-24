@@ -177,6 +177,14 @@ for h in ("Approve it.", "allow the api one"):
 for h in ("yes", "okay go ahead"):                                               # only for the chat you have open
     assert go(h, {"do": "approve", "chat": "c2"}, trust=True)["confirm"], h
     assert not go(h, {"do": "approve", "chat": "c2"}, trust=True, open_sid=B)["confirm"], h
+for h in ("dont allow it", "deny it, okay?", "reject it, sure", "sure, skip it", "yes but first check it", "okay what does it do", "okay tell docs to run it",
+          "it was approved before", "Approve it?", "approve it after the tests", "yes to docs", "the one", "", "please"):
+    assert not v.approves(h, "api-server", True) and not v.approves(h, "api-server", False), h
+for h in ("Yes.", "yes, go ahead", "okay run it", "approve it please", "Sure, do it", "allow the api one", "approve the API server request"):
+    assert v.approves(h, "api-server", True), h
+long = {**PERM, "what": "Run: " + "x" * 140}
+assert "x" * 140 in go("approve it", {"do": "approve", "chat": "c2"}, trust=True, look=lambda s: long)["confirm"]  # too long for the countdown
+assert v.meant("end", "dont end it") is False
 assert go("don't end docs", {"do": "end", "chat": "c3"}, trust=True)["confirm"] and go("docs is trending", {"do": "end", "chat": "c3"}, trust=True)["confirm"]
 assert v.picked(2, ["Blue", "Red"], "red") and v.picked(2, ["Blue", "Red"], "the second one") and v.picked(2, ["Blue", "Red"], "number two")
 assert not v.picked(1, ["Blue", "Red"], "red") and not v.picked(2, ["Blue", "Red"], "not red") and not v.picked(1, ["Blue", "Red"], "whatever you think")

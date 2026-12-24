@@ -59,3 +59,4 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - Voice history while a chat waits for an approval: ask "what is it asking?"; the answer is spoken but the history shows "(not saved...)".
 - Voice history: "Copy Latest" and "Copy All" paste as plain text, oldest first; a question left unanswered shows "No answer within 90 seconds".
 - Voice with `voice_trust` on: "new chat in <folder>, <message>" and "tell <chat> <message>" go ahead by themselves after saying so; Escape or holding the key again stops them. So do ending chats and approvals (the exact command is read out). It asks when you didn't name the chat or folder, when words were added or a "don't" was lost, and for a bare "yes" to something risky in another chat.
+- Voice approval: "yes but first check it", "okay what does it do" and "dont allow it" never approve; a command too long for the countdown is read out and waits for a yes.
