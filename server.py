@@ -905,6 +905,17 @@ def _shorten(t, most=400):
     return t if len(t) <= most else f"(LONG, {len(t)} characters: read all of it in the chat) {t[:most]}…"
 
 
+def _box_shows(call, box, cwd):
+    """Is this tool call surely the one in the permission box? Tools we don't know: no, then the box's own text is used."""
+    name, inp = call
+    tight = lambda t: re.sub(r"\s+", "", str(t or ""))
+    if name == "Bash":
+        return box["kind"] == "Bash command" and tight(inp.get("command")) == tight(box["body"])
+    kinds, path = {"Write": ("Create file", "Overwrite file"), "Edit": ("Edit file",)}.get(name, ()), str(inp.get("file_path") or "")
+    return bool(box["kind"] in kinds and path and box["shown"]
+                and os.path.normpath(os.path.join(os.path.expanduser(cwd), box["shown"][0])) == os.path.normpath(path))
+
+
 def _asked_for(s, pt):
     """The request a Claude Code chat waits on, as `pending_tool`. The transcript can be behind: it may still hold the
     request before, or several at once. So its text counts only when one call is open and the screen shows that one;
@@ -915,10 +926,7 @@ def _asked_for(s, pt):
     text = providers.screen_text(s["tty"], lines=60, max_age=1.5) if TTY_RE.match(s.get("tty") or "") else ""
     menu, box = providers.screen_menu(text), voicectl.prompt_box(text)
     one = calls[0] if len(calls) == 1 else None
-    tight = lambda t: re.sub(r"\s+", "", t)
-    if one and one[0] == "Bash" and box and not (box["kind"] == "Bash command" and tight(str(one[1].get("command") or "")) == tight(box["body"])):
-        one = None
-    elif one and one[0] != "Bash" and box and box["kind"] == "Bash command":
+    if one and not (_box_shows(one, box, s.get("cwd") or "") if box else one[0] == "ExitPlanMode"):  # a plan has no box
         one = None
     about = pt.get("brief", "") if one else ""
     if one:
@@ -935,6 +943,12 @@ def _asked_for(s, pt):
         return {"name": "menu", "brief": brief, "about": about, "screen_menu": {**menu, "question": f"{brief} · {menu['question']}"}}
     return {"id": pt.get("id", "") if one else "", "name": name, "brief": brief, "about": about, "options": options,
             "second": next(iter([o for o in options if _yes_and_more(o)]), "")}  # what the middle button really does; "" = no such option
+
+
+def _type_no(sid, s, index, same):
+    """No, by its number: that needs no key press in front, so it works from any app and on a locked Mac. The Enter
+    after it in Terminal finds an empty input box: a No ends the step, with the other requests in it."""
+    return press_key(sid, str(index + 1)) if same(providers.screen_text(s.get("tty") or "", lines=60, max_age=0)) else "changed"
 
 
 def answer_key(sid, key, seen=""):
@@ -956,16 +970,28 @@ def answer_key(sid, key, seen=""):
     at = [i for i, o in enumerate(options) if fits(o)]
     if len(at) != 1:
         return "that option isn't on its screen, so nothing was pressed. Answer it in the chat"
-    if key == "3":
-        return press_key(sid, str(at[0] + 1))
-    # Yes: only Enter on the highlighted option. A typed "1" is followed by an Enter, which could say yes to the next request
+    # Yes: only Enter on the highlighted option, with the same box still up. In Terminal an Enter follows a typed
+    # number, which could say yes to the next request
     was = voicectl.prompt_box(text)
-    r = screen_choose(sid, at[0], still=lambda now: voicectl.prompt_box(now) == was)
+    if not was and key != "3":
+        return "couldn't read the whole request on its screen, so nothing was pressed. Answer it in the chat"
+    same = lambda now: voicectl.prompt_box(now) == was and [o.strip() for o in (providers.screen_menu(now) or {}).get("options") or []] == options
+    if key == "3":
+        return _type_no(sid, s, at[0], same)
+    r = screen_choose(sid, at[0], still=same)
     return "ok" if r.get("ok") else r.get("error") or "not answered"
 
 
 def answer_menu(sid, index, seen=""):
-    return screen_choose(sid, index) if _still_asked(sid, seen) else {"ok": False, "error": "changed"}
+    s = _session_of(sid) or {}
+    if not seen or os.name == "nt" or not TTY_RE.match(s.get("tty") or ""):
+        return screen_choose(sid, index) if _still_asked(sid, seen) else {"ok": False, "error": "changed"}
+    # the screen as it is now, compared with what was shown; and it has to stay that way until Enter
+    look = lambda text: (voicectl.prompt_box(text), *[(providers.screen_menu(text) or {}).get(k) for k in ("question", "options")])
+    was = look(providers.screen_text(s["tty"], lines=60, max_age=0))
+    if not _still_asked(sid, seen):
+        return {"ok": False, "error": "changed"}
+    return screen_choose(sid, index, still=lambda text: look(text) == was)
 
 
 VOICE = voicectl.Claude()
@@ -1018,8 +1044,11 @@ def voice_answer(sid, do, seen):
     p = _permission(s) if s and s.get("state") == "approval" else None
     if not p or not seen or p["print"] != seen or do not in ("approve", "deny") or (do == "approve" and not p["what"]):
         return {"ok": False, "error": "changed"}
-    return screen_choose(s["session_id"], p["yes"] if do == "approve" else p["no"],
-                         still=lambda text: (_permission(s, text) or {}).get("print") == seen)
+    same = lambda text: (_permission(s, text) or {}).get("print") == seen
+    if do == "deny":
+        res = _type_no(s["session_id"], s, p["no"], same)
+        return {"ok": res == "ok", "error": None if res == "ok" else res}
+    return screen_choose(s["session_id"], p["yes"], still=same)
 
 
 def voice_decide(heard, open_sid, asked):
@@ -1226,7 +1255,7 @@ def _sessions_uncached():
         # read it from the screen instead
         screen_q = None
         if state == "approval" and not (tr.get("pending_tool") or {}).get("name") and TTY_RE.match(tty or ""):
-            screen_q = _asked_for({"session_id": sid, "tty": tty}, {}) if voicectl.prompt_box(providers.screen_text(tty, lines=60, max_age=1.5)) else _menu_on(tty)
+            screen_q = _asked_for({"session_id": sid, "tty": tty, "cwd": s.get("cwd", "")}, {}) if voicectl.prompt_box(providers.screen_text(tty, lines=60, max_age=1.5)) else _menu_on(tty)
         # a menu Claude Code drew itself (/model, /resume, /config...): its options become buttons
         screen_m = None
         if state not in ("working", "approval") and TTY_RE.match(tty or ""):
@@ -1707,7 +1736,21 @@ def press_keys(sid, key):
           end try
         end repeat
       end tell
-      delay 0.25
+      -- only once Terminal really is in front (not from another full-screen app): the key goes to whatever is
+      set nowApp to ""
+      repeat 24 times
+        delay 0.05
+        tell application "System Events" to set nowApp to name of first application process whose frontmost is true
+        if nowApp is "Terminal" then exit repeat
+      end repeat
+      if nowApp is "Terminal" then  -- and this tab, not another Terminal window
+        tell application "Terminal" to if tty of selected tab of front window is not (item 1 of argv) then set nowApp to ""
+      end if
+      if nowApp is not "Terminal" then
+        tell application prevApp to activate
+        return "not in front"
+      end if
+      delay 0.15
       tell application "System Events" to {press}
       delay 0.1
       if prevApp is not "Terminal" then tell application prevApp to activate
@@ -1717,6 +1760,8 @@ def press_keys(sid, key):
         r = subprocess.run(["osascript", "-e", script, s["tty"]], capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "the Mac didn't respond"}
+    if r.stdout.strip() == "not in front":
+        return {"ok": False, "error": "Terminal didn't come to the front, so no key was pressed. Answer it in its tab"}
     if r.stdout.strip() != "ok":
         err = r.stderr.strip()
         if "assistive" in err or "-1719" in err or "not allowed" in err:

@@ -246,9 +246,10 @@ print("voice send: ok")
 shown, did = [box()], []
 server.providers.screen_text = lambda tty, lines=120, which="contents", max_age=1.0: shown[0]
 server._open_calls = lambda sid: [("Bash", {"command": PUSHES})]
+server.press_key = lambda sid, key: did.append(key) or "ok"
 server.screen_choose = lambda sid, i, still=None: did.append(i) or {"ok": True}
 now[0] = {**api, "agent": "claude-code", "tty": "/dev/ttys999"}
-assert server.voice_answer(B, "approve", PERM["print"])["ok"] and server.voice_answer(B, "deny", PERM["print"])["ok"] and did == [0, 3]
+assert server.voice_answer(B, "approve", PERM["print"])["ok"] and server.voice_answer(B, "deny", PERM["print"])["ok"] and did == [0, "4"]
 shown[0] = box(body="rm -rf build")
 assert server.voice_answer(B, "approve", PERM["print"])["error"] == "changed" and server.voice_answer(B, "deny", "")["error"] == "changed" and len(did) == 2
 # the apps' No button sends 3, whatever number No has
@@ -275,8 +276,10 @@ def screens(*seq):
 tmuxctl.keys = lambda tty, *names: pressed.extend(names) or True
 screens(box(), box()); assert server.voice_answer(B, "approve", PERM["print"])["ok"] and pressed == ["enter"], pressed
 pressed.clear(); screens(box(), wipe); assert server.voice_answer(B, "approve", PERM["print"])["error"] == "changed" and pressed == []
-screens(box(), box(), moved(wipe, 3)); assert server.voice_answer(B, "deny", PERM["print"])["error"] == "changed" and "enter" not in pressed
-pressed.clear(); screens(box(), box(), moved(box(), 3)); assert server.voice_answer(B, "deny", PERM["print"])["ok"] and pressed == ["down"] * 3 + ["enter"], pressed
+typed = []
+server.press_key = lambda sid, key: typed.append(key) or "ok"
+screens(box(), wipe); assert server.voice_answer(B, "deny", PERM["print"])["error"] == "changed" and typed == []
+screens(box(), box()); assert server.voice_answer(B, "deny", PERM["print"])["ok"] and typed == ["4"]
 print("a prompt swapped at the last moment: ok")
 
 # is the last reply everything the agent said since your message? A warning further up has to count
@@ -316,7 +319,7 @@ calls = []
 server._open_calls = lambda sid: calls
 bash = lambda c, d="List files": ("Bash", {"command": c, "description": d})
 OLD = {"id": "t0", "name": "Write", "brief": "Write: /w/old.txt"}
-ask = lambda pt=None: server._asked_for({"session_id": B, "tty": "/dev/ttys999"}, pt or {"id": "t1", "name": "Bash", "brief": "Bash: List files"})
+ask = lambda pt=None: server._asked_for({"session_id": B, "tty": "/dev/ttys999", "cwd": "/w"}, pt or {"id": "t1", "name": "Bash", "brief": "Bash: List files"})
 shown[0], calls[:] = box(), [bash(PUSHES)]
 r = ask()
 assert r["brief"] == PUSHES and r["about"] == "Bash: List files" and r["options"][3] == "No" and "again" in r["second"], r     # not "List files"
@@ -337,6 +340,17 @@ shown[0], calls[:] = box(body=long), [bash(long)]
 assert ask()["brief"].startswith("(LONG, 905 characters")
 calls[:], shown[0] = [bash("a\nb")], box(body="a\nb")
 assert ask()["brief"] == "a ⏎ b"
+edit = lambda f: ("Edit", {"file_path": f})
+shown[0] = box("Edit file", "src/b.py", "1 +x", "Do you want to make this edit to b.py?", ("Yes", "Yes, accept edits", "No"))
+for known in ([edit("/w/a.py")], [edit("/w/b.py")], [("mcp__x__y", {"path": "a"})], [edit("/w/a.py"), edit("/w/src/b.py")]):
+    calls[:] = known
+    assert ask()["brief"].startswith("Edit file: src/b.py") and "a.py" not in ask()["brief"], (known, ask())  # the file on screen
+calls[:] = [edit("/w/src/b.py")]
+assert ask()["brief"] == "Edit: /w/src/b.py" and ask()["id"] == "t1", ask()
+calls[:], shown[0] = [bash(PUSHES)], "\n".join(box().split("\n")[5:])                # the top of the box has scrolled away
+assert "Can't tell" in ask()["brief"]
+now[0], n = {**api, "agent": "claude-code", "tty": "/dev/ttys999"}, len(did)
+assert "nothing was pressed" in server.answer_key(B, "1") and len(did) == n
 calls[:], shown[0] = [bash("x"), bash("y")], "nothing readable"
 assert "Can't tell" in ask()["brief"]
 calls[:], shown[0] = [("ExitPlanMode", {"plan": "Tidy up"})], "\n".join([" Would you like to proceed?", "", " ❯ 1. Yes, and use auto mode", "   2. Yes, approve edits by hand", "   3. No, keep planning", "", " esc to cancel"])
@@ -363,3 +377,20 @@ with tempfile.TemporaryDirectory() as d:
     server.add_event({"session_id": B, "cwd": "/w", "pending_tool": {"name": "Bash command", "brief": "curl -H token", "about": ""}}, "approval")
     assert "token" not in open(server.EVENTS_FILE).read() and "Fetch" in open(server.EVENTS_FILE).read()
 print("approval buttons show and answer the real request: ok")
+
+# No and menu choices are looked at again right before Enter, like Yes
+server.screen_choose = server._tmux_screen_choose
+server._open_calls = lambda sid: [("Bash", {"command": PUSHES})]
+now[0] = {**api, "agent": "claude-code", "tty": "/dev/ttys999"}
+typed.clear()
+server.press_key = lambda sid, key: typed.append(key) or "ok"
+screens(box()); assert server.answer_key(B, "3") == "ok" and typed == ["4"]
+screens(box(), wipe); assert server.answer_key(B, "3") == "changed" and typed == ["4"]
+plan = "\n".join([" Would you like to proceed?", "", " ❯ 1. Yes, and use auto mode", "   2. Yes, approve edits by hand", "   3. No, keep planning", "", " esc to cancel"])
+other = plan.replace("approve edits by hand", "delete everything")
+now[0] = {**now[0], "pending_tool": {"name": "menu", "brief": "", "screen_menu": server.providers.screen_menu(plan)}}
+seen = p(now[0])
+pressed.clear(); screens(plan, plan, moved(plan, 1)); assert server.answer_menu(B, 1, seen)["ok"] and pressed == ["down", "enter"], pressed
+pressed.clear(); screens(plan, plan, moved(other, 1)); assert server.answer_menu(B, 1, seen)["error"] == "changed" and "enter" not in pressed
+pressed.clear(); screens(plan, other); assert server.answer_menu(B, 0, seen)["error"] == "changed" and pressed == []
+print("No and menu choices are checked right before Enter: ok")
