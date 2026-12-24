@@ -721,6 +721,7 @@ def _scan(lines, info):
                 if t:
                     paras = [x.strip() for x in re.split(r"\n\s*\n", t) if x.strip() and not x.strip().startswith("```")]
                     info["last_reply"] = (paras[-1] if paras else t)[-300:]
+                    info["reply_whole"] = info["last_reply"] == t  # nothing before it was left out
                     info["choices"] = parse_choices(t)
         elif e.get("type") == "user" and not e.get("isMeta") and not info["last_prompt"]:
             t = _text_of(msg.get("content")).strip()
@@ -932,8 +933,8 @@ def _open_calls(sid):
 
 def _permission(s, text=None):
     """The permission prompt on a Claude Code chat's screen right now (voicectl.permission), or None."""
-    if s.get("agent") != "claude-code" or not TTY_RE.match(s.get("tty") or ""):
-        return None
+    if os.name == "nt" or s.get("agent") != "claude-code" or not TTY_RE.match(s.get("tty") or ""):
+        return None  # Windows: its menu keys go in one burst, without a last look before Enter
     if text is None:
         text = providers.screen_text(s["tty"], lines=60, max_age=0)
     return voicectl.permission(text, providers.screen_menu(text), _open_calls(s["session_id"]), os.path.expanduser(s.get("cwd") or ""))
