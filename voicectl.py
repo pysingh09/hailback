@@ -133,13 +133,16 @@ def meant(kind, heard):
 
 APPROVE = "approve approved allow accept permit grant".split()
 AGREE = APPROVE + "yes yeah yep ok okay sure go ahead run proceed confirm do".split()
-FILLER = "it that this the one please now thanks thank you for can i we in to chat request command and go ahead do run let him her them just".split()
+FILLER = "it that this the one please now thanks thank you for can in to chat request command and go ahead do run let him her them just".split()
 
 
 def approves(heard, name, is_open):
     """All you said is an approval: every word of it approves, names this chat, or is filler. "Yes but first check it",
     "okay what does it do" and "it was approved before" aren't. A chat that isn't open needs "approve" or "allow"."""
-    said = re.findall(r"[^\W_]+", _plain(heard))
+    h = _plain(heard)
+    if re.search(UNSURE, h) or re.match(r"\W*(?:can|could|do|may|must|might)\s+(?:i|we)\b", h):
+        return False  # before the chat's name is looked at: a chat may be called "No-code site"
+    said = re.findall(r"[^\W_]+", h)
     names = re.findall(r"[^\W_]+", name.lower())
     ours = lambda w: w in AGREE or w in FILLER or any(difflib.SequenceMatcher(None, w, n).ratio() >= 0.8 for n in names)
     key = {"yes", "yeah", "yep", "ok", "okay", "sure", "ahead", "run", "proceed", "confirm", "do", *APPROVE} if is_open else set(APPROVE)

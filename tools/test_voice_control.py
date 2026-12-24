@@ -182,6 +182,11 @@ for h in ("dont allow it", "deny it, okay?", "reject it, sure", "sure, skip it",
     assert not v.approves(h, "api-server", True) and not v.approves(h, "api-server", False), h
 for h in ("Yes.", "yes, go ahead", "okay run it", "approve it please", "Sure, do it", "allow the api one", "approve the API server request"):
     assert v.approves(h, "api-server", True), h
+for name, h in (("No-code site", "don't run it"), ("No-code site", "dont allow it"), ("No-code site", "no, do it"), ("Wait list page", "wait, ok"),
+                ("Stop button fix", "stop, okay"), ("Cancel order flow", "cancel it, ok"), ("docs", "can I run it"), ("docs", "can I approve that"),
+                ("docs", "do I allow it"), ("docs", "do we run this")):
+    assert not v.approves(h, name, True) and not v.approves(h, name, False), (name, h)
+assert v.approves("can you approve it", "docs", False) and v.approves("approve the no-code one", "No-code site", False) is False  # unsure: asks
 long = {**PERM, "what": "Run: " + "x" * 140}
 assert "x" * 140 in go("approve it", {"do": "approve", "chat": "c2"}, trust=True, look=lambda s: long)["confirm"]  # too long for the countdown
 assert v.meant("end", "dont end it") is False
