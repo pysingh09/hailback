@@ -1054,10 +1054,22 @@ def voice_answer(sid, do, seen):
 def voice_decide(heard, open_sid, asked):
     ss = [s for s in sessions() if s.get("agent") != "shell" and not s.get("archived")]
     t0 = time.time()
-    d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission)
+    d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission,
+                        folders=[f["path"] for f in trusted_folders()[:30]])
     # what was decided and how long it took, never the words
     _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
     return d
+
+
+def voice_end(sid, seen):
+    """End the chat you said yes to, unless something happened in it since you were asked."""
+    invalidate_sessions()
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    if not seen or voicectl.view(s) != seen:
+        return {"ok": False, "error": "changed"}
+    return end_session(s["session_id"])
 
 
 def voice_send(sid, text, seen):
@@ -4191,6 +4203,8 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps(voicectl.brief(cur, VOICE, _voice_recent, _permission) if cur else voicectl._say("ask", "That chat is gone.")))
             if self.path == "/api/voice/answer":
                 return self._send(200, json.dumps(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or ""))))
+            if self.path == "/api/voice/end":
+                return self._send(200, json.dumps(voice_end(str(body.get("sid", "")), str(body.get("view") or ""))))
             if self.path == "/api/voice/send":
                 return self._send(200, json.dumps(voice_send(str(body.get("sid", "")), str(body.get("text", "")), str(body.get("view", "")))))
         if self.path == "/api/mark":

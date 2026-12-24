@@ -140,6 +140,21 @@ assert "deploy" in r["confirm"], r
 assert v.added_words("Verify on the live site first.", "ask it to verify on the life side fast") == []  # fixed, not added
 assert nothing(go("tell api blue", {"do": "send", "chat": "c2", "text": "blue"}))                                # an approval is open there
 
+# ending: always asks, names the chat and says what is lost; starting: a known folder, and its first message read out
+r = go("close docs", {"do": "end", "chat": "c3"}, trust=True)
+assert r["confirm"].startswith("End the chat docs, in docs in code?") and "still working" in r["confirm"], r
+assert r["post"] == {"path": "api/voice/end", "body": {"sid": C, "view": v.view(docs)}}
+assert "background" in go("end it", {"do": "end", "chat": "c1"}, ss=[{**shop, "background_job": True}])["confirm"]
+assert nothing(go("end it", {"do": "end", "chat": None})) and nothing(go("end all", {"do": "end", "chat": "c9"}))
+assert go("sure thing", {"do": "yes"}, asked=r)["confirm"].startswith("Yes or no?")
+PLACES = ["~/code/shop", "~"]
+r = go("new chat in shop, fix the header", {"do": "new", "folder": "f1", "text": "fix the header"}, folders=PLACES, trust=True)
+assert r["confirm"] == "Start a new Claude chat in shop in code, and tell it: “fix the header”?", r
+assert r["post"] == {"path": "api/new", "body": {"path": "~/code/shop", "prompt": "fix the header", "agent": "claude-code", "terminal_tab": False}}
+assert go("new chat", {"do": "new", "folder": None}, folders=PLACES)["post"]["body"]["path"] == "~/code/storefront"  # the open chat's
+assert "home folder" in go("new chat at home", {"do": "new", "folder": "f2"}, folders=PLACES)["confirm"]
+assert nothing(go("new chat in x", {"do": "new", "folder": "/etc"}, folders=PLACES)) and nothing(go("new chat", {"do": "new"}, open_sid=""))
+
 # approving: our words, the exact request, never without a yes, never "don't ask again"
 r = go("approve it", {"do": "approve", "chat": "c2", "text": "it only runs tests"}, trust=True)
 assert "git push origin main" in r["confirm"] and "tests" not in r["confirm"]
@@ -240,6 +255,15 @@ now[0] = api
 assert not server.voice_send(B, "1", v.view(api))["ok"] and len(sent) == 2  # never typed into an open approval
 now[0] = None
 assert not server.voice_send(A, "blue", "x")["ok"]
+ended = []
+real_end, server.end_session = server.end_session, lambda sid: ended.append(sid) or {"ok": True}
+now[0] = shop
+assert server.voice_end(A, v.view(shop))["ok"] and ended == [A]
+now[0] = {**shop, "state": "working"}                                            # it started on something since you were asked
+assert server.voice_end(A, v.view(shop))["error"] == "changed" and server.voice_end(A, "")["error"] == "changed" and ended == [A]
+now[0] = None
+assert not server.voice_end(A, v.view(shop))["ok"] and ended == [A]
+server.end_session = real_end
 print("voice send: ok")
 
 # answering what was read out: only while exactly that is on screen, and "No" is found by its word

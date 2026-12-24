@@ -391,6 +391,19 @@ final class Store: ObservableObject {
         }
     }
 
+    /// A chat started by voice: shows it once it's listed, unless you open another one first.
+    func openWhenListed(tty: String) {
+        let was = selected
+        Task {
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if selected != was { return }
+                refresh()
+                if let s = sessions.first(where: { $0.tty == tty }) { selected = s.id; return }
+            }
+        }
+    }
+
     /// Uploads files you pick and types their paths into the open terminal (no Enter), like the web app's paperclip.
     func attach() {
         let panel = NSOpenPanel()
