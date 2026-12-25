@@ -204,10 +204,10 @@ assert v.picked(2, ["Blue", "Red"], "red") and v.picked(2, ["Blue", "Red"], "the
 assert not v.picked(1, ["Blue", "Red"], "red") and not v.picked(2, ["Blue", "Red"], "not red") and not v.picked(1, ["Blue", "Red"], "whatever you think")
 
 # not sure: a chat or folder you didn't name, or a message that lost its "don't"
-assert go("write about winter", {"do": "send", "chat": "c3", "text": "write about winter"}, trust=True)["confirm"]
+assert go("write about winter", {"do": "send", "chat": "c3", "text": "write about winter"}, trust=True)["wait"] == 3.0  # which chat is a guess: time to stop it
 assert "don't deploy" in go("tell docs to check it but don't deploy", {"do": "send", "chat": "c3", "text": "check it"}, trust=True)["text"]
 assert not go("tell docs do not deploy", {"do": "send", "chat": "c3", "text": "don't deploy"}, trust=True)["confirm"]
-assert go("new chat please", {"do": "new", "folder": "f1"}, folders=PLACES, trust=True)["confirm"]
+assert go("new chat please", {"do": "new", "folder": "f1"}, folders=PLACES, trust=True)["wait"] >= 3
 assert v.named(["blog drafts", "shop api"], "tell the blogs one") == 0 and v.named(["shop api", "shop web"], "the shop") is None and v.named(["shop", "api"], "stop the api one") == 1 and v.named([], "x") is None
 
 # several at once: only finished ones, all named, and a yes covers exactly those
@@ -613,8 +613,8 @@ print("open microphone approvals: ok")
 two = [{**shop, "session_id": A, "tab_title": "shop", "cwd": "~/code/shop", "state": "done"}, {**shop, "session_id": B, "tab_title": "blog", "cwd": "~/code/blog", "state": "done"}]
 _it = lambda p: '{"do":"send","chat":"c2","text":"no, keep them all"}'
 assert "wait" in v.decide("tell it no, keep them all", None, two, None, _it, trust=True, about=B)
-assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True, about=A)["confirm"]
-assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True)["confirm"]
+assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True, about=A)["wait"] == 3.0
+assert v.decide("tell it no, keep them all", None, two, None, _it, trust=True)["wait"] == 3.0
 assert v.decide("tell shop no, keep them all", None, two, None, _it, trust=True, about=B)["confirm"]
 print("it: ok")
 
@@ -655,6 +655,24 @@ for bad in (None, "x", [1, None], {"a": 1}, [{"me": 5}]):
     _c.fresh = True; assert v.decide("why", A, [shop], None, _c, tasks=bad, earlier=bad)["do"] == "answer"
 v.decide("why", A, [shop], None, _c); assert "PANEL" not in _c.p and "EARLIER" not in _c.p
 print("panel: ok")
+
+# a reply to what was just read aloud goes to the chat that said it, not to the open one
+_docs = {**shop, "session_id": "d" * 8, "tab_title": "docs", "state": "done"}; _two = [{**shop, "state": "done"}, _docs]
+_yes = lambda p: json.dumps({"do": "send", "chat": "c2", "text": "Yes, please. Let's do it.", "warn": ""})
+_said = [{"sid": "d" * 8, "text": "docs. Do you want me to build it?"}]
+_o = v.decide("Yes, please. Let's do it.", A, _two, None, _yes, trust=True, said=_said); assert _o["wait"] == 0 and _o["post"]["body"]["sid"] == "d" * 8, _o
+assert v.decide("Yes, please. Let's do it.", A, _two, None, _yes, trust=True)["wait"] == 3.0  # nothing was read out: a guess
+_c = _C(); v.decide("yes", A, _two, None, _c, said=_said); assert "READ ALOUD" in _c.p and '"c2"' in _c.p.split("READ ALOUD")[1]
+for bad in (None, "x", [1], [{"sid": 5}], [{"sid": "gone", "text": "x"}]):
+    v.decide("yes", A, _two, None, _c, said=bad); assert "READ ALOUD" not in _c.p
+print("read aloud: ok")
+
+# only what is serious asks: ending or stopping any chat goes ahead, a guess with a warning doesn't
+_d = lambda heard, **a: v.decide(heard, A, _two, None, lambda p: json.dumps({"chat": "c2", **a}), trust=True)
+assert _d("close that other one", do="end")["wait"] >= 3 and _d("what is the other one doing", do="end")["confirm"]
+assert _d("pay the invoice", do="send", text="pay the invoice", warn="Pays an invoice")["confirm"]
+assert v.decide("close that other one", A, _two, None, lambda p: '{"do":"end","chat":"c2"}')["confirm"]  # voice_trust off: always asks
+print("severity: ok")
 
 assert v.meant("end", "No worries, for now we can exit and close this chat") and not v.meant("end", "no, don't close this chat")
 _o = v.decide("open the shop and see what is pending", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"It asks about the footer."}')

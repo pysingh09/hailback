@@ -102,7 +102,7 @@ with what your open chats are about: names, folders, recent messages and what th
 
 | Config key | What it does |
 |---|---|
-| `voice_trust` | `true`: clear requests go ahead without a spoken yes, approvals included. Leave it out to be asked every time. Speech can be misheard, and an approval can run a command on your computer. |
+| `voice_trust` | `true`: your word is enough. Opening, sending, starting, stopping and ending go ahead, and you can stop them by talking, with **Escape** or **Stop**; approvals you clearly ask for do too, after they are read out. It asks only when a mistake would be serious (paying, deleting, publishing) and it isn't sure which chat you mean. Leave it out to be asked every time. Speech can be misheard, and an approval can run a command on your computer. |
 | `main_chat` | The folder where the main chat starts (default: your home folder) |
 
 ### Flag "needs you at the Mac"

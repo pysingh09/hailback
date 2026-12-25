@@ -189,7 +189,7 @@ final class Store: ObservableObject {
             guard let t = try? await HailbackAPI.shared.lastReply(s.id), !t.isEmpty else { return }
             // Claude's own line for listening (asked for by the hook) wins; else the opening and any question
             let spoken = full ? Speaker.withoutVoiceLine(t) : (Speaker.voiceLine(t) ?? Speaker.brief(t))
-            if toMe { await VoiceControl.shared.wake(); guard VoiceControl.shared.mainSaid(name + spoken) else { return } }
+            if toMe { await VoiceControl.shared.wake(); guard VoiceControl.shared.mainSaid(name + spoken, from: s.id) else { return } }
             else if Dictation.busy { return }  // the microphone opened meanwhile
             Speaker.shared.enqueue(name + spoken, id: s.id)
         }
@@ -260,7 +260,7 @@ final class Store: ObservableObject {
             if before == "working" && !s.working && s.state != "approval" { autoRead(s) }
             if before == "working" && s.state == "approval", VoiceControl.shared.awaits(s) {  // it goes on when you've answered
                 let t = "\(s.title) needs your approval."
-                Task { await VoiceControl.shared.wake(); if VoiceControl.shared.mainSaid(t) { Speaker.shared.enqueue(t, id: "voice") } }
+                Task { await VoiceControl.shared.wake(); if VoiceControl.shared.mainSaid(t, from: s.id) { Speaker.shared.enqueue(t, id: "voice") } }
             }
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
                 post(s, body: s.state == "approval" ? "Needs your approval" + (s.pending_tool?.brief.map { ": \($0)" } ?? "") : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))

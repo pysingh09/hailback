@@ -177,12 +177,19 @@ final class VoiceControl: ObservableObject {
         Task { try? await Task.sleep(for: .seconds(Self.cough)); if me == overTry, over != nil { LiveAudio.shared.resume() } }
     }
     static var cough = 1.6
+    private var going: [String: Any]?  // what the countdown is for
+    private var halted = false         // `pending` is something you talked over: "yes, do it" lets it go after all
+    /// You spoke while it said what it was about to do. It stops; whether that was a yes or a no is in what you say.
+    private func halt() {
+        guard var d = going, d["post"] is [String: Any] else { outcome("cancelled"); return }
+        going = nil; d["confirm"] = d["say"]; pending = (d, Date()); halted = true
+    }
     /// Words while it speaks: it stops, and what you say becomes your turn.
     private func cutIn(_ t: String) {
         let said = Self.words(t)
         guard !said.isEmpty, !saying.isSuperset(of: said) || ["stop", "wait", "no", "yes"].contains(said[0]) else { return }  // a bit of its own voice
         overText = t
-        if phase == .sending { turn += 1; HotKey.escape.unregister(); outcome("cancelled"); phase = .note }  // talking stops what was about to go
+        if phase == .sending { turn += 1; HotKey.escape.unregister(); halt(); phase = .note }  // talking stops what was about to go
         if Speaker.shared.speakingID != nil { Speaker.shared.stop() } else { next() }
     }
 
@@ -220,7 +227,7 @@ final class VoiceControl: ObservableObject {
         guard Self.on, !held else { return }
         heldAt = Date(); muted = false
         if phase == .listening, free, listener != nil { held = true; return }  // it's open already: release() says what this was
-        if phase == .sending { outcome("cancelled") }  // talking again stops what was about to go
+        if phase == .sending { halt() }  // talking again stops what was about to go
         if phase == .idle { startEmpty() }
         held = true; listen(free: false)
     }
@@ -313,7 +320,7 @@ final class VoiceControl: ObservableObject {
         Task {
             try? await Task.sleep(for: .seconds(Self.settle))
             guard me == turn, doing == 0, !held, phase == .note || phase == .question, Speaker.shared.speakingID == nil else { return }
-            if phase == .note, let t = later { later = nil; if mainSaid(t) { Speaker.shared.speak(t, id: "voice") }; return }
+            if phase == .note, let t = later { let from = laterReads; later = nil; laterReads = []; if mainSaid(t, from) { Speaker.shared.speak(t, id: "voice") }; return }
             guard talking, live, !muted else { return }
             guard !Self.locked else { talking = false; return }
             listen(free: true)
@@ -336,7 +343,7 @@ final class VoiceControl: ObservableObject {
     /// Dragging the avatar, Escape, or turning it off: nothing is sent.
     func cancel() {
         if pending != nil || phase == .sending { outcome("cancelled") }
-        turn += 1; held = false; talking = false; free = false; muted = false; nudged = false; strikes = 0; later = nil; pending = nil; endWalk()
+        turn += 1; held = false; talking = false; free = false; muted = false; nudged = false; strikes = 0; later = nil; laterReads = []; pending = nil; halted = false; endWalk()
         listener?.cancel(); listener = nil
         Dictation.busy = false
         HotKey.escape.unregister()
@@ -357,8 +364,9 @@ final class VoiceControl: ObservableObject {
             guard !text.isEmpty else { if open { message = ""; rest(); return }; talking = false; note("I didn't hear anything"); return }
             var asked: [String: Any]?
             if let p = pending, Date().timeIntervalSince(p.at) < Self.answerWithin { asked = p.decision }
-            let was = pending; pending = nil
+            let was = pending, wasHalted = halted; pending = nil; halted = false
             var body: [String: Any] = ["heard": text, "open": store?.selected ?? "", "keep": Self.keep, "open_mic": open, "tasks": onPanel,
+                                       "said": reads.filter { Date().timeIntervalSince($0.at) < 300 }.map { ["sid": $0.sid, "text": String($0.text.suffix(500))] },
                                        "earlier": rounds.map { ["me": String($0.me.prefix(300)), "it": String($0.it.prefix(300))] }]
             if let asked { body["asked"] = asked }
             guard let d = try? await HailbackAPI.shared.post("api/voice/decide", body) else {
@@ -368,11 +376,15 @@ final class VoiceControl: ObservableObject {
             guard me == turn else { return }
             if d["ignored"] as? Bool == true {  // other people, or a TV: as if it wasn't said
                 if let b = before { rounds = b.rounds; heard = b.heard; message = b.message; answer = b.answer } else { heard = "" }
-                pending = was; strikes += 1
+                pending = was; halted = wasHalted; strikes += 1
                 if strikes < 3, talking { listen(free: true) } else { rest() }
                 return
             }
-            strikes = 0; nudged = false; carryOut(d, me)
+            strikes = 0; nudged = false
+            let act = d["do"] as? String ?? "none"
+            if wasHalted, was != nil, act != "run" { outcome("cancelled") }
+            if ["send", "main", "new", "end", "bye"].contains(act) { reads = [] }  // answered, or on to something else
+            carryOut(d, me)
         }
     }
 
@@ -389,7 +401,7 @@ final class VoiceControl: ObservableObject {
         }
         if let wait = d["wait"] as? Double {  // it goes ahead by itself: this long to stop it
             let words = d["text"] as? String ?? ""  // the exact message, on the panel
-            phase = .sending; message = text + (words.isEmpty ? "" : "\n“\(words)”"); VoicePanel.shared.show()
+            going = d; phase = .sending; message = text + (words.isEmpty ? "" : "\n“\(words)”"); VoicePanel.shared.show()
             Speaker.shared.speak(text, id: "voice")
             HotKey.escape.onPress = { [weak self] in Speaker.shared.stop(); self?.cancel() }
             HotKey.escape.register()
@@ -516,10 +528,14 @@ final class VoiceControl: ObservableObject {
         heard = ""; message = ""; answer = ""; lastTalk = Date()
     }
     /// The main chat, or one this conversation waits for, finished: its spoken line joins the conversation. While you're talking it waits for its turn (false).
-    func mainSaid(_ text: String) -> Bool {
+    func mainSaid(_ text: String, from sid: String? = nil) -> Bool { mainSaid(text, [sid].compactMap { $0 }.map { ($0, text, Date()) }) }
+    /// What chats said aloud here lately: "yes, let's do it" is for the last one, whichever chat is open.
+    private var reads: [(sid: String, text: String, at: Date)] = [], laterReads: [(sid: String, text: String, at: Date)] = []
+    private func mainSaid(_ text: String, _ from: [(sid: String, text: String, at: Date)]) -> Bool {
         if phase == .listening, free, !spoke, pending == nil {  // open, but you hadn't said anything
             turn += 1; listener?.cancel(); listener = nil; free = false; Dictation.busy = false
-        } else if phase != .idle && phase != .note { later = [later, text].compactMap { $0 }.joined(separator: " "); return false }
+        } else if phase != .idle && phase != .note { later = [later, text].compactMap { $0 }.joined(separator: " "); laterReads += from; return false }
+        reads = (reads + from.map { ($0.sid, $0.text, Date()) }).suffix(3)
         holding = false
         if phase == .idle { startEmpty() } else if message != text { keepRound() }
         answer = text; note(text, 12)

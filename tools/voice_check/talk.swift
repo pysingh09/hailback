@@ -124,10 +124,11 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         v.look(); check(v.jobs.count == 1 && v.jobs[0].name == "shop" && v.jobs[0].text == "X" && v.jobs[0].state == .running, "what you asked for is listed: \(v.jobs.map(\.state))")
         st.sessions[0].needsApproval = true; v.look(); check(v.jobs[0].state == .needsYou, "it shows that it needs you"); st.sessions[0].needsApproval = false; VoiceControl.doneFor = 0.4
         st.sessions[0].working = false
-        check(v.finished(st.sessions[0]) && v.mainSaid("shop. The header is blue."), "the answer comes into the conversation"); Speaker.shared.speak("shop. The header is blue.", id: "s1")
+        check(v.finished(st.sessions[0]) && v.mainSaid("shop. The header is blue.", from: "s1"), "the answer comes into the conversation"); Speaker.shared.speak("shop. The header is blue.", id: "s1")
         check(v.jobs.first?.state == .done, "done, and then it goes"); await until(2) { v.jobs.isEmpty }; check(v.jobs.isEmpty, "gone")
         await until(9) { over() }; check(api.asked.count == 2 && over(), "and it listens again: \(api.asked.count)")
 
+        check(((api.asked.last?["said"] as? [[String: String]])?.last)?["sid"] == "s1", "who said it goes along with your reply: \(api.asked.last?["said"] ?? "")")
         st.sessions[0].working = false; fresh(["tell shop", ""]); await tap(); await until(9) { !st.read.isEmpty }
         check(st.read == ["s1"], "a chat too quick to be seen working: its answer is still read")
         st.sessions[0].working = true; fresh(["tell shop", "tell shop", ""]); await tap(); await until(9) { v.holding }
@@ -167,6 +168,11 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         api.answers["end it"] = ["do": "end", "say": "Ending shop.", "wait": 3.0, "post": ["path": "api/voice/end", "body": [String: Any]()]]
         fresh(["end it", "no wait", "that is all"]); await tap(); await until(9) { over() }
         check(api.did.isEmpty && api.asked.count == 3, "talking during the countdown stops what was about to happen: \(api.did)")
+
+        check((api.asked[1]["asked"] as? [String: Any])?["confirm"] as? String == "Ending shop." && api.outcomes.contains("cancelled"), "what you talked over is asked again with your words, and a no is a no: \(api.outcomes)")
+        api.answers["yes do it"] = ["do": "run", "say": "", "post": ["path": "api/voice/end", "body": [String: Any]()]]
+        api.outcomes = []; fresh(["end it", "yes do it", "that is all"]); await tap(); await until(9) { over() }
+        check(api.did.count == 1 && !api.outcomes.contains("cancelled"), "\"yes, do it\" during the countdown lets it go: \(api.did) \(api.outcomes)")
 
         api.answers["close it"] = ["do": "end", "say": "Ending shop.", "wait": 0.01, "post": ["path": "api/voice/end-many", "body": [String: Any]()]]
         api.outcomes = []; fresh(["close it", "that is all"]); await tap(); await until { api.did.count == 1 }; await until(9) { over() }
