@@ -182,6 +182,7 @@ final class Store: ObservableObject {
     private func autoRead(_ s: Session) {
         let d = UserDefaults.standard
         let awaited = VoiceControl.shared.finished(s)
+        if Desk.inFront { return }  // the Desk reads its card
         let toMe = (s.main == true || awaited) && d.bool(forKey: Prefs.voiceControl)  // you talk to it, so it answers aloud
         guard d.bool(forKey: Prefs.autoRead) || toMe, s.isClaude, !Prefs.inQuietHours(), !Dictation.busy || (toMe && VoiceControl.shared.phase != .idle) else { return }
         let all = d.string(forKey: Prefs.autoReadWhich) == "all"

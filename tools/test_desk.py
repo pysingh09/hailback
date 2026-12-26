@@ -109,6 +109,9 @@ assert never([tool], {**seen, "shown": ["mail - list_folders() (MCP)"]}, shows=u
 assert never([("Bash", {"command": "ls"})], shows=unsure)                      # the screen shows another command
 assert never([("Bash", {"command": "ls"}), ("Bash", {"command": "rm -rf ."})])  # two are open: which one?
 assert never([]) and never([("Bash", {"command": ""})])
+for odd in (["Always", "Run it", "No"], ["Yes", "Yes", "No"], ["Yes", "Edit it"], []):  # our No would press another option
+    assert never([("Bash", {"command": "ls"})], box, {"question": "", "options": odd}), odd
+assert never([("Bash", {"command": "ls"})], pt={"name": "menu", "screen_menu": yes_no})
 for bad in ("ls \u202e fr- mr", "ls \x1b[2K", "ls \u200b", "ls\rrm"):
     assert never([("Bash", {"command": bad})]), repr(bad)                      # what you see isn't what it runs
 assert never([("Bash", {"command": "x" * 20001})])
@@ -116,8 +119,11 @@ assert never([("Bash", {"command": "ls"})], None, None)                        #
 q = {"name": "AskUserQuestion", "questions": [{"question": "Which colour?", "multi": False, "options": [{"label": "Blue", "description": "Calm"}, {"label": "Red", "description": ""}]}]}
 assert never([], seen, None, q) and not req([], seen, None, q)["choices"]        # a permission box is up over it: 1 would say yes to that
 typed = {**q, "questions": [{**q["questions"][0], "options": [{"label": "Blue"}, {"label": "Type something else"}, {"label": "Red"}]}]}
-assert [(c["label"], c["key"]) for c in req([], None, None, typed)["choices"]] == [("Blue", "1"), ("Red", "3")]
-r = req([], None, None, q)
+assert [(c["label"], c["key"]) for c in req([], None, {"question": "", "options": ["Blue", "Type something else", "Red"]}, typed)["choices"]] == [("Blue", "1"), ("Red", "3")]
+on = lambda *o: {"question": "", "options": list(o)}
+assert never([], None, None, q) and never([], None, yes_no, q)                 # another menu, or none, is on its screen
+assert desk.on_screen(q["questions"][0], on("[ ] Blue", "[ ] Red", "Type something")) and not desk.on_screen(q["questions"][0], on("Red", "Blue"))
+r = req([], None, on("Blue", "Red", "Type something"), q)
 assert r == {"text": "Which colour?", "whole": True, "note": "", "choices": [{"label": "Blue", "about": "Calm", "key": "1"}, {"label": "Red", "about": "", "key": "2"}]}, r
 assert not req([], None, None, {**q, "questions": q["questions"] * 2})["whole"]  # several questions: on its screen
 assert not req([], None, None, {**q, "questions": [{**q["questions"][0], "multi": True}]})["whole"]
@@ -159,7 +165,7 @@ assert server.pending_print(card_of(b1)) != server.pending_print(card_of(b2))
 assert not desk.request({"seen": desk.seen(b1)}, [], b2, yes_no, "/w", server._box_shows)["whole"]  # the screen moved on after the list was made
 assert desk.request({"seen": desk.seen(b2)}, [], b2, yes_no, "/w", server._box_shows)["whole"]
 for bad in ({"label": "Blue \u202e", "description": ""}, {"label": "Blue", "description": "x\u200by"}, {"label": " ", "description": ""}, {"label": "x" * 20001, "description": ""}):
-    r = req([], None, None, {**q, "questions": [{**q["questions"][0], "options": [bad]}]}); assert not r["whole"] and not r["choices"], bad
+    r = req([], None, {"question": "", "options": [bad["label"]]}, {**q, "questions": [{**q["questions"][0], "options": [bad]}]}); assert not r["whole"] and not r["choices"], bad
 assert not real(two, screen([" echo a very long line && touch done.txt"], "note \u202e"))["whole"]
 assert not real([("Edit", {"file_path": "/w/other.py", "old_string": "a", "new_string": "b"})], edit([" 1 +a"]))["whole"]  # the log says something else
 assert not real([], screen([" ls"]))["whole"]                                  # a command still needs the log

@@ -67,6 +67,34 @@ struct DeskQueue {
         arrange(now)
     }
 
+    // MARK: what is said
+
+    /// The card, as it's read aloud. A command itself is never read: it's on the card.
+    static func aloud(_ i: Item?) -> String {
+        func end(_ t: String) -> String { let s = t.trimmingCharacters(in: .whitespacesAndNewlines); return s.isEmpty || ".?!".contains(s.last!) ? s : s + "." }
+        func plain(_ t: String) -> String { String(DeskText.marks(t).characters) }
+        switch i {
+        case nil: return "Nothing needs you."
+        case .finished(let f)?:
+            return f.count == 1 ? "\(f[0].title) finished. " + end(plain(f[0].say)) : "\(f.count) chats finished: " + f.map(\.title).joined(separator: ", ") + "."
+        case .card(let c)?:
+            guard c.kind == "approval" else { return "\(c.title): " + [c.say, c.yes.isEmpty ? c.ask : c.yes].filter { !$0.isEmpty }.map { end(plain($0)) }.joined(separator: " ") }
+            guard let r = c.request, r.whole else { return "\(c.title) needs a permission that I can't show in full. Open the chat to answer it." }
+            if r.choices.isEmpty { return "\(c.title) needs your permission. It's on the card. Say approve, or no." }
+            return "\(c.title) asks: \(end(plain(r.text))) " + end(r.choices.map(\.label).joined(separator: ", "))
+        }
+    }
+    enum Own { case later, gotIt, again }
+    /// What you say to the Desk itself, not to a chat.
+    static func own(_ t: String, _ i: Item?) -> Own? {
+        guard let i else { return nil }
+        let p = plain(t)
+        if ["later", "not now", "skip", "skip it", "skip this", "next", "next one", "maybe later", "do it later"].contains(p) { return .later }
+        if ["say it again", "say that again", "repeat", "repeat that", "read it again", "what was that"].contains(p) { return .again }
+        if case .finished = i, ["got it", "okay", "ok", "thanks", "thank you", "okay thanks", "ok thanks", "great", "good", "fine", "okay got it"].contains(p) { return .gotIt }
+        return nil
+    }
+
     // MARK: what you type
 
     static func plain(_ t: String) -> String {

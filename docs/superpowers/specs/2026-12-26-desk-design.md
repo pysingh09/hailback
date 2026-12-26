@@ -152,7 +152,11 @@ full with Claude Code's own warning, an old card refused (click, voice and typin
 
 Window tried in a separate copy of the app with two scratch chats: a command, a file edit, a choice, an open question, a
 follow-up and a message to another chat by name all reached the right chat. The avatar is already inside the window (planned for
-step 4), so the floating one goes away while the window shows. Voice in the window is still step 4.
+step 4), so the floating one goes away while the window shows. Voice came right after it.
+
+- **Voice (step 4):** tried with a pretend microphone and, on a scratch chat, with typed stand-ins for speech: a permission needs
+  "approve", a choice is asked back once, a question takes "yes, go ahead". Not yet tried with a real voice.
+- After a security review: no key is pressed unless the screen shows exactly one Yes and one No, or that question's own options.
 
 - A file longer than the terminal's window can't be shown whole, so it still needs Open Chat.
 - Found and fixed: after a No, the chat's older answer came up as if it were new.

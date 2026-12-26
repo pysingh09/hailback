@@ -90,6 +90,9 @@ One window for all your chats, off until you turn it on in Settings. Open it wit
 - **Type** to answer the card. Enter only sends your words; a permission needs a clear yes or no. Start with a chat's name
   (`docs: fix the header`) or use the **To** menu for another chat. **Hailback decides** works out which
   chat you mean and asks first; it also does that when you start with "tell the…" or "ask the…".
+- **Talk** with the microphone in the box, or **⌥\`** while the Desk is in front: your words go with the card you see, and the
+  conversation stays in the Desk. New cards are read out (a command never is). "Later" and "got it" work too; a permission
+  needs "approve", or a click on Yes. With voice off, cards are read only while replies are read aloud (⇧⌘L).
 - An answer counts only for the card you saw: if that chat has moved on, nothing is sent and the new card is shown.
 - `~/.config/hailback/desk-use.jsonl` counts cards shown, answered and opened (time and kind only, on this Mac).
 

@@ -961,9 +961,12 @@ def answer_key(sid, key, seen=""):
     text = providers.screen_text(s.get("tty") or "", lines=60, max_age=0) if ours else ""
     if not _still_asked(sid, seen):
         return "changed"
-    if pt.get("questions") and s.get("agent") == "claude-code" and TTY_RE.match(s.get("tty") or "") \
-            and voicectl.prompt_box(providers.screen_text(s["tty"], lines=60, max_age=0)):
-        return "changed"  # a permission box came up over the question: its keys mean something else
+    if not ours and s.get("agent") == "claude-code" and TTY_RE.match(s.get("tty") or ""):
+        # the number has to mean what the app showed: not when a permission box or another menu is up now
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+        menu, qs = providers.screen_menu(text), pt.get("questions")
+        if voicectl.prompt_box(text) or (qs and menu and not any(desk.on_screen(q, menu) for q in qs)):
+            return "changed" if qs else "its options aren't a plain yes or no, so nothing was pressed. Answer it in the chat"
     if not ours:
         return press_key(sid, key)
     # The apps' Yes, "Yes, don't ask again" and No send 1, 2 and 3. On screen No can be 2, 3 or 4, and 3 (or 2) can be

@@ -60,6 +60,7 @@ Use the names, not raw colours in views.
 - One card in the middle, avatar above it, one box to type in at the bottom. Never a list of chats or a chat history.
 - A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**.
 - One main button per card. Text that isn't a summary says so. The last exchange is one `muted` line above the card.
+- The microphone in the box is red while it's open. In a conversation the avatar here is the speaker, and there is no voice panel.
 - Buttons of a new card wait 0.6 seconds, so a click meant for the card before does nothing.
 
 ## Avatar

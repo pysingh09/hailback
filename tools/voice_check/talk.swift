@@ -155,6 +155,30 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         fresh([]); v.press(); v.cancel(); try? await Task.sleep(for: .seconds(0.4)); check(!Mic.open && over(), "stopped while opening: the microphone isn't left on")
         fresh([]); Mic.allowed = false; await tap(); try? await Task.sleep(for: .seconds(1.5)); check(Speaker.shared.said.count == 1, "no microphone: says so once, no loop"); Mic.allowed = true
         }
+        if part == nil || part == 5 {
+            var front = true, card: [String: Any]? = ["sid": "a", "view": "v1", "print": "", "kind": "question"], own: [String] = [], done: [String?] = [], went = 0
+            v.desk = .init(front: { front }, card: { card }, own: { own.append($0); return $0 == "later" ? "Okay, later." : nil }, done: { done.append($2) }, later: { went += 1 })
+            func sent(_ i: Int) -> [String: Any]? { api.asked.count > i ? api.asked[i]["card"] as? [String: Any] : nil }
+            fresh(["tell it to go"]); api.answers["tell it to go"] = ["do": "send", "say": "Sending.", "wait": 0.0, "post": ["path": "api/voice/send", "body": ["sid": "a", "text": "x"]]]
+            await tap(); await until { !done.isEmpty }
+            check(sent(0)?["view"] as? String == "v1" && api.asked[0]["open"] as? String == "", "at the Desk your words go with its card, not with the open chat")
+            check(done == ["a"] && !VoicePanel.shared.up, "the Desk hears that it was done, and shows it itself: no panel")
+            fresh(["one two three four"]); await tap(); await until { v.spoke }; card = ["sid": "b", "view": "v9", "print": "", "kind": "approval"]
+            await until { !api.asked.isEmpty }
+            check(sent(0)?["sid"] as? String == "a", "a card that came while you spoke doesn't get your words")
+            fresh(["later"]); await tap(); await until { v.message == "Okay, later." }
+            check(api.asked.isEmpty && own.last == "later", "\"later\" is for the Desk, and costs no request")
+            fresh(["what next"]); api.answers["what next"] = ["do": "next"]; await tap(); await until { went == 1 }
+            check(went == 1 && VoicePanel.shared.up == false, "\"next\" moves the Desk on and opens no chat")
+            LiveAudio.works = true; fresh(["hello"]); await tap(); await until { Speaker.shared.said.count == 1 }
+            check(!v.canCutIn, "a permission is read with the microphone closed"); LiveAudio.works = false
+            fresh(["deploy it"]); await tap(); await until { v.canAnswer }
+            check(v.canAnswer && !v.canHear, "while it waits for your yes, no other card is read"); v.click(yes: false)
+            fresh([""]); await tap(); v.leaveDesk(); check(over() && !v.atDesk, "closing the Desk closes the microphone")
+            front = false; fresh(["hello"]); await tap(); await until { !api.asked.isEmpty }
+            check(sent(0) == nil && VoicePanel.shared.up, "elsewhere it is as before")
+            v.desk = nil
+        }
         if part == nil || part == 4 {
         // with echo cancellation: talking over it
         LiveAudio.works = true; Speaker.takes = 2; VoiceControl.cough = 0.3

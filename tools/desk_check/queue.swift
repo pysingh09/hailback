@@ -46,6 +46,13 @@ import Foundation
         for t in ["tell me more", "ask it again", "tell them we're late", "tell me what the docs chat does", "yes", "the docs chat has it", "telling is fine", "tell", "ask me first"] { ok(!DeskQueue.passesOn(t), "\(t) is for the card") }
         let links = DeskText.marks("[a](https://example.com) [b](file:///etc/hosts) [c](x-app://run) [d](HTTP://example.com) [e](/etc/hosts) **f**")
         ok(links.runs.compactMap { $0.link?.absoluteString } == ["https://example.com", "HTTP://example.com"] && String(links.characters) == "a b c d e f", "only web links can be clicked")
+        func ask(_ r: DeskRequest) -> DeskQueue.Item { .card(DeskCard(sid: "s", title: "Shop", view: "", print: "", kind: "approval", say: "", ask: "", yes: "", summary: "none", since: 0, request: r)) }
+        ok(DeskQueue.aloud(ask(DeskRequest(text: "rm secret", whole: true, choices: []))) == "Shop needs your permission. It's on the card. Say approve, or no.", "a command isn't read aloud")
+        ok(DeskQueue.aloud(ask(DeskRequest(text: "ls", whole: false, choices: []))).contains("Open the chat"), "one that isn't whole asks for no yes")
+        ok(DeskQueue.aloud(ask(DeskRequest(text: "Which **colour**?", whole: true, choices: [DeskChoice(label: "Blue"), DeskChoice(label: "Red")]))) == "Shop asks: Which colour? Blue, Red.", "choices are read")
+        ok(DeskQueue.aloud(nil) == "Nothing needs you." && DeskQueue.aloud(.finished([card("a"), card("b")])) == "2 chats finished: a, b.", "nothing, or several")
+        ok(DeskQueue.own("Later.", .card(card("a"))) == .later && DeskQueue.own("got it", .finished([card("a")])) == .gotIt, "said to the Desk itself")
+        ok(DeskQueue.own("okay", .card(card("a"))) == nil && DeskQueue.own("next add tests", .card(card("a"))) == nil && DeskQueue.own("later", nil) == nil, "said to a chat")
         let j = #"{"cards":[{"sid":"a","title":"t","view":"v","print":"p","since":1.5,"kind":"approval","say":"","ask":"","yes":"","summary":"none","request":{"text":"ls","whole":true,"note":"","choices":[{"label":"Yes","about":"","index":0}]}}],"finished":[],"working":[{"sid":"w","title":"x","view":"y"}],"chats":[]}"#
         ok((try? JSONDecoder().decode(DeskNews.self, from: Data(j.utf8)))?.cards.first?.request?.choices.first?.index == 0, "reads the server's answer")
         print(failed == 0 ? "desk queue: ok" : "desk queue: \(failed) failed"); exit(failed == 0 ? 0 : 1)

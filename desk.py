@@ -137,6 +137,23 @@ def _edit_on_screen(box):
                 and re.search(rf"\s{re.escape(os.path.basename(path))}\?$", box["question"]))
 
 
+TEXT_BOX = re.compile(r"(?i)(type something|chat about this)\b")  # choices that open a text box in the terminal: here you just type
+
+
+def yes_or_no(menu):
+    """One plain Yes and one No: then our two buttons mean what they say. Other options need the chat."""
+    o = [str(x).strip() for x in (menu or {}).get("options") or []]
+    return o.count("Yes") == 1 and sum(bool(re.match(r"No\b", x)) for x in o) == 1
+
+
+def on_screen(q, menu):
+    """Are this question's options the ones on screen, in that order? (Cut or with a tick box in front still counts.)"""
+    plain = lambda t: re.sub(r"[\W_]+", "", str(t or "")).lower() or str(t or "").strip()
+    want = [plain(o.get("label")) for o in q.get("options") or []]
+    have = [plain(o) for o in (menu or {}).get("options") or []]
+    return bool(want) and len(have) >= len(want) and all(w and h and (h.startswith(w) or w.startswith(h)) for w, h in zip(want, have))
+
+
 def request(pt, calls, box, menu, cwd, shows):
     """What a chat asks, for its card: {"text", "whole", "note", "choices"}. note = Claude Code's own remark about it. whole
     = this is surely all of it, so it may be answered here; otherwise the card offers Open chat. calls: open tool calls
@@ -151,11 +168,13 @@ def request(pt, calls, box, menu, cwd, shows):
     qs = pt.get("questions") or []
     if qs:
         q = qs[0]
-        one = not box and len(qs) == 1 and not q.get("multi") and bool(q.get("options"))
+        one = not box and on_screen(q, menu) and len(qs) == 1 and not q.get("multi") and bool(q.get("options"))
         return out(q.get("question") or "", one, [{"label": o.get("label", ""), "about": o.get("description", ""), "key": str(i)} for i, o in enumerate(q.get("options") or [], 1)
-                                                if not re.match(r"(?i)(type something|chat about this)\b", str(o.get("label") or "").strip())])  # they open a text box in the terminal
+                                                if not TEXT_BOX.match(str(o.get("label") or "").strip())])
     if box:
         text, tight = "\n".join([box["kind"], *box["shown"]]), lambda t: re.sub(r"\s+", "", t)
+        if pt.get("screen_menu") or not yes_or_no(menu):
+            return out(text)
         if box["kind"] in FILES:
             return out(text, _edit_on_screen(box) and (not calls or (len(calls) == 1 and shows(calls[0], box, cwd))))
         if len(calls) != 1:
@@ -172,7 +191,7 @@ def request(pt, calls, box, menu, cwd, shows):
     m = pt.get("screen_menu") or menu
     if m and m.get("options"):
         asks = any(re.match(r"(?i)(yes|no|allow|approve|deny|run|proceed|accept|trust)\b", o.strip()) for o in m["options"])  # what for isn't on the card
-        return out(m.get("question") or "", not asks, [{"label": o, "about": "", "index": i} for i, o in enumerate(m["options"])])
+        return out(m.get("question") or "", not asks, [{"label": o, "about": "", "index": i} for i, o in enumerate(m["options"]) if not TEXT_BOX.match(o.strip())])
     return out(pt.get("brief") or "")
 
 

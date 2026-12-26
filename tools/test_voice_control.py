@@ -399,6 +399,11 @@ now[0] = {**now[0], "pending_tool": ASK}
 assert server.answer_key(B, "3") == "ok" and did[-1] == "3"  # a question's third option is just that
 n, shown[0] = len(did), box()
 assert server.answer_key(B, "1") == "changed" and len(did) == n  # a permission box over the question: 1 would say yes to that
+now[0] = {**now[0], "pending_tool": MENU}
+assert "nothing was pressed" in server.answer_key(B, "3") and len(did) == n  # a box with other options: 3 could be any of them
+now[0], shown[0] = {**now[0], "pending_tool": ASK}, " Which one?\n ❯ 1. Run it\n   2. Stop\n\n Enter to select · Esc to cancel"
+assert providers.screen_menu(shown[0]) and server.answer_key(B, "1") == "changed" and len(did) == n  # another question by now
+shown[0] = shown[0].replace("Run it", "Blue").replace("Stop", "Red"); assert server.answer_key(B, "1") == "ok" and did[-1] == "1"
 print("answers by what the screen says: ok")
 
 # the prompt is swapped while the answer is on its way: nothing is confirmed
