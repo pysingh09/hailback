@@ -14,6 +14,7 @@ Stdlib only. Binds to 127.0.0.1.
 import glob, json, os, re, secrets, signal, subprocess, sys, time
 from hashlib import sha256
 from ssl import SSLSocket
+import desk
 import feelings
 import voicectl
 import providers
@@ -995,6 +996,43 @@ def answer_menu(sid, index, seen=""):
 
 
 VOICE = voicectl.Claude()
+_desk_claude = desk.Claude()
+DESK = desk.Notes(_desk_claude, os.environ.get("HAILBACK_DESK") or os.path.join(HOME, ".config", "hailback", "desk-notes.json"))
+
+
+def _not_a_chat(pid):
+    """Hailback's own Claude processes: Claude Code records them like any other session."""
+    return pid == VOICE.pid or pid in _desk_claude.pids
+
+
+def _desk_note(s):
+    """The summary of a chat's last answer, or None while it's being made."""
+    def source():
+        turns = (conversation(s["session_id"], 60) if s.get("agent") == "claude-code" else providers.conversation(s)) or []
+        at = max((i for i, t in enumerate(turns) if t.get("role") == "you"), default=-1)
+        # all it wrote after its last tool: an answer can be more than one text
+        answer, last = [], turns[at + 1:]
+        for t in reversed(last):
+            if t.get("role") == "claude":
+                answer.insert(0, str(t.get("text") or ""))
+            elif answer:
+                break
+        return str(turns[at].get("text") or "") if at >= 0 else "", _VOICE_LINE.sub("", "\n\n".join(answer)).strip()
+    return DESK.get(s["session_id"], s.get("reply_id") or sha256((s.get("last_reply") or "").encode("utf-8", "replace")).hexdigest()[:12], source)
+
+
+# the line for reading aloud (tools/voice_hook.py) often leaves out what a yes would do: the summary is made without it
+_VOICE_LINE = re.compile(r"^[ \t>*_-]*\**Voice:\**.*$", re.M | re.I)
+
+
+def _desk_request(s):
+    text = providers.screen_text(s["tty"], lines=60, max_age=1.5) if TTY_RE.match(s.get("tty") or "") else ""
+    calls = _open_calls(s["session_id"]) if s.get("agent") == "claude-code" else []
+    return desk.request(s.get("pending_tool") or {}, calls, voicectl.prompt_box(text), providers.screen_menu(text), s.get("cwd") or "", _box_shows)
+
+
+def desk_cards():
+    return desk.cards(sessions(), _desk_note, _desk_request, voicectl.view, voicectl.title, time.time())
 
 
 def _voice_recent(s):
@@ -1067,6 +1105,14 @@ def voice_decide(heard, open_sid, asked, open_mic=False, tasks=(), earlier=(), s
     # what was decided and how long it took, never the words
     _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
     return d
+
+
+def desk_decide(card, heard, asked, **k):
+    """voice_decide for what you said or typed while a Desk card was in front of you."""
+    def find(sid):
+        invalidate_sessions()
+        return _session_of(sid)
+    return desk.on_card(card, find, voicectl.view, voicectl.title, lambda said: voice_decide(heard, "", asked, said=said, **k))
 
 
 def voice_end(sid, seen):
@@ -1373,7 +1419,7 @@ def avatar_chats():
         except Exception:
             continue
         sid = s.get("sessionId")
-        if not s.get("pid") or not sid or s["pid"] == VOICE.pid or not alive(s["pid"]):
+        if not s.get("pid") or not sid or _not_a_chat(s["pid"]) or not alive(s["pid"]):
             continue
         tr = transcript_info(sid)
         state = classify(s.get("status"), marker(sid) is not None, tr.get("last_reply", ""))
@@ -1408,7 +1454,7 @@ def _sessions_uncached():
         except Exception:
             continue
         pid = s.get("pid")
-        if not pid or not s.get("sessionId") or pid == VOICE.pid or not alive(pid):  # voice control's own Claude isn't a chat
+        if not pid or not s.get("sessionId") or _not_a_chat(pid) or not alive(pid):  # voice control's own Claude isn't a chat
             continue
         sid = s["sessionId"]
         tr = transcript_info(sid)
@@ -4141,6 +4187,10 @@ class H(BaseHTTPRequestHandler):
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
+        if self.path == "/api/desk":
+            if not self._local():
+                return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
+            return self._send(200, json.dumps(desk_cards()), cache="no-store")
         if self.path == "/api/avatar":
             return self._send(200, json.dumps({"chats": avatar_chats()}), cache="no-store")
         if self.path == "/api/tts/voices":
@@ -4379,7 +4429,10 @@ class H(BaseHTTPRequestHandler):
                 return self._send(200, json.dumps({"ok": True, "history": voice_history()[::-1][:300]}))
             if self.path == "/api/voice/decide":
                 t0, heard, waiting = time.time(), str(body.get("heard", "")), keep and _approval_open()
-                d = voice_decide(heard, str(body.get("open", "")), body.get("asked"), body.get("open_mic") is True, body.get("tasks"), body.get("earlier"), body.get("said"))
+                if isinstance(body.get("card"), dict):
+                    d = desk_decide(body["card"], heard, body.get("asked"), open_mic=body.get("open_mic") is True, tasks=body.get("tasks"), earlier=body.get("earlier"))
+                else:
+                    d = voice_decide(heard, str(body.get("open", "")), body.get("asked"), body.get("open_mic") is True, body.get("tasks"), body.get("earlier"), body.get("said"))
                 if keep and not d.get("ignored"):  # other people's words are never kept
                     s = _session_of(d["sid"]) if d.get("sid") else None
                     note_voice(heard=heard, do=d["do"], chat=voicectl.title(s) if s else "", answer=_voice_said(d, waiting or _approval_open()), sec=round(time.time() - t0, 1))
