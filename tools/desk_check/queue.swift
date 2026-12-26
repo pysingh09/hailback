@@ -55,6 +55,11 @@ import Foundation
         ok(DeskQueue.own("okay", .card(card("a"))) == nil && DeskQueue.own("next add tests", .card(card("a"))) == nil && DeskQueue.own("later", nil) == nil, "said to a chat")
         let j = #"{"cards":[{"sid":"a","title":"t","view":"v","print":"p","since":1.5,"kind":"approval","say":"","ask":"","yes":"","summary":"none","request":{"text":"ls","whole":true,"note":"","choices":[{"label":"Yes","about":"","index":0}]}}],"finished":[],"working":[{"sid":"w","title":"x","view":"y"}],"chats":[]}"#
         ok((try? JSONDecoder().decode(DeskNews.self, from: Data(j.utf8)))?.cards.first?.request?.choices.first?.index == 0, "reads the server's answer")
+        let z = DeskSize(), at = CGSize(width: 480, height: 320)
+        ok(z.window(room: 2000, tallest: 900) == DeskSize.usual, "size: automatic until you drag it")
+        ok(DeskSize.dragged(z, from: at, by: CGSize(width: 120, height: 0), room: 2000, tallest: 900) == DeskSize(width: 600, height: 0), "an edge changes only its own side")
+        ok(DeskSize.dragged(z, from: at, by: CGSize(width: -900, height: 5000), room: 2000, tallest: 900) == DeskSize(width: 380, height: 900), "never too small, never past the screen")
+        ok(DeskSize(width: 900, height: 800).window(room: 500, tallest: 600) == CGSize(width: 500, height: 600), "a smaller screen gets a smaller card")
         print(failed == 0 ? "desk queue: ok" : "desk queue: \(failed) failed"); exit(failed == 0 ? 0 : 1)
     }
 }

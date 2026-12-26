@@ -25,6 +25,7 @@ final class AvatarBar: NSObject, ObservableObject, NSWindowDelegate {
         let a = AvatarPanel.shared
         a.onChats = { [weak self] c in self?.update(c) }
         a.onTick = { [weak self] m in self?.tick(m) }
+        Desk.shared.attach(s)
         a.onHide = { [weak self] in self?.hide() }
     }
 
@@ -55,6 +56,7 @@ final class AvatarBar: NSObject, ObservableObject, NSWindowDelegate {
         let up = f.maxY + 4 + 230 <= area.maxY
         if up != above { above = up }
         let t = top ?? make(AnyView(RowsView(bar: self)), Self.tall); top = t
+        if Desk.shared.visible { t.orderOut(nil); return }  // its card says what these do
         place(t, NSPoint(x: x, y: up ? f.maxY + 4 : y - 4 - Self.tall))
     }
     private func place(_ p: NSPanel, _ o: NSPoint) {
@@ -187,7 +189,7 @@ private struct BarView: View {
             if !aloud, let id = speaker.speakingID, id != "voice" { BarButton(icon: "stop.fill", help: "Stop reading", color: Look.news) { speaker.stop() } }
             else { BarButton(icon: aloud ? "speaker.wave.2.fill" : "speaker.slash", help: aloud ? "Replies are read aloud: turn off (⇧⌘L)" : "Read replies aloud (⇧⌘L)", color: aloud ? Look.news : Look.muted) { Store.setAutoRead(!aloud) } }
             if dictation.phase == .recording, let s = bar.store { BarButton(icon: "stop.circle.fill", help: "Stop dictating (⇧⌘D)", color: Look.bad) { dictation.toggle(s) } }  // stays in view while the microphone is on
-            if desk { BarButton(icon: "tray.full", help: "Open the Desk: one card at a time (⌘D)") { NotificationCenter.default.post(name: .openDesk, object: nil) } }
+            if desk { BarButton(icon: "tray.full", help: "The Desk: what needs you, right here") { Desk.shared.toggle() } }
             BarButton(icon: "macwindow", help: "Open Hailback") { AvatarPanel.shared.open() }
             if !bar.rows.isEmpty { BarButton(icon: showNews ? "chevron.down" : "chevron.up", help: showNews ? "Hide updates" : "Show updates", color: Look.muted) { showNews.toggle() } }
         }

@@ -2,7 +2,7 @@ import AppKit
 import MetalKit
 import SwiftUI
 
-/// The Desk: one window for all your chats. It brings you one card at a time, and your answer goes to that chat.
+/// The Desk: one place for all your chats, a card beside the avatar, over whatever app you're in. It brings you one card at a time, and your answer goes to that chat.
 /// Asks the server only while its window is open; closed, no summaries are made.
 @MainActor
 final class Desk: ObservableObject {
@@ -21,47 +21,106 @@ final class Desk: ObservableObject {
     @Published var target = Target.card
     @Published private(set) var avatar = AvatarState()
     @Published private var drafts: [String: String] = [:]  // per card: words typed for one chat never move to another
-    weak var window: NSWindow?
+    private(set) var panel: NSPanel?
+    @Published private(set) var corner = Alignment.bottomTrailing  // where the card sits in its see-through window: next to the avatar
+    @Published private(set) var ownAvatar = false                  // the floating one is off, so the card has one
     private weak var store: Store?
-    private var watching: [NSObjectProtocol] = []
-    private var mind = AvatarMind(), timer: Timer?, asked = 0.0, flagAt = 0.0, loading = false
+    private var mind = AvatarMind(), timer: Timer?, asked = 0.0, loading = false
 
     var now: Double { Date().timeIntervalSince1970 }
     var ready: Bool { !busy && queue.ready(now) }
-    var visible: Bool { window.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false }
-    /// You're looking at it: chats need no notification, and the chat selected in the main window isn't being read.
-    static var inFront: Bool { NSApp.isActive && shared.window?.isKeyWindow == true && shared.visible }
+    var visible: Bool { panel.map { $0.isVisible && $0.occlusionState.contains(.visible) } ?? false }
+    /// It's on screen: its card says what a notification would, and what you say goes with that card.
+    static var inFront: Bool { shared.visible }
+    /// You're typing or clicking in it, so the chat open in Hailback isn't being read.
+    static var hasKeys: Bool { shared.panel?.isKeyWindow == true }
 
-    /// macOS keeps a closed window for the next time, so its own notifications say when it opens and closes.
-    func open(_ s: Store, _ w: NSWindow) {
+    func attach(_ s: Store) {
         store = s
+        if let z = UserDefaults.standard.array(forKey: Prefs.deskSize) as? [Double], z.count == 2 { chosen = DeskSize(width: z[0], height: z[1]) }
         VoiceControl.shared.desk = .init(front: { Desk.inFront }, card: { [weak self] in self?.spokenCard }, own: { [weak self] in self?.own($0) },
                                          done: { [weak self] in self?.spoken($0, $1, $2) }, later: { [weak self] in self?.later() })
-        if window !== w {
-            window = w; watching.forEach(NotificationCenter.default.removeObserver)
-            func on(_ n: Notification.Name, _ f: @escaping @MainActor (Desk) -> Void) -> NSObjectProtocol {
-                NotificationCenter.default.addObserver(forName: n, object: w, queue: .main) { [weak self] _ in MainActor.assumeIsolated { if let self { f(self) } } }
-            }
-            watching = [on(NSWindow.willCloseNotification) { $0.pause() }, on(NSWindow.didBecomeKeyNotification) { $0.start() },
-                        on(NSWindow.didChangeOcclusionStateNotification) { if $0.visible { $0.start() } }]
-        }
+    }
+    func toggle() { if panel?.isVisible == true { close() } else { open() } }
+    func open() {
+        guard UserDefaults.standard.bool(forKey: Prefs.desk), let store else { return }
+        let p = panel ?? make(store); panel = p
+        VoicePanel.shared.hide(); place()
+        AvatarPanel.shared.onMove = { Desk.shared.follow(); VoicePanel.shared.follow() }
+        p.makeKeyAndOrderFront(nil)  // it takes the keyboard without bringing Hailback forward
         start()
+    }
+    /// The keyboard goes back to the app you were in.
+    func close() { pause(); panel?.orderOut(nil) }
+
+    @Published private(set) var chosen = DeskSize()
+    @Published private(set) var size = DeskSize.usual  // its window; the card is 8 points smaller on each side
+    var shown = 0.0                                    // how high the card is now
+    private var grabbed: (at: NSPoint, size: CGSize, was: DeskSize)?
+
+    private func area(_ a: NSRect?) -> NSRect? {
+        let at = a.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
+        return (NSScreen.screens.first { $0.frame.contains(at) } ?? NSScreen.main)?.visibleFrame
+    }
+    /// The width there is on the avatar's left and right.
+    private func room(_ a: NSRect?, _ f: NSRect) -> (left: Double, right: Double) {
+        guard let a else { return (f.width - 16, f.width - 16) }
+        return (a.midX - 72 - f.minX, f.maxX - a.midX - 72)
+    }
+    private func place() {
+        guard let p = panel else { return }
+        let a = AvatarPanel.shared.place
+        if ownAvatar != (a == nil) { ownAvatar = a == nil }
+        guard let f = a == nil && p.isVisible ? p.screen?.visibleFrame : area(a) else { return }
+        let r = room(a, f), s = chosen.window(room: max(r.left, r.right), tallest: f.height - 16)
+        var o = NSPoint(x: f.maxX - s.width - 8, y: f.maxY - s.height - 8), c = Alignment.topTrailing
+        if let a { (o, c) = VoicePanel.beside(a, in: f, s, card: s.width) }
+        o.x = max(f.minX, min(o.x, f.maxX - s.width)); o.y = max(f.minY, min(o.y, f.maxY - s.height))
+        if corner != c { corner = c }
+        if size != s { size = s }
+        let to = NSRect(origin: o, size: s)
+        if p.frame != to { p.setFrame(to, display: true) }
+    }
+    /// An edge or the corner away from the avatar is dragged. `x` and `y`: whether it changes the width and the height.
+    func resize(_ m: NSPoint, x: Bool, y: Bool) {
+        guard let p = panel else { return }
+        guard let g = grabbed else { grabbed = (m, CGSize(width: size.width, height: shown > 0 ? shown + 16 : size.height), chosen); return }
+        let a = AvatarPanel.shared.place
+        guard let f = p.screen?.visibleFrame else { return }
+        let r = room(a, f), trailing = corner == .topTrailing || corner == .bottomTrailing, top = corner == .topTrailing || corner == .topLeading
+        let d = CGSize(width: x ? (trailing ? g.at.x - m.x : m.x - g.at.x) : 0, height: y ? (top ? g.at.y - m.y : m.y - g.at.y) : 0)
+        chosen = .dragged(g.was, from: g.size, by: d, room: trailing ? r.left : r.right, tallest: f.height - 16)
+        place()
+    }
+    func resized() { grabbed = nil; UserDefaults.standard.set([chosen.width, chosen.height], forKey: Prefs.deskSize) }
+    func usualSize() { chosen = DeskSize(); resized(); place() }
+
+    private func make(_ s: Store) -> NSPanel {
+        let p = DeskPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        p.isOpaque = false; p.backgroundColor = .clear; p.hasShadow = false; p.level = .floating
+        p.hidesOnDeactivate = false; p.isReleasedWhenClosed = false; p.isExcludedFromWindowsMenu = true
+        // like VoicePanel: ignoresMouseEvents is never set, so clicks on the see-through part go to what is under it
+        p.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .ignoresCycle]
+        p.title = "Desk"; p.setAccessibilityLabel("Desk")
+        p.contentView = DeskHost(rootView: AnyView(DeskView().environmentObject(s)))
+        return p
     }
     private func start() {
         guard timer == nil else { return }
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
         tick()
     }
-    func pause() { VoiceControl.shared.leaveDesk(); timer?.invalidate(); timer = nil; AvatarPanel.shared.elsewhere = false }
+    private func pause() { VoiceControl.shared.leaveDesk(); timer?.invalidate(); timer = nil }
 
-    /// Every second: the avatar. The cards every 2 s, or every 10 s while something covers the window, so they're ready when you look.
+    /// Every second. The cards every 2 s, or every 10 s while something covers it, so they're ready when you look.
     private func tick() {
         guard timer != nil else { return }  // closed meanwhile
-        AvatarPanel.shared.elsewhere = visible  // one avatar, never two
-        if visible, now - flagAt > 300 { flagAt = now; AvatarPanel.touchFlag() }
-        if visible { Task { if let c = try? await HailbackAPI.shared.avatarChats() { let s = mind.update(c, now: now); if s != avatar { avatar = s } } } }
+        place()  // the avatar was dragged, turned on or off, or the screen changed
+        if visible, ownAvatar { Task { if let c = try? await HailbackAPI.shared.avatarChats() { let s = mind.update(c, now: now); if s != avatar { avatar = s } } } }
         if now - asked >= (visible ? 2 : 10) { load() }
     }
+    /// Every frame while you drag the avatar.
+    func follow() { if panel?.isVisible == true { place() } }
     func load() {
         guard !loading else { return }
         loading = true; asked = now
@@ -210,6 +269,7 @@ final class Desk: ObservableObject {
     }
     func openChat(_ sid: String) {
         if let i = queue.item { DeskUse.note("opened", i) }
+        close()  // it would cover the chat
         AvatarPanel.shared.open(sid)
     }
     func showWhole(_ c: DeskCard) {
@@ -283,12 +343,20 @@ enum DeskUse {
 /// In the Chats menu; greyed out until the Desk is turned on in Settings.
 struct DeskMenuItem: View {
     @AppStorage(Prefs.desk) private var on = false
-    var body: some View { Button("Desk") { NotificationCenter.default.post(name: .openDesk, object: nil) }.keyboardShortcut("d").disabled(!on) }
+    var body: some View { Button("Desk") { Desk.shared.toggle() }.keyboardShortcut("d").disabled(!on) }
 }
 
-extension Notification.Name { static let openDesk = Notification.Name("hailback.openDesk") }
+/// Takes the keyboard, but never makes Hailback the front app.
+private final class DeskPanel: NSPanel {
+    override var canBecomeKey: Bool { true }
+    override func cancelOperation(_ sender: Any?) { Desk.shared.close() }  // Esc
+}
+/// Its buttons work on the first click, while another app keeps the keyboard.
+private final class DeskHost: NSHostingView<AnyView> {
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
 
-// MARK: - the window
+// MARK: - the card
 
 struct DeskView: View {
     @EnvironmentObject var store: Store
@@ -299,23 +367,33 @@ struct DeskView: View {
     @Environment(\.accessibilityReduceMotion) private var still
     @FocusState private var typing: Bool
     @AppStorage(Prefs.desk) private var on = false
-    @Environment(\.dismiss) private var dismiss
+    @State private var tall = 60.0  // how high its content is
 
     var body: some View {
         VStack(spacing: 0) {
-            DeskAvatar(state: face).frame(width: 150, height: 150).padding(.top, 4).accessibilityHidden(true)
+            HStack {
+                Text("Desk").font(.system(size: 12, weight: .semibold)).foregroundStyle(Look.muted)
+                Spacer()
+                Button { desk.close() } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Look.muted).frame(width: 22, height: 20).contentShape(Rectangle()) }
+                    .buttonStyle(.plain).help("Close (Esc)").accessibilityLabel("Close")
+            }.padding(.leading, 16).padding(.trailing, 10).padding(.top, 10)
+            if desk.ownAvatar, desk.chosen.height == 0 || desk.size.height >= 420 { DeskAvatar(state: face).frame(width: 120, height: 120).accessibilityHidden(true) }
             exchange
-            ScrollView { front.frame(maxWidth: 540).padding(.horizontal, 28).padding(.vertical, 14).frame(maxWidth: .infinity) }
-                .scrollBounceBehavior(.basedOnSize)
+            ScrollView {
+                front.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity)
+                    .onGeometryChange(for: Double.self) { $0.size.height } action: { tall = $0 }
+            }.scrollBounceBehavior(.basedOnSize)
+                .frame(height: desk.chosen.height > 0 ? nil : min(tall, desk.ownAvatar ? 300 : 400))
             bar
         }
-        .frame(minWidth: 480, minHeight: 520)
-        .background(Look.surface, ignoresSafeAreaEdges: [])
-        .background(DeskWindow { if on { desk.open(store, $0) } else { dismiss() } })  // macOS may bring the window back at launch
-        .onChange(of: on) { _, now in if !now { dismiss() } }
-        .background(WindowLook())
+        .background(Look.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Look.hairline).allowsHitTesting(false))
+        .overlay { DeskEdges(corner: desk.corner) }
+        .onGeometryChange(for: Double.self) { $0.size.height } action: { desk.shown = $0 }
+        .padding(8)
+        .frame(width: desk.size.width, height: desk.size.height, alignment: desk.corner)
         .environment(\.openURL, OpenURLAction { DeskText.web($0) ? .systemAction : .discarded })
-        .onDisappear { desk.pause() }
+        .onChange(of: on) { _, now in if !now { desk.close() } }
         .onAppear { typing = true }
     }
 
@@ -341,7 +419,7 @@ struct DeskView: View {
     @ViewBuilder private var front: some View {
         if talkingHere, voice.canAnswer {
             ask(voice.message) { voice.click(yes: $0) }
-            if let r = desk.queue.card?.request, r.choices.isEmpty {  // what you're agreeing to stays in view
+            if let c = desk.queue.card, c.sid == voice.permissionFor, let r = c.request, r.choices.isEmpty {  // what you're agreeing to stays in view
                 ScrollView { Text(r.text).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Look.ink).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
                     .frame(maxHeight: 220).deskBox().padding(.top, 14)
             }
@@ -412,10 +490,10 @@ struct DeskView: View {
                     Button("Hailback decides") { desk.target = .anyone }
                     Divider()
                     ForEach(desk.chats, id: \.sid) { c in Button(c.title) { desk.target = .chat(c.sid) } }
-                } label: { Text("To: \(desk.name(to))").font(.system(size: 12, weight: .medium)).lineLimit(1) }
-                    .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 170, alignment: .leading)
+                } label: { Text("To: \(here(to) ? "this chat" : desk.name(to))").font(.system(size: 12, weight: .medium)).lineLimit(1) }
+                    .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true).frame(maxWidth: here(to) ? 104 : 150, alignment: .leading)
                     .help("Where your words go. Start with a chat's name and a colon to send it there: docs: fix the header")
-                TextField("Type your answer, or ask for anything", text: $desk.draft, axis: .vertical).lineLimit(1...5)
+                TextField("Answer or ask…", text: $desk.draft, axis: .vertical).lineLimit(1...5)
                     .textFieldStyle(.plain).font(.system(size: 13.5)).focused($typing).onSubmit { desk.send(); typing = true }
                 Button { voice.tap() } label: {
                     Image(systemName: voice.phase == .listening && voice.atDesk ? "mic.fill" : "mic").font(.system(size: 13, weight: .medium))
@@ -429,10 +507,12 @@ struct DeskView: View {
                     }.buttonStyle(.plain).disabled(desk.address.text.isEmpty).opacity(desk.address.text.isEmpty ? 0.35 : 1).help("Send").accessibilityLabel("Send")
                 }
             }.padding(.horizontal, 12).padding(.vertical, 9).deskBox()
-            Text(coming).font(.system(size: 11.5)).foregroundStyle(Look.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
-                .help(desk.queue.news.working.map(\.title).joined(separator: ", "))
+            if coming != " " { Text(coming).font(.system(size: 11.5)).foregroundStyle(Look.muted).lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4)
+                .help(desk.queue.news.working.map(\.title).joined(separator: ", ")) }
         }.padding(.horizontal, 16).padding(.bottom, 12).padding(.top, 6)
     }
+    /// Its name is right above, so the box needn't say it again.
+    private func here(_ t: Desk.Target) -> Bool { if case .chat(let sid) = t { return desk.queue.card?.sid == sid }; return false }
     private var coming: String {
         var parts: [String] = []
         if case .card(let c)? = desk.queue.next { parts.append("Next: \(c.title) " + (c.kind == "approval" ? (c.request?.choices.isEmpty == false ? "asks you to choose" : "needs your permission") : c.kind == "stuck" ? "may be stuck" : c.kind == "result" ? "has something for you" : "has a question")) }
@@ -522,6 +602,7 @@ private struct DeskSays: View {
         VStack(alignment: centred ? .center : .leading, spacing: 8) {
             if c.summary == "making" {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading what it said…").font(.system(size: 13)).foregroundStyle(Look.muted) }
+                    .frame(minHeight: size * 2.45)  // two lines, as the summary mostly is: the button below stays under your pointer
             } else {
                 if !c.say.isEmpty { Text(Self.marks(c.say)).font(.system(size: size)).foregroundStyle(Look.ink) }
                 if !c.yes.isEmpty { Text("It asks: “\(c.yes)”").font(.system(size: size, weight: .semibold)).foregroundStyle(Look.ink) }  // a yes answers these words
@@ -557,18 +638,57 @@ private extension View {
     }
 }
 
-/// Tells the Desk which window it is in.
-private struct DeskWindow: NSViewRepresentable {
-    let found: (NSWindow) -> Void
-    final class Probe: NSView {
-        var found: ((NSWindow) -> Void)?
-        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if let w = window { DispatchQueue.main.async { self.found?(w) } } }
+/// The two edges away from the avatar, and the corner between them, change the card's size; a double-click undoes that.
+private struct DeskEdges: View {
+    let corner: Alignment  // the corner that stays where it is
+    private var right: Bool { corner == .topLeading || corner == .bottomLeading }
+    private var down: Bool { corner == .topLeading || corner == .topTrailing }
+    var body: some View {
+        ZStack {
+            DeskEdge(x: true, y: false, right: right, down: down).frame(width: 8).frame(maxWidth: .infinity, alignment: right ? .trailing : .leading).offset(x: right ? 4 : -4)
+            DeskEdge(x: false, y: true, right: right, down: down).frame(height: 8).frame(maxHeight: .infinity, alignment: down ? .bottom : .top).offset(y: down ? 4 : -4)
+            ZStack {
+                Path { p in for d in [4.0, 8.0] { p.move(to: CGPoint(x: 10 - d, y: 10)); p.addLine(to: CGPoint(x: 10, y: 10 - d)) } }
+                    .stroke(Look.muted.opacity(0.7), style: .init(lineWidth: 1.2, lineCap: .round)).frame(width: 10, height: 10)
+                    .scaleEffect(x: right ? 1 : -1, y: down ? 1 : -1)
+                DeskEdge(x: true, y: true, right: right, down: down)
+            }.frame(width: 18, height: 18)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: right ? (down ? .bottomTrailing : .topTrailing) : (down ? .bottomLeading : .topLeading))
+        }.accessibilityHidden(true)
     }
-    func makeNSView(context: Context) -> Probe { let p = Probe(); p.found = found; return p }
-    func updateNSView(_ v: Probe, context: Context) {}
+}
+private struct DeskEdge: NSViewRepresentable {
+    let x: Bool, y: Bool, right: Bool, down: Bool
+    final class Grip: NSView {
+        var x = false, y = false, cursor = NSCursor.arrow
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea)
+            addTrackingArea(NSTrackingArea(rect: bounds, options: [.cursorUpdate, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+        }
+        override func cursorUpdate(with event: NSEvent) { cursor.set() }
+        override func mouseEntered(with event: NSEvent) { cursor.set() }
+        override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
+        /// On the screen, never in the window: that moves under the pointer while you drag.
+        private func spot(_ e: NSEvent) -> NSPoint {
+            guard let c = e.cgEvent?.location, let h = NSScreen.screens.first?.frame.height else { return NSEvent.mouseLocation }
+            return NSPoint(x: c.x, y: h - c.y)
+        }
+        override func mouseDown(with e: NSEvent) { if e.clickCount == 2 { Desk.shared.usualSize() } else { Desk.shared.resize(spot(e), x: x, y: y) } }
+        override func mouseDragged(with e: NSEvent) { cursor.set(); Desk.shared.resize(spot(e), x: x, y: y) }
+        override func mouseUp(with e: NSEvent) { Desk.shared.resized() }
+    }
+    func makeNSView(context: Context) -> Grip { Grip() }
+    func updateNSView(_ v: Grip, context: Context) {
+        v.x = x; v.y = y
+        if #available(macOS 15, *) {
+            v.cursor = .frameResize(position: x && y ? (right ? (down ? .bottomRight : .topRight) : (down ? .bottomLeft : .topLeft)) : x ? (right ? .right : .left) : (down ? .bottom : .top), directions: .all)
+        } else { v.cursor = x && y ? .crosshair : x ? .resizeLeftRight : .resizeUpDown }
+        v.toolTip = "Drag to resize, double-click for the usual size"
+    }
 }
 
-/// The avatar in the window: the same being as the floating one, which goes away meanwhile.
+/// The avatar on the card, for when the floating one is turned off.
 private struct DeskAvatar: NSViewRepresentable {
     let state: AvatarState
     final class Figure: MTKView {

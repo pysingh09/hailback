@@ -42,7 +42,7 @@ a good voice.
   To: Checkout   Talk or type...        [mic]
   Next: Docs has a question · 3 finished · 2 working
 ```
-- **Its own window** (`Window`, id `desk`), opened from the menu bar menu, the Chats menu and the avatar's buttons.
+- **A card beside the avatar** (changed 2026-12-26, see "Change after first use"; it was its own window), opened from the menu bar menu, the Chats menu and the avatar's buttons.
 - **The avatar** is large and is the same being, never two at once. Until step 4 the floating one sits beside the card.
 - **One card.** Order: approvals, questions, stuck, finished; the longest wait first within each.
 - **Finished chats come together** as one card, one line each, so five results are one interruption and not five.
@@ -160,6 +160,14 @@ step 4), so the floating one goes away while the window shows. Voice came right 
 
 - A file longer than the terminal's window can't be shown whole, so it still needs Open Chat.
 - Found and fixed: after a No, the chat's older answer came up as if it were new.
+
+## Change after first use (2026-12-26)
+
+The owner found switching to another window not smooth while working, and asked for the Desk to open from the floating avatar on
+the current screen. So it is now a floating panel beside the avatar, on every Space and over full-screen apps, that takes the
+keyboard without bringing Hailback forward. The avatar stays where it is; it's drawn on the card only when it's turned off.
+Considered: a page inside Hailback's main window (still means switching to Hailback). While the card is on screen, the avatar's
+own updates and Mac notifications stay quiet.
 
 ## Testing
 - `tools/test_desk.py` (made-up chats, fake Claude): order, grouping, Later, stuck, a card whose chat changed before a click, typed

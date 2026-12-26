@@ -411,7 +411,13 @@ final class VoiceControl: ObservableObject {
         }
     }
 
-    private func carryOut(_ d: [String: Any], _ me: Int) {
+    private func carryOut(_ said: [String: Any], _ me: Int) {
+        var d = said
+        // no card was there when you spoke, so nothing on the Desk shows what it's about: it always asks first
+        if atDesk, deskCard == nil, d["post"] is [String: Any], d["do"] as? String != "run", (d["confirm"] as? String ?? "").isEmpty {
+            let words = d["text"] as? String ?? "", what = (d["say"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
+            d["confirm"] = (what.isEmpty ? "I would do that" : what) + (words.isEmpty ? "" : ": “\(words)”") + ". Go ahead?"; d["wait"] = nil
+        }
         lastTalk = Date()
         let act = d["do"] as? String ?? "none", sid = d["sid"] as? String
         let confirm = d["confirm"] as? String ?? "", text = d["say"] as? String ?? ""
@@ -520,8 +526,18 @@ final class VoiceControl: ObservableObject {
     @Published var pinned = false { didSet { if !pinned, phase == .note || phase == .idle { hideLater(3) } } }
     /// A yes or no can be clicked, when it waits for one and knows what a yes does.
     var canAnswer: Bool { (phase == .question || (phase == .listening && free && !spoke)) && pending?.decision["post"] is [String: Any] && !(pending?.decision["confirm"] as? String ?? "").isEmpty }
+    /// The chat whose permission or choice a yes would answer now.
+    var permissionFor: String? {
+        guard let p = pending?.decision["post"] as? [String: Any], Self.risky.contains(p["path"] as? String ?? "") else { return nil }
+        return (p["body"] as? [String: Any])?["sid"] as? String
+    }
+    private var askedCard: [String: Any]?
     func click(yes: Bool) {
         guard canAnswer, let d = pending?.decision else { return }
+        if yes, atDesk, let sid = permissionFor {  // only while the card you were asked about is still the one in view
+            let c = desk?.card(), same = ["sid", "view", "print"].allSatisfy { c?[$0] as? String == askedCard?[$0] as? String }
+            guard c?["sid"] as? String == sid, same else { pending = nil; outcome("cancelled"); say("That card has changed since I asked, so I did nothing."); return }
+        }
         pending = nil; turn += 1; Speaker.shared.stop()
         listener?.cancel(); listener = nil; free = false; Dictation.busy = false; deaf()
         let me = turn
@@ -575,7 +591,7 @@ final class VoiceControl: ObservableObject {
 
     private func ask(_ q: String, _ d: [String: Any], open sid: String?) {
         if let sid, !atDesk { store?.selected = sid }  // so you can see what you're agreeing to
-        pending = (d, Date()); message = q; phase = .question
+        pending = (d, Date()); askedCard = deskCard; message = q; phase = .question
         panel()
         Speaker.shared.speak(q, id: "voice")
         hideLater(Self.answerWithin); next()

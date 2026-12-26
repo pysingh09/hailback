@@ -15,6 +15,7 @@ enum Prefs {
     static let voiceTalk = "voiceTalk"          // the microphone opens again after each answer
     static let voiceHistory = "voiceHistory"      // off; what you said by voice and what it answered, see VoiceHistory
     static let recordOpenChat = "recordOpenChat"  // off; see OpenChatLog
+    static let deskSize = "deskSize"            // the size you dragged its card to; 0 is automatic
     static let avatarOrigin = "avatarOrigin"    // where you dragged it
     static let avatarDodges = "avatarDodges"    // it keeps out of the pointer's way
     static let avatarNews = "avatarNews"        // updates of your chats above it
@@ -222,8 +223,8 @@ private struct GeneralTab: View {
                 }
                 .help("Saves what it heard and what it answered as text, so you can see what went wrong. Never sound, and never the command of an approval. The newest 1,000 entries.")
                 Toggle("Show in the menu bar", isOn: $menuBar)
-                Toggle("Desk: all your chats in one window (⌘D)", isOn: $desk)
-                    .help("One card at a time for what needs you. While its window is open, Claude sums up each finished answer, on your plan.")
+                Toggle("Desk: what needs you, beside the avatar (⌘D)", isOn: $desk)
+                    .help("One card at a time for what needs you. While it's open, Claude sums up each finished answer, on your plan.")
                 Toggle("Show the avatar", isOn: $showAvatar)
                     .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Point at it for New Chat, Talk, reading replies aloud and Open Hailback. Press and hold it to talk, drag it anywhere, double-click to open the chat it's reacting to.")
                 Picker("Avatar look", selection: $avatarLook) { ForEach(AvatarLook.names.indices, id: \.self) { Text(AvatarLook.names[$0]).tag($0) } }

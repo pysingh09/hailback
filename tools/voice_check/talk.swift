@@ -171,11 +171,20 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
             check(!v.canAnswer && api.did.isEmpty, "a permission that isn't on the card can't be approved")
             card = nil; fresh(["one two three four"]); await tap(); await until { v.spoke }; card = ["sid": "b", "view": "v9", "print": "", "kind": "approval"]; await until { !api.asked.isEmpty }
             check(!api.asked.isEmpty && sent(0) == nil, "nothing was there when you began: a card that comes later isn't what you meant")
-            fresh(["later"]); await tap(); await until { v.message == "Okay, later." }
+            card = nil; fresh(["tell it to go", ""]); await tap(); await until { v.canAnswer }
+            check(v.canAnswer && api.did.isEmpty && v.message.hasSuffix("Go ahead?"), "with no card it asks before it does anything: \(v.message)")
+            v.click(yes: true); await until { api.did.count == 1 }; check(api.did == ["api/voice/send"], "and a yes does it")
+            let shown: [String: Any] = ["sid": "z", "view": "v", "print": "p1", "kind": "approval"]
+            card = shown; fresh(["approve", ""]); await tap(); await until { v.canAnswer }; check(v.permissionFor == "z", "a permission on the card can be approved")
+            card?["print"] = "p2"; v.click(yes: true); try? await Task.sleep(for: .milliseconds(150))
+            check(api.did.isEmpty && v.message.contains("has changed"), "not when the card changed after it asked")
+            card = shown; fresh(["approve", ""]); await tap(); await until { v.canAnswer }; v.click(yes: true); await until { api.did.count == 1 }
+            check(api.did == ["api/voice/answer"], "a click on Yes approves the card in view")
+            card = nil; fresh(["later"]); await tap(); await until { v.message == "Okay, later." }
             check(api.asked.isEmpty && own.last == "later", "\"later\" is for the Desk, and costs no request")
             fresh(["what next"]); api.answers["what next"] = ["do": "next"]; await tap(); await until { went == 1 }
             check(went == 1 && VoicePanel.shared.up == false, "\"next\" moves the Desk on and opens no chat")
-            LiveAudio.works = true; fresh(["hello"]); await tap(); await until { Speaker.shared.said.count == 1 }
+            card = shown; LiveAudio.works = true; fresh(["hello"]); await tap(); await until { Speaker.shared.said.count == 1 }
             check(!v.canCutIn, "a permission is read with the microphone closed"); LiveAudio.works = false
             fresh(["deploy it"]); await tap(); await until { v.canAnswer }
             check(v.canAnswer && !v.canHear, "while it waits for your yes, no other card is read"); v.click(yes: false)

@@ -68,9 +68,6 @@ struct HailbackApp: App {
             .commands { CommandGroup(after: .windowArrangement) { HealthMenuButton() } }
 
         Window("Voice History", id: "voice-history") { VoiceHistoryView() }
-        Window("Desk", id: "desk") { DeskView().environmentObject(store) }
-            .defaultSize(width: 620, height: 680)
-            .commandsRemoved()  // the Chats menu has it, with its shortcut
         Settings { SettingsView() }
 
         MenuBarExtra(isInserted: $menuBar) {
@@ -157,7 +154,6 @@ struct MenuBarLabel: View {
     var body: some View {
         Label(count == 0 ? "Hailback" : "\(count)", systemImage: count == 0 ? "terminal" : "exclamationmark.bubble.fill")
             .onReceive(NotificationCenter.default.publisher(for: .openHealth)) { _ in openWindow(id: "health") }
-            .onReceive(NotificationCenter.default.publisher(for: .openDesk)) { _ in openWindow(id: "desk"); NSApp.activate(ignoringOtherApps: true) }
             .onReceive(NotificationCenter.default.publisher(for: .openVoiceHistory)) { _ in openWindow(id: "voice-history"); NSApp.activate(ignoringOtherApps: true) }
             .onAppear {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
@@ -183,7 +179,7 @@ struct MenuBarList: View {
         }
         Divider()
         Button("Open Hailback") { open(nil) }.keyboardShortcut("o")
-        if desk { Button("Desk") { openWindow(id: "desk"); NSApp.activate(ignoringOtherApps: true) } }
+        if desk { Button("Desk") { Desk.shared.open() } }
         Button("New Chat…") { NSApp.activate(ignoringOtherApps: true); store.newChat() }
         Toggle("Show Avatar", isOn: $showAvatar)
         MenuBarHealth()

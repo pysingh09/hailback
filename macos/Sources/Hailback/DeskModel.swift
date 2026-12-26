@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 /// What the server says for the Desk (GET /api/desk).
@@ -133,5 +134,24 @@ struct DeskQueue {
         let part = chats.filter { " \(plain($0.title)) ".contains(" \(name) ") }
         let hit = exact.isEmpty ? part : exact
         return hit.count == 1 ? (hit[0].sid, text) : nil
+    }
+}
+
+/// How big the Desk's card is. 0 means automatic: 480 wide, and as high as what's on it.
+struct DeskSize: Equatable {
+    static let usual = CGSize(width: 480, height: 640), least = CGSize(width: 380, height: 300)
+    var width = 0.0, height = 0.0
+
+    /// Its window: what you chose, never past the room beside the avatar or the screen's height.
+    func window(room: Double, tallest: Double) -> CGSize {
+        CGSize(width: max(Self.least.width, min(width > 0 ? width : Self.usual.width, room)),
+               height: max(Self.least.height, min(height > 0 ? height : Self.usual.height, tallest)))
+    }
+    /// Dragged by an edge or a corner: only what that edge moves becomes your choice.
+    static func dragged(_ was: DeskSize, from: CGSize, by d: CGSize, room: Double, tallest: Double) -> DeskSize {
+        var n = was
+        if d.width != 0 { n.width = max(least.width, min(from.width + d.width, max(least.width, room))) }
+        if d.height != 0 { n.height = max(least.height, min(from.height + d.height, max(least.height, tallest))) }
+        return n
     }
 }

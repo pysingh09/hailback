@@ -22,16 +22,16 @@ final class VoicePanel {
             side.corner = .bottom
             p.setFrameOrigin(NSPoint(x: f.midX - w / 2, y: f.minY + 60))
         }
-        AvatarPanel.shared.onMove = { [weak self] in self?.follow() }
+        AvatarPanel.shared.onMove = { [weak self] in self?.follow(); Desk.shared.follow() }
         p.orderFrontRegardless()
     }
     func hide() { panel?.orderOut(nil) }
     /// The avatar was dragged: the conversation goes with it.
     func follow() { if panel?.isVisible == true { show() } }
 
-    static let card = 432.0
+    nonisolated static let card = 432.0
     /// Level with the avatar, 16 points from it: on its left, or on its right when there's no room; it grows away from the nearer edge of the screen.
-    static func beside(_ a: NSRect, in f: NSRect, _ window: NSSize) -> (NSPoint, Alignment) {
+    static func beside(_ a: NSRect, in f: NSRect, _ window: NSSize, card: Double = card) -> (NSPoint, Alignment) {
         let ball = 56.0, gap = 16.0, left = a.midX - ball - gap - card >= f.minX, high = a.midY > f.midY
         let y = high ? min(f.maxY - 8, a.midY + ball) - window.height : max(f.minY + 8, a.midY - ball)
         return (NSPoint(x: left ? a.midX - ball - gap - window.width : a.midX + ball + gap, y: y),

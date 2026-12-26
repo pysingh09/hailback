@@ -329,7 +329,7 @@ final class Store: ObservableObject {
 
     /// You can see Hailback: it's the front app, its window is on screen (not hidden or covered), and the Mac isn't locked.
     private var lookingAtApp: Bool {
-        guard NSApp.isActive, !Desk.inFront, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.occlusionState.contains(.visible) else { return false }
+        guard NSApp.isActive, !Desk.hasKeys, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.occlusionState.contains(.visible) else { return false }
         let d = CGSessionCopyCurrentDictionary() as? [String: Any]
         return (d?["CGSSessionScreenIsLocked"] as? Bool) != true
     }
