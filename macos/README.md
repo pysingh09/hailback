@@ -81,8 +81,8 @@ What it needs and what leaves your Mac: [Setup](../docs/SETUP.md#voice-control-m
 
 One place for all your chats, off until you turn it on in Settings. It opens beside the avatar, over the app you're in, and
 Hailback doesn't come forward. Open it with the avatar's tray button, the menu bar menu or **⌘D** in Hailback; **Esc**, the × or
-the same button closes it and the keyboard goes back to your app. Drag the avatar and it follows. Drag
-the card's free edges or corner to change its size (remembered); double-click there for the usual size.
+the same button closes it and the keyboard goes back to your app. Drag the avatar and it follows, or drag
+the card itself and it stays where you leave it (double-click its title: back beside the avatar). Drag its free edges or corner to change its size (remembered); double-click there for the usual size.
 
 - **One card at a time**: an approval, a question, a chat that may be stuck, or everything that finished. A card never changes
   under your hand; what comes after it is in the line at the bottom. **Later** puts it at the back.
@@ -91,8 +91,8 @@ the card's free edges or corner to change its size (remembered); double-click th
 - **Approvals are never summed up**: the card shows the exact command or file edit. If it can't show all of it, it offers
   **Open Chat** instead of Yes.
 - **Type** to answer the card. Enter only sends your words; a permission needs a clear yes or no. Start with a chat's name
-  (`docs: fix the header`) or use the **To** menu for another chat. **Hailback decides** works out which
-  chat you mean and asks first; it also does that when you start with "tell the…" or "ask the…".
+  (`docs: fix the header`) or use the **To** menu for another chat. **Hailback decides** is the default: a plain yes, no or
+  choice goes to the card at once, other words for that chat go there as you typed them, and for any other chat it asks first.
 - **Talk** with the microphone in the box, or **⌥\`** while the Desk is on screen: your words go with the card you see, and the
   conversation stays in the Desk. New cards are read out (a command never is). "Later" and "got it" work too; a permission
   needs "approve", or a click on Yes. With voice off, cards are read only while replies are read aloud (⇧⌘L).

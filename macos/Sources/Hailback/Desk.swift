@@ -7,7 +7,7 @@ import SwiftUI
 @MainActor
 final class Desk: ObservableObject {
     static let shared = Desk()
-    enum Target: Equatable { case card, chat(String), anyone }
+    enum Target: Equatable { case chat(String), anyone }
     struct Said: Equatable { let me: String, it: String }
 
     @Published private(set) var queue = DeskQueue()
@@ -18,7 +18,7 @@ final class Desk: ObservableObject {
     @Published private(set) var busy = false
     @Published private(set) var asking: (question: String, decision: [String: Any])?  // what a typed command would do
     @Published private(set) var whole: (key: String, text: String)?  // everything the chat said, when you asked for it
-    @Published var target = Target.card
+    @Published var target = Target.anyone  // Hailback decides, until you pick a chat
     @Published private(set) var avatar = AvatarState()
     @Published private var drafts: [String: String] = [:]  // per card: words typed for one chat never move to another
     private(set) var panel: NSPanel?
@@ -38,6 +38,7 @@ final class Desk: ObservableObject {
     func attach(_ s: Store) {
         store = s
         if let z = UserDefaults.standard.array(forKey: Prefs.deskSize) as? [Double], z.count == 2 { chosen = DeskSize(width: z[0], height: z[1]) }
+        spot = (UserDefaults.standard.array(forKey: Prefs.deskSpot) as? [Double]).flatMap(DeskSpot.init(saved:))
         VoiceControl.shared.desk = .init(front: { Desk.inFront }, card: { [weak self] in self?.spokenCard }, own: { [weak self] in self?.own($0) },
                                          done: { [weak self] in self?.spoken($0, $1, $2) }, later: { [weak self] in self?.later() })
     }
@@ -58,42 +59,65 @@ final class Desk: ObservableObject {
     var shown = 0.0                                    // how high the card is now
     private var grabbed: (at: NSPoint, size: CGSize, was: DeskSize)?
 
-    private func area(_ a: NSRect?) -> NSRect? {
-        let at = a.map { NSPoint(x: $0.midX, y: $0.midY) } ?? NSEvent.mouseLocation
-        return (NSScreen.screens.first { $0.frame.contains(at) } ?? NSScreen.main)?.visibleFrame
+    private var spot: DeskSpot?                        // where you dragged it to; nil is beside the avatar
+    private var held: (at: NSPoint, card: NSRect)?
+
+    private static func screen(_ p: NSPoint) -> NSRect? { NSScreen.screens.first { $0.frame.contains(p) }?.visibleFrame }
+    /// The part of its window that you see.
+    private var card: NSRect {
+        guard let f = panel?.frame else { return .zero }
+        let h = shown > 0 ? min(shown, f.height - 16) : f.height - 16
+        return NSRect(x: f.minX + 8, y: corner == .topLeading || corner == .topTrailing ? f.maxY - 8 - h : f.minY + 8, width: f.width - 16, height: h)
     }
-    /// The width there is on the avatar's left and right.
-    private func room(_ a: NSRect?, _ f: NSRect) -> (left: Double, right: Double) {
-        guard let a else { return (f.width - 16, f.width - 16) }
-        return (a.midX - 72 - f.minX, f.maxX - a.midX - 72)
+    /// Its screen, the corner that stays put, and how big its window can get from there.
+    private func frame() -> (area: NSRect, corner: Alignment, room: CGSize)? {
+        if let s = spot, let f = Self.screen(s.at) { return (f, s.corner, s.room(in: f)) }
+        guard let a = AvatarPanel.shared.place else {
+            guard let f = (panel?.isVisible == true ? panel?.screen?.visibleFrame : Self.screen(NSEvent.mouseLocation)) ?? NSScreen.main?.visibleFrame else { return nil }
+            return (f, .topTrailing, CGSize(width: f.width - 16, height: f.height - 16))
+        }
+        guard let f = Self.screen(NSPoint(x: a.midX, y: a.midY)) ?? NSScreen.main?.visibleFrame else { return nil }
+        return (f, corner, CGSize(width: max(a.midX - 72 - f.minX, f.maxX - a.midX - 72), height: f.height - 16))
     }
     private func place() {
-        guard let p = panel else { return }
-        let a = AvatarPanel.shared.place
+        guard let p = panel, let b = frame() else { return }
+        let a = AvatarPanel.shared.place, f = b.area
         if ownAvatar != (a == nil) { ownAvatar = a == nil }
-        guard let f = a == nil && p.isVisible ? p.screen?.visibleFrame : area(a) else { return }
-        let r = room(a, f), s = chosen.window(room: max(r.left, r.right), tallest: f.height - 16)
-        var o = NSPoint(x: f.maxX - s.width - 8, y: f.maxY - s.height - 8), c = Alignment.topTrailing
-        if let a { (o, c) = VoicePanel.beside(a, in: f, s, card: s.width) }
-        o.x = max(f.minX, min(o.x, f.maxX - s.width)); o.y = max(f.minY, min(o.y, f.maxY - s.height))
+        let s = chosen.window(room: b.room.width, tallest: b.room.height)
+        var o = NSPoint(x: f.maxX - s.width - 8, y: f.maxY - s.height - 8), c = b.corner
+        if let spot, Self.screen(spot.at) != nil { o = spot.origin(s) }
+        else {
+            if let a { (o, c) = VoicePanel.beside(a, in: f, s, card: s.width) }
+            o.x = max(f.minX, min(o.x, f.maxX - s.width)); o.y = max(f.minY, min(o.y, f.maxY - s.height))
+        }
         if corner != c { corner = c }
         if size != s { size = s }
         let to = NSRect(origin: o, size: s)
         if p.frame != to { p.setFrame(to, display: true) }
     }
-    /// An edge or the corner away from the avatar is dragged. `x` and `y`: whether it changes the width and the height.
+    /// The free edges, or the corner between them, are dragged. `x` and `y`: whether it changes the width and the height.
     func resize(_ m: NSPoint, x: Bool, y: Bool) {
-        guard let p = panel else { return }
-        guard let g = grabbed else { grabbed = (m, CGSize(width: size.width, height: shown > 0 ? shown + 16 : size.height), chosen); return }
-        let a = AvatarPanel.shared.place
-        guard let f = p.screen?.visibleFrame else { return }
-        let r = room(a, f), trailing = corner == .topTrailing || corner == .bottomTrailing, top = corner == .topTrailing || corner == .topLeading
+        guard let g = grabbed else { grabbed = (m, CGSize(width: size.width, height: card.height + 16), chosen); return }
+        guard let b = frame() else { return }
+        let trailing = corner == .topTrailing || corner == .bottomTrailing, top = corner == .topTrailing || corner == .topLeading
+        var wide = b.room.width
+        if spot == nil, let a = AvatarPanel.shared.place { wide = trailing ? a.midX - 72 - b.area.minX : b.area.maxX - a.midX - 72 }  // it stays on its side of the avatar
         let d = CGSize(width: x ? (trailing ? g.at.x - m.x : m.x - g.at.x) : 0, height: y ? (top ? g.at.y - m.y : m.y - g.at.y) : 0)
-        chosen = .dragged(g.was, from: g.size, by: d, room: trailing ? r.left : r.right, tallest: f.height - 16)
+        chosen = .dragged(g.was, from: g.size, by: d, room: wide, tallest: b.room.height)
         place()
     }
     func resized() { grabbed = nil; UserDefaults.standard.set([chosen.width, chosen.height], forKey: Prefs.deskSize) }
     func usualSize() { chosen = DeskSize(); resized(); place() }
+
+    /// The card itself is dragged: it stays where you leave it, also when the avatar moves.
+    func move(_ m: NSPoint) {
+        guard let h = held else { held = (m, card); return }
+        guard spot != nil || hypot(m.x - h.at.x, m.y - h.at.y) > 3, let f = Self.screen(m) else { return }  // a click isn't a drag
+        spot = DeskSpot(h.card.offsetBy(dx: m.x - h.at.x, dy: m.y - h.at.y), in: f)
+        place()
+    }
+    func moved() { held = nil; if let s = spot { UserDefaults.standard.set(s.saved, forKey: Prefs.deskSpot) } }
+    func besideAvatar() { held = nil; spot = nil; UserDefaults.standard.removeObject(forKey: Prefs.deskSpot); place() }
 
     private func make(_ s: Store) -> NSPanel {
         let p = DeskPanel(contentRect: NSRect(origin: .zero, size: size), styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
@@ -140,7 +164,7 @@ final class Desk: ObservableObject {
     }
     private func afterChange(_ was: String?) {
         guard queue.key != was || queue.movedOn else { return }
-        if queue.key != was { target = .card; whole = nil; problem = ""; if let i = queue.item { DeskUse.note("shown", i) } }
+        if queue.key != was { target = .anyone; whole = nil; problem = ""; if let i = queue.item { DeskUse.note("shown", i) } }
         // the buttons come alive a moment later
         Task { try? await Task.sleep(for: .seconds(DeskQueue.settle + 0.05)); objectWillChange.send() }
     }
@@ -197,13 +221,9 @@ final class Desk: ObservableObject {
     var address: (target: Target, text: String) {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if let a = DeskQueue.addressed(t, chats) { return (.chat(a.sid), a.text) }
-        if target != .card { return (target, t) }
-        if DeskQueue.passesOn(t) { return (.anyone, t) }
-        switch queue.item {
-        case .card(let c)?: return (.chat(c.sid), t)
-        case .finished(let f)?: return (f.count == 1 ? .chat(f[0].sid) : .anyone, t)
-        case nil: return (.anyone, t)
-        }
+        if target != .anyone { return (target, t) }
+        if case .card(let c)? = queue.item, DeskQueue.answers(t, queue.item) { return (.chat(c.sid), t) }
+        return (.anyone, t)
     }
     func name(_ t: Target) -> String {
         guard case .chat(let sid) = t else { return "Hailback decides" }
@@ -218,7 +238,7 @@ final class Desk: ObservableObject {
             let wrong = await work()
             busy = false
             if let wrong { problem = wrong; load(); return }
-            said = Said(me: me, it: done); drafts[from] = nil; target = .card; asking = nil
+            said = Said(me: me, it: done); drafts[from] = nil; target = .anyone; asking = nil
             if let card { let was = queue.key; DeskUse.note("answered", card); queue.done(card, now: now); afterChange(was) }
             store?.refresh(); asked = now - 1  // look again in a second
         }
@@ -304,13 +324,21 @@ final class Desk: ObservableObject {
     /// No chat named: Hailback works out what you mean, and says what it would do before it does it.
     private func decide(_ text: String) {
         busy = true; problem = ""; asking = nil
-        let from = slot
+        let from = slot, item = queue.item, card = spokenCard
         Task {
-            let d = try? await HailbackAPI.shared.post("api/voice/decide", ["heard": text])
+            let d = try? await HailbackAPI.shared.post("api/voice/decide", card.map { ["heard": text, "open": "", "card": $0] } ?? ["heard": text])
             busy = false
             guard let d else { problem = "Hailback's server didn't answer. Nothing was done."; return }
             let say = d["say"] as? String ?? "", confirm = d["confirm"] as? String ?? ""
-            if d["post"] is [String: Any] {
+            if let p = d["post"] as? [String: Any] {
+                // for the chat on the card: your own words go, if it's still that card; a permission takes only a clear yes or no
+                if let sid = card?["sid"] as? String, d["sid"] as? String == sid {
+                    if card?["kind"] as? String == "approval" { problem = "It needs a clear answer first. Nothing was sent."; return }
+                    if p["path"] as? String == "api/voice/send", let view = card?["view"] as? String {
+                        run(text, "Sent to \(name(.chat(sid))).", card: item) { await Self.post("api/voice/send", ["sid": sid, "text": text, "view": view]) }
+                        return
+                    }
+                }
                 asking = (confirm.isEmpty ? say.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) + ". Go ahead?" : confirm, d)
                 if let t = d["text"] as? String, confirm.isEmpty, !t.isEmpty { asking?.question = "“\(t)”: " + (asking?.question ?? "") }
                 return
@@ -322,7 +350,8 @@ final class Desk: ObservableObject {
     func goAhead(_ yes: Bool) {
         guard let a = asking, !busy else { return }
         guard yes, let p = a.decision["post"] as? [String: Any], let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { asking = nil; return }
-        run(draft, "Done.", card: nil) { await Self.post(path, body) }
+        let to = path == "api/voice/send" ? body["sid"] as? String : nil
+        run(draft, to.map { "Sent to \(name(.chat($0)))." } ?? "Done.", card: nil) { await Self.post(path, body) }
     }
 }
 
@@ -372,8 +401,8 @@ struct DeskView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Desk").font(.system(size: 12, weight: .semibold)).foregroundStyle(Look.muted)
-                Spacer()
+                Text("Desk").font(.system(size: 12, weight: .semibold)).foregroundStyle(Look.muted).frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                    .overlay(DeskHandle(does: .move))
                 Button { desk.close() } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Look.muted).frame(width: 22, height: 20).contentShape(Rectangle()) }
                     .buttonStyle(.plain).help("Close (Esc)").accessibilityLabel("Close")
             }.padding(.leading, 16).padding(.trailing, 10).padding(.top, 10)
@@ -381,11 +410,13 @@ struct DeskView: View {
             exchange
             ScrollView {
                 front.padding(.horizontal, 20).padding(.vertical, 12).frame(maxWidth: .infinity)
+                    .background(DeskHandle(does: .move))  // the scroll view keeps clicks from the one behind the card
                     .onGeometryChange(for: Double.self) { $0.size.height } action: { tall = $0 }
             }.scrollBounceBehavior(.basedOnSize)
-                .frame(height: desk.chosen.height > 0 ? nil : min(tall, desk.ownAvatar ? 300 : 400))
+                .frame(height: desk.chosen.height > 0 ? nil : min(tall, max(100, desk.size.height - (desk.ownAvatar ? 340 : 240))))
             bar
         }
+        .background(DeskHandle(does: .move))
         .background(Look.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Look.hairline).allowsHitTesting(false))
         .overlay { DeskEdges(corner: desk.corner) }
@@ -486,8 +517,8 @@ struct DeskView: View {
         return VStack(spacing: 8) {
             HStack(spacing: 8) {
                 Menu {
-                    if let c = desk.queue.card { Button("This card: \(c.title)") { desk.target = .chat(c.sid) } }
                     Button("Hailback decides") { desk.target = .anyone }
+                    if let c = desk.queue.card { Button("This card: \(c.title)") { desk.target = .chat(c.sid) } }
                     Divider()
                     ForEach(desk.chats, id: \.sid) { c in Button(c.title) { desk.target = .chat(c.sid) } }
                 } label: { Text("To: \(here(to) ? "this chat" : desk.name(to))").font(.system(size: 12, weight: .medium)).lineLimit(1) }
@@ -645,42 +676,51 @@ private struct DeskEdges: View {
     private var down: Bool { corner == .topLeading || corner == .topTrailing }
     var body: some View {
         ZStack {
-            DeskEdge(x: true, y: false, right: right, down: down).frame(width: 8).frame(maxWidth: .infinity, alignment: right ? .trailing : .leading).offset(x: right ? 4 : -4)
-            DeskEdge(x: false, y: true, right: right, down: down).frame(height: 8).frame(maxHeight: .infinity, alignment: down ? .bottom : .top).offset(y: down ? 4 : -4)
+            DeskHandle(does: .size(x: true, y: false, right: right, down: down)).frame(width: 8).frame(maxWidth: .infinity, alignment: right ? .trailing : .leading).offset(x: right ? 4 : -4)
+            DeskHandle(does: .size(x: false, y: true, right: right, down: down)).frame(height: 8).frame(maxHeight: .infinity, alignment: down ? .bottom : .top).offset(y: down ? 4 : -4)
             ZStack {
                 Path { p in for d in [4.0, 8.0] { p.move(to: CGPoint(x: 10 - d, y: 10)); p.addLine(to: CGPoint(x: 10, y: 10 - d)) } }
                     .stroke(Look.muted.opacity(0.7), style: .init(lineWidth: 1.2, lineCap: .round)).frame(width: 10, height: 10)
                     .scaleEffect(x: right ? 1 : -1, y: down ? 1 : -1)
-                DeskEdge(x: true, y: true, right: right, down: down)
+                DeskHandle(does: .size(x: true, y: true, right: right, down: down))
             }.frame(width: 18, height: 18)
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: right ? (down ? .bottomTrailing : .topTrailing) : (down ? .bottomLeading : .topLeading))
         }.accessibilityHidden(true)
     }
 }
-private struct DeskEdge: NSViewRepresentable {
-    let x: Bool, y: Bool, right: Bool, down: Bool
+/// What you grab to move or resize the card.
+private struct DeskHandle: NSViewRepresentable {
+    enum Does: Equatable { case move, size(x: Bool, y: Bool, right: Bool, down: Bool) }
+    let does: Does
     final class Grip: NSView {
-        var x = false, y = false, cursor = NSCursor.arrow
+        var does = Does.move, cursor: NSCursor?
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
         override func updateTrackingAreas() {
             super.updateTrackingAreas(); trackingAreas.forEach(removeTrackingArea)
-            addTrackingArea(NSTrackingArea(rect: bounds, options: [.cursorUpdate, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self))
+            if cursor != nil { addTrackingArea(NSTrackingArea(rect: bounds, options: [.cursorUpdate, .mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)) }
         }
-        override func cursorUpdate(with event: NSEvent) { cursor.set() }
-        override func mouseEntered(with event: NSEvent) { cursor.set() }
+        override func cursorUpdate(with event: NSEvent) { cursor?.set() }
+        override func mouseEntered(with event: NSEvent) { cursor?.set() }
         override func mouseExited(with event: NSEvent) { NSCursor.arrow.set() }
         /// On the screen, never in the window: that moves under the pointer while you drag.
         private func spot(_ e: NSEvent) -> NSPoint {
             guard let c = e.cgEvent?.location, let h = NSScreen.screens.first?.frame.height else { return NSEvent.mouseLocation }
             return NSPoint(x: c.x, y: h - c.y)
         }
-        override func mouseDown(with e: NSEvent) { if e.clickCount == 2 { Desk.shared.usualSize() } else { Desk.shared.resize(spot(e), x: x, y: y) } }
-        override func mouseDragged(with e: NSEvent) { cursor.set(); Desk.shared.resize(spot(e), x: x, y: y) }
-        override func mouseUp(with e: NSEvent) { Desk.shared.resized() }
+        private func drag(_ e: NSEvent) {
+            switch does { case .move: Desk.shared.move(spot(e)); case .size(let x, let y, _, _): Desk.shared.resize(spot(e), x: x, y: y) }
+        }
+        override func mouseDown(with e: NSEvent) {
+            guard e.clickCount == 2 else { drag(e); return }
+            if does == .move { Desk.shared.besideAvatar() } else { Desk.shared.usualSize() }
+        }
+        override func mouseDragged(with e: NSEvent) { cursor?.set(); drag(e) }
+        override func mouseUp(with e: NSEvent) { if does == .move { Desk.shared.moved() } else { Desk.shared.resized() } }
     }
-    func makeNSView(context: Context) -> Grip { Grip() }
+    func makeNSView(context: Context) -> Grip { let g = Grip(); updateNSView(g, context: context); return g }
     func updateNSView(_ v: Grip, context: Context) {
-        v.x = x; v.y = y
+        v.does = does
+        guard case .size(let x, let y, let right, let down) = does else { v.toolTip = nil; return }
         if #available(macOS 15, *) {
             v.cursor = .frameResize(position: x && y ? (right ? (down ? .bottomRight : .topRight) : (down ? .bottomLeft : .topLeft)) : x ? (right ? .right : .left) : (down ? .bottom : .top), directions: .all)
         } else { v.cursor = x && y ? .crosshair : x ? .resizeLeftRight : .resizeUpDown }

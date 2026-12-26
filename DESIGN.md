@@ -57,7 +57,7 @@ Use the names, not raw colours in views.
 - Voice History is a plain list split by hairlines, with its buttons in a bar at the bottom.
 
 ## Desk
-- A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge), over any app; never a window of its own. One card, one box to type in at the bottom. Avatar off: it's drawn on the card. Never a list of chats or a chat history.
+- A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app; never a window of its own. One card, one box to type in at the bottom. Avatar off: it's drawn on the card. Never a list of chats or a chat history.
 - A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**.
 - One main button per card. Text that isn't a summary says so. The last exchange is one `muted` line above the card.
 - The microphone in the box is red while it's open. In a conversation the avatar here is the speaker, and there is no voice panel.

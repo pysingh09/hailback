@@ -42,8 +42,6 @@ import Foundation
         ok(a?.sid == "2" && a?.text == "run the tests: all", "a chat named first")
         ok(DeskQueue.addressed("docs site: go", chats)?.sid == "1", "its whole name")
         for t in ["docs: go", "note: go", "ap: go", "API:", "run the api: now", "just go"] { ok(DeskQueue.addressed(t, chats) == nil, "\(t) names no single chat") }
-        for t in ["tell the docs chat to add tests", "Ask the one about the bread shop when it closes", "please tell API to stop", "can you ask docs for the link"] { ok(DeskQueue.passesOn(t), "\(t) may be for another chat") }
-        for t in ["tell me more", "ask it again", "tell them we're late", "tell me what the docs chat does", "yes", "the docs chat has it", "telling is fine", "tell", "ask me first"] { ok(!DeskQueue.passesOn(t), "\(t) is for the card") }
         let links = DeskText.marks("[a](https://example.com) [b](file:///etc/hosts) [c](x-app://run) [d](HTTP://example.com) [e](/etc/hosts) **f**")
         ok(links.runs.compactMap { $0.link?.absoluteString } == ["https://example.com", "HTTP://example.com"] && String(links.characters) == "a b c d e f", "only web links can be clicked")
         func ask(_ r: DeskRequest) -> DeskQueue.Item { .card(DeskCard(sid: "s", title: "Shop", view: "", print: "", kind: "approval", say: "", ask: "", yes: "", summary: "none", since: 0, request: r)) }
@@ -55,11 +53,19 @@ import Foundation
         ok(DeskQueue.own("okay", .card(card("a"))) == nil && DeskQueue.own("next add tests", .card(card("a"))) == nil && DeskQueue.own("later", nil) == nil, "said to a chat")
         let j = #"{"cards":[{"sid":"a","title":"t","view":"v","print":"p","since":1.5,"kind":"approval","say":"","ask":"","yes":"","summary":"none","request":{"text":"ls","whole":true,"note":"","choices":[{"label":"Yes","about":"","index":0}]}}],"finished":[],"working":[{"sid":"w","title":"x","view":"y"}],"chats":[]}"#
         ok((try? JSONDecoder().decode(DeskNews.self, from: Data(j.utf8)))?.cards.first?.request?.choices.first?.index == 0, "reads the server's answer")
+        let pick = ask(DeskRequest(text: "Which colour?", whole: true, choices: [DeskChoice(label: "Blue"), DeskChoice(label: "Red")]))
+        ok(DeskQueue.answers("yes", .card(card("a"))) && DeskQueue.answers("blue", pick) && DeskQueue.answers("2", pick), "a plain answer is for the card")
+        ok(!DeskQueue.answers("yes but check it first", .card(card("a"))) && !DeskQueue.answers("tell docs to add tests", .card(card("a"))) && !DeskQueue.answers("yes", pick)
+           && !DeskQueue.answers("yes", .finished([card("a")])) && !DeskQueue.answers("yes", nil), "for anything else Hailback decides")
         let z = DeskSize(), at = CGSize(width: 480, height: 320)
         ok(z.window(room: 2000, tallest: 900) == DeskSize.usual, "size: automatic until you drag it")
         ok(DeskSize.dragged(z, from: at, by: CGSize(width: 120, height: 0), room: 2000, tallest: 900) == DeskSize(width: 600, height: 0), "an edge changes only its own side")
         ok(DeskSize.dragged(z, from: at, by: CGSize(width: -900, height: 5000), room: 2000, tallest: 900) == DeskSize(width: 380, height: 900), "never too small, never past the screen")
         ok(DeskSize(width: 900, height: 800).window(room: 500, tallest: 600) == CGSize(width: 500, height: 600), "a smaller screen gets a smaller card")
+        let screen = CGRect(x: 0, y: 0, width: 1400, height: 900)
+        let low = DeskSpot(CGRect(x: 100, y: -50, width: 464, height: 300), in: screen), far = DeskSpot(CGRect(x: 1300, y: 700, width: 464, height: 300), in: screen)
+        ok(low.at == CGPoint(x: 100, y: 8) && low.corner == .bottomLeading && low.origin(DeskSize.usual) == CGPoint(x: 92, y: 0), "moved: kept on the screen, grows up from the bottom")
+        ok(far.at == CGPoint(x: 1392, y: 892) && far.corner == .topTrailing && DeskSpot(saved: far.saved) == far && DeskSpot(saved: [1]) == nil, "moved: grows away from the corner, and is remembered")
         print(failed == 0 ? "desk queue: ok" : "desk queue: \(failed) failed"); exit(failed == 0 ? 0 : 1)
     }
 }

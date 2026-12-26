@@ -16,6 +16,7 @@ enum Prefs {
     static let voiceHistory = "voiceHistory"      // off; what you said by voice and what it answered, see VoiceHistory
     static let recordOpenChat = "recordOpenChat"  // off; see OpenChatLog
     static let deskSize = "deskSize"            // the size you dragged its card to; 0 is automatic
+    static let deskSpot = "deskSpot"            // where you dragged its card to; none is beside the avatar
     static let avatarOrigin = "avatarOrigin"    // where you dragged it
     static let avatarDodges = "avatarDodges"    // it keeps out of the pointer's way
     static let avatarNews = "avatarNews"        // updates of your chats above it

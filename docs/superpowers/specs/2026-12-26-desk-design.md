@@ -169,6 +169,10 @@ keyboard without bringing Hailback forward. The avatar stays where it is; it's d
 Considered: a page inside Hailback's main window (still means switching to Hailback). While the card is on screen, the avatar's
 own updates and Mac notifications stay quiet.
 
+Later that day: the card can be moved and resized, and typed words go through "Hailback decides" by default (the owner's choice)
+instead of straight to the card's chat. A plain yes, no or named choice still goes to the card without Claude. Words for the
+card's chat are sent as typed, words for another chat ask first, and a permission still takes only a clear yes or no.
+
 ## Testing
 - `tools/test_desk.py` (made-up chats, fake Claude): order, grouping, Later, stuck, a card whose chat changed before a click, typed
   and spoken yes, a reply that mentions another chat's name, a failed summary, a very long answer, chat text that gives orders.

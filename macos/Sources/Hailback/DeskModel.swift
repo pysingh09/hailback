@@ -1,5 +1,6 @@
 import CoreGraphics
 import Foundation
+import SwiftUI
 
 /// What the server says for the Desk (GET /api/desk).
 struct DeskChoice: Decodable, Equatable { let label: String; var about: String? = nil, key: String? = nil, index: Int? = nil }
@@ -118,12 +119,11 @@ struct DeskQueue {
         let starts = p.count < 3 ? [] : all.indices.filter { plain(all[$0].label).hasPrefix(p + " ") }
         return same.isEmpty && starts.count == 1 ? starts[0] : nil
     }
-    /// "tell the docs chat to…", "ask the one about…": may be for another chat than the card's, so Hailback works it out and asks first.
-    static func passesOn(_ t: String) -> Bool {
-        var w = plain(t).split(separator: " ").map(String.init)
-        while let f = w.first, ["please", "pls", "hey", "ok", "okay", "and", "also", "now", "can", "could", "you"].contains(f) { w.removeFirst() }
-        guard w.count > 2, ["tell", "ask"].contains(w[0]) else { return false }
-        return !["me", "it", "him", "her", "them", "us", "you", "yourself", "again", "if", "what", "why", "how", "when", "whether"].contains(w[1])
+    /// A plain answer to the card: a clear yes or no, or one of its choices. It goes there at once; for anything else Hailback works out where.
+    static func answers(_ t: String, _ i: Item?) -> Bool {
+        guard case .card(let c)? = i else { return false }
+        if let all = c.request?.choices, !all.isEmpty { return choice(t, in: all) != nil }
+        return yesNo(t) != nil
     }
     /// "docs: fix the header" is for the docs chat: its name, or whole words of it that no other chat has.
     static func addressed(_ t: String, _ chats: [DeskChat]) -> (sid: String, text: String)? {
@@ -154,4 +154,22 @@ struct DeskSize: Equatable {
         if d.height != 0 { n.height = max(least.height, min(from.height + d.height, max(least.height, tallest))) }
         return n
     }
+}
+
+/// Where you left the card: one corner of it, the one nearest a corner of the screen, so it grows towards the middle.
+struct DeskSpot: Equatable {
+    var at: CGPoint, right: Bool, top: Bool
+
+    /// Kept whole on the screen.
+    init(_ card: CGRect, in f: CGRect) {
+        let x = max(f.minX + 8, min(card.minX, f.maxX - 8 - card.width)), y = max(f.minY + 8, min(card.minY, f.maxY - 8 - card.height))
+        right = x + card.width / 2 > f.midX; top = y + card.height / 2 > f.midY
+        at = CGPoint(x: right ? x + card.width : x, y: top ? y + card.height : y)
+    }
+    init?(saved: [Double]) { guard saved.count == 4 else { return nil }; at = CGPoint(x: saved[0], y: saved[1]); right = saved[2] == 1; top = saved[3] == 1 }
+    var saved: [Double] { [at.x, at.y, right ? 1 : 0, top ? 1 : 0] }
+    var corner: Alignment { top ? (right ? .topTrailing : .topLeading) : (right ? .bottomTrailing : .bottomLeading) }
+    /// How big its window can be, 8 points around the card included.
+    func room(in f: CGRect) -> CGSize { CGSize(width: (right ? at.x - f.minX : f.maxX - at.x) + 8, height: (top ? at.y - f.minY : f.maxY - at.y) + 8) }
+    func origin(_ window: CGSize) -> CGPoint { CGPoint(x: right ? at.x + 8 - window.width : at.x - 8, y: top ? at.y + 8 - window.height : at.y - 8) }
 }
