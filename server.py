@@ -965,7 +965,7 @@ def answer_key(sid, key, seen=""):
         # the number has to mean what the app showed: not when a permission box or another menu is up now
         text = providers.screen_text(s["tty"], lines=60, max_age=0)
         menu, qs = providers.screen_menu(text), pt.get("questions")
-        if voicectl.prompt_box(text) or (qs and menu and not any(desk.on_screen(q, menu) for q in qs)):
+        if voicectl.prompt_box(text) or (qs and not any(desk.on_screen(q, menu) for q in qs)):
             return "changed" if qs else "its options aren't a plain yes or no, so nothing was pressed. Answer it in the chat"
     if not ours:
         return press_key(sid, key)
@@ -1118,7 +1118,7 @@ def desk_decide(card, heard, asked, **k):
     def find(sid):
         invalidate_sessions()
         return _session_of(sid)
-    return desk.on_card(card, find, voicectl.view, voicectl.title, lambda said: voice_decide(heard, "", asked, said=said, **k))
+    return desk.on_card(card, find, voicectl.view, voicectl.title, lambda said: voice_decide(heard, "", asked, said=said, **k), _desk_request)
 
 
 def voice_end(sid, seen):

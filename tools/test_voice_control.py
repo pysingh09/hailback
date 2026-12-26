@@ -396,7 +396,7 @@ n = len(did)
 shown[0] = "no menu"
 assert "nothing was pressed" in server.answer_key(B, "3") and len(did) == n
 now[0] = {**now[0], "pending_tool": ASK}
-assert server.answer_key(B, "3") == "ok" and did[-1] == "3"  # a question's third option is just that
+assert server.answer_key(B, "1") == "changed" and len(did) == n  # no question on its screen: nothing to answer
 n, shown[0] = len(did), box()
 assert server.answer_key(B, "1") == "changed" and len(did) == n  # a permission box over the question: 1 would say yes to that
 now[0] = {**now[0], "pending_tool": MENU}

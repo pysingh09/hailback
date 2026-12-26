@@ -91,6 +91,7 @@ final class Desk: ObservableObject {
     private var readKey = ""      // the card that was read aloud last
     private var again = false
     private var spokenCard: [String: Any]? {
+        guard queue.ready(now) else { return nil }  // it only just came: your words were for the one before
         let c: DeskCard
         switch queue.item { case .card(let x)?: c = x; case .finished(let f)? where f.count == 1: c = f[0]; default: return nil }
         return ["sid": c.sid, "view": c.view, "print": c.print, "say": [c.say, c.yes.isEmpty ? c.ask : c.yes].joined(separator: " "), "kind": c.kind]
@@ -338,7 +339,13 @@ struct DeskView: View {
     }
 
     @ViewBuilder private var front: some View {
-        if talkingHere, voice.canAnswer { ask(voice.message) { voice.click(yes: $0) } }
+        if talkingHere, voice.canAnswer {
+            ask(voice.message) { voice.click(yes: $0) }
+            if let r = desk.queue.card?.request, r.choices.isEmpty {  // what you're agreeing to stays in view
+                ScrollView { Text(r.text).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Look.ink).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
+                    .frame(maxHeight: 220).deskBox().padding(.top, 14)
+            }
+        }
         else if talkingHere, voice.phase == .sending {
             VStack(spacing: 14) { big(voice.message); Button("Stop") { voice.dismiss() }.buttonStyle(LookButton()) }
         }

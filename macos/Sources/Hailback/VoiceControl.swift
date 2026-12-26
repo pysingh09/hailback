@@ -254,7 +254,7 @@ final class VoiceControl: ObservableObject {
     private func listen(free f: Bool) {
         turn += 1
         let me = turn
-        atDesk = desk?.front() == true; deskCard = nil
+        atDesk = desk?.front() == true; deskCard = atDesk ? desk?.card() : nil
         talking = Self.keepsGoing; holding = false; free = f; spoke = false; kept = !f; openedAt = nil; before = nil
         Speaker.shared.stop()  // before the microphone opens, so its voice is never taken for yours
         HotKey.escape.unregister()
@@ -391,7 +391,7 @@ final class VoiceControl: ObservableObject {
                                        "said": reads.filter { Date().timeIntervalSince($0.at) < 300 }.map { ["sid": $0.sid, "text": String($0.text.suffix(500))] },
                                        "earlier": rounds.map { ["me": String($0.me.prefix(300)), "it": String($0.it.prefix(300))] }]
             if let asked { body["asked"] = asked }
-            if atDesk { body["open"] = ""; if let c = deskCard ?? desk?.card() { body["card"] = c } }
+            if atDesk { body["open"] = ""; if let c = deskCard { body["card"] = c } }
             guard let d = try? await HailbackAPI.shared.post("api/voice/decide", body) else {
                 if me == turn { talking = false; say("Hailback's server didn't answer. Nothing was done.") }
                 return
@@ -416,6 +416,11 @@ final class VoiceControl: ObservableObject {
         let act = d["do"] as? String ?? "none", sid = d["sid"] as? String
         let confirm = d["confirm"] as? String ?? "", text = d["say"] as? String ?? ""
         answer = confirm.isEmpty ? text : confirm; message = answer
+        let post = d["post"] as? [String: Any]
+        if atDesk, Self.risky.contains(post?["path"] as? String ?? ""),
+           deskCard?["kind"] as? String != "approval" || deskCard?["sid"] as? String != (post?["body"] as? [String: Any])?["sid"] as? String {
+            say("That permission isn't on the Desk right now, so I did nothing. Open that chat to answer it."); return  // you can't see it
+        }
         if !confirm.isEmpty { ask(confirm, d, open: sid); return }
         if let wait = d["wait"] as? Double, wait == 0 {  // plain and clear: it happens now, and you hear what
             Speaker.shared.speak(text, id: "voice")

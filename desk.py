@@ -251,7 +251,10 @@ def cards(ss, note, ask_for, view, title, now):
     return {"cards": out, "finished": finished, "working": working, "chats": chats}
 
 
-def on_card(card, find, view, title, decide):
+PRESSES = ("api/voice/answer", "api/key", "api/screen-choose")  # what answers a permission or a choice
+
+
+def on_card(card, find, view, title, decide, ask_for):
     """What you said while a card was in front of you, decided for that card. decide(said) is voicectl.decide.
     If the chat isn't as the card showed it, before or after deciding, nothing goes. For another chat it always asks."""
     sid = card.get("sid") if isinstance(card.get("sid"), str) else ""
@@ -265,6 +268,11 @@ def on_card(card, find, view, title, decide):
     d = decide([{"sid": sid, "text": str(card.get("say") or "")}])
     if not same():
         return changed
+    # a permission or a choice: only the one on the card, and only when the card can show all of it
+    if (d.get("post") or {}).get("path") in PRESSES and (d.get("sid") or (d["post"].get("body") or {}).get("sid") or sid) != sid:
+        return {**changed, "say": "That permission isn't on the card, so I did nothing. Open that chat to answer it.", "changed": False}
+    if (d.get("post") or {}).get("path") in PRESSES and not ask_for(find(sid))["whole"]:
+        return {**changed, "say": "I can't show all of it here, so I did nothing. Open the chat to answer it.", "changed": False}
     # "run" is your yes to the question just asked. Anything else that isn't for this card asks first, also with voice_trust
     if d.get("post") and d.get("do") != "run" and d.get("sid") != sid:
         d.pop("wait", None)

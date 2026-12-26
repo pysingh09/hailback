@@ -233,13 +233,14 @@ print("desk cards: ok")
 # --- an answer counts only for its card ---
 now = {A: chat(A, "needs_you"), B: chat(B, "needs_you")}
 calls = []
+whole_now = [True]
 def on(d, card=None, during=None):
     def decide(said):
         calls.append(said)
         if during:
             during()
         return dict(d)
-    return desk.on_card(card if card is not None else {"sid": A, "view": view(now[A]), "print": "", "say": "Send it?"}, now.get, view, title, decide)
+    return desk.on_card(card if card is not None else {"sid": A, "view": view(now[A]), "print": "", "say": "Send it?"}, now.get, view, title, decide, lambda s: {"whole": whole_now[0]})
 send = lambda sid, **k: {"do": "send", "sid": sid, "say": "Sending.", "confirm": "", "text": "yes", "post": {"path": "api/voice/send", "body": {"sid": sid, "text": "yes", "view": "x"}}, "wait": 1.0, **k}
 r = on(send(A)); assert r["post"] and not r["confirm"] and calls[-1] == [{"sid": A, "text": "Send it?"}]
 r = on(send(B)); assert r["confirm"] == "Send “yes” to b?" and "wait" not in r and r["post"]      # another chat: ask first
@@ -260,4 +261,10 @@ r = on(send(A), during=lambda: now.update({A: chat(A, "approval", pending_print=
 assert r["changed"] and r["post"] is None
 now[A] = chat(A, "needs_you")
 r = on({"do": "answer", "sid": None, "say": "Two are working.", "confirm": "", "post": None}); assert r["say"] == "Two are working."
+for path in desk.PRESSES:                                                      # answering a permission or a choice by voice
+    yes = {"do": "approve", "sid": A, "say": "", "confirm": "Run ls?", "post": {"path": path, "body": {"sid": A}}}
+    whole_now[0] = True; assert on(yes)["post"]
+    whole_now[0] = False; r = on(yes); assert r["post"] is None and "Open the chat" in r["say"] and not r["changed"]
+    assert on({**yes, "do": "run"})["post"] is None                            # also when it's the yes to what was read out
+    whole_now[0] = True; r = on({**yes, "sid": B, "post": {"path": path, "body": {"sid": B}}}); assert r["post"] is None and "isn't on the card" in r["say"]
 print("desk answers: ok")

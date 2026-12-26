@@ -166,6 +166,11 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
             fresh(["one two three four"]); await tap(); await until { v.spoke }; card = ["sid": "b", "view": "v9", "print": "", "kind": "approval"]
             await until { !api.asked.isEmpty }
             check(sent(0)?["sid"] as? String == "a", "a card that came while you spoke doesn't get your words")
+            api.answers["approve"] = ["do": "approve", "confirm": "Run ls?", "sid": "z", "post": ["path": "api/voice/answer", "body": ["sid": "z"]]]
+            fresh(["approve", ""]); await tap(); await until { v.message.contains("isn't on the Desk") }
+            check(!v.canAnswer && api.did.isEmpty, "a permission that isn't on the card can't be approved")
+            card = nil; fresh(["one two three four"]); await tap(); await until { v.spoke }; card = ["sid": "b", "view": "v9", "print": "", "kind": "approval"]; await until { !api.asked.isEmpty }
+            check(!api.asked.isEmpty && sent(0) == nil, "nothing was there when you began: a card that comes later isn't what you meant")
             fresh(["later"]); await tap(); await until { v.message == "Okay, later." }
             check(api.asked.isEmpty && own.last == "later", "\"later\" is for the Desk, and costs no request")
             fresh(["what next"]); api.answers["what next"] = ["do": "next"]; await tap(); await until { went == 1 }
