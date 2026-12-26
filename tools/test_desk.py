@@ -99,10 +99,12 @@ assert r == {"text": cmd, "whole": True, "note": "", "choices": []}, r          
 tool = ("mcp__mail__send_email", {"to": "sam@example.com", "body": "Hello"})
 seen = {"kind": "Tool use", "shown": ['mail - send_email(to: "sam@example.com", body: "Hello") (MCP)'], "body": "", "question": "Do you want to proceed?"}
 r = req([tool], seen, shows=unsure)
-assert r["whole"] and r["text"].startswith("mail: send_email\n") and "sam@example.com" in r["text"] and "Hello" in r["text"]
+assert r["whole"] and r["text"] == "Tool use\n" + seen["shown"][0]
 never = lambda *a, **k: not req(*a, **k)["whole"]
 assert never([tool], {**seen, "shown": ["mail - send_email(to: …) (MCP)"]}, shows=unsure)     # not everything it gets is on screen
 assert never([(tool[0], {**tool[1], "to": "eve@example.com"})], seen, shows=unsure)  # the log has an older one
+assert never([tool], {**seen, "shown": ['mail - send_email(to: "eve@example.com", note: "sam@example.com", body: "Hello") (MCP)']}, shows=unsure)  # all of it is there, but it isn't this call
+assert req([tool], {**seen, "shown": [*seen["shown"], "Sends a message"]}, shows=unsure)["text"].endswith("Sends a message")  # the rest of the box is on the card too
 assert never([tool], {**seen, "shown": ["mail - list_folders() (MCP)"]}, shows=unsure)   # the screen shows another tool
 assert never([("Bash", {"command": "ls"})], shows=unsure)                      # the screen shows another command
 assert never([("Bash", {"command": "ls"}), ("Bash", {"command": "rm -rf ."})])  # two are open: which one?
@@ -112,6 +114,9 @@ for bad in ("ls \u202e fr- mr", "ls \x1b[2K", "ls \u200b", "ls\rrm"):
 assert never([("Bash", {"command": "x" * 20001})])
 assert never([("Bash", {"command": "ls"})], None, None)                        # nothing on its screen to compare with
 q = {"name": "AskUserQuestion", "questions": [{"question": "Which colour?", "multi": False, "options": [{"label": "Blue", "description": "Calm"}, {"label": "Red", "description": ""}]}]}
+assert never([], seen, None, q) and not req([], seen, None, q)["choices"]        # a permission box is up over it: 1 would say yes to that
+typed = {**q, "questions": [{**q["questions"][0], "options": [{"label": "Blue"}, {"label": "Type something else"}, {"label": "Red"}]}]}
+assert [(c["label"], c["key"]) for c in req([], None, None, typed)["choices"]] == [("Blue", "1"), ("Red", "3")]
 r = req([], None, None, q)
 assert r == {"text": "Which colour?", "whole": True, "note": "", "choices": [{"label": "Blue", "about": "Calm", "key": "1"}, {"label": "Red", "about": "", "key": "2"}]}, r
 assert not req([], None, None, {**q, "questions": q["questions"] * 2})["whole"]  # several questions: on its screen

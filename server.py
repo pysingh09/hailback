@@ -922,10 +922,10 @@ def _asked_for(s, pt):
     request before, or several at once. So its text counts only when one call is open and the screen shows that one;
     otherwise the text comes from the screen."""
     calls = _open_calls(s["session_id"])
-    if pt.get("name") == "AskUserQuestion" and any(n == "AskUserQuestion" for n, _ in calls):
-        return pt
     text = providers.screen_text(s["tty"], lines=60, max_age=1.5) if TTY_RE.match(s.get("tty") or "") else ""
     menu, box = providers.screen_menu(text), voicectl.prompt_box(text)
+    if not box and pt.get("name") == "AskUserQuestion" and any(n == "AskUserQuestion" for n, _ in calls):
+        return pt  # with a permission box up, its keys would answer that instead
     one = calls[0] if len(calls) == 1 else None
     if one and not (_box_shows(one, box, s.get("cwd") or "") if box else one[0] == "ExitPlanMode"):  # a plan has no box
         one = None
@@ -961,6 +961,9 @@ def answer_key(sid, key, seen=""):
     text = providers.screen_text(s.get("tty") or "", lines=60, max_age=0) if ours else ""
     if not _still_asked(sid, seen):
         return "changed"
+    if pt.get("questions") and s.get("agent") == "claude-code" and TTY_RE.match(s.get("tty") or "") \
+            and voicectl.prompt_box(providers.screen_text(s["tty"], lines=60, max_age=0)):
+        return "changed"  # a permission box came up over the question: its keys mean something else
     if not ours:
         return press_key(sid, key)
     # The apps' Yes, "Yes, don't ask again" and No send 1, 2 and 3. On screen No can be 2, 3 or 4, and 3 (or 2) can be

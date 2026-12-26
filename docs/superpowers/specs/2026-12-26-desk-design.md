@@ -148,6 +148,15 @@ full with Claude Code's own warning, an old card refused (click, voice and typin
   otherwise, and the box is still the same when you press it. Commands always need the log.
 - Not tried live: requests from other tools, such as controlling the screen.
 
+## Result of step 3 (2026-12-26)
+
+Window tried in a separate copy of the app with two scratch chats: a command, a file edit, a choice, an open question, a
+follow-up and a message to another chat by name all reached the right chat. The avatar is already inside the window (planned for
+step 4), so the floating one goes away while the window shows. Voice in the window is still step 4.
+
+- A file longer than the terminal's window can't be shown whole, so it still needs Open Chat.
+- Found and fixed: after a No, the chat's older answer came up as if it were new.
+
 ## Testing
 - `tools/test_desk.py` (made-up chats, fake Claude): order, grouping, Later, stuck, a card whose chat changed before a click, typed
   and spoken yes, a reply that mentions another chat's name, a failed summary, a very long answer, chat text that gives orders.

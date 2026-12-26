@@ -284,6 +284,7 @@ final class Store: ObservableObject {
 
     private func post(_ s: Session, body: String, sound: String) {
         // WhatsApp rules: nothing for the chat you're looking at, nothing while you're using the phone app
+        if Desk.inFront { return }  // its card says it
         if lookingAtApp && (selected == s.id || !UserDefaults.standard.bool(forKey: Prefs.notifyFront)) { return }
         if HailbackAPI.shared.phoneOpen { Self.log("notify skipped (phone app open): \(s.state) \(s.id.prefix(8))"); return }
         let quiet = Prefs.inQuietHours()
@@ -327,7 +328,7 @@ final class Store: ObservableObject {
 
     /// You can see Hailback: it's the front app, its window is on screen (not hidden or covered), and the Mac isn't locked.
     private var lookingAtApp: Bool {
-        guard NSApp.isActive, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.occlusionState.contains(.visible) else { return false }
+        guard NSApp.isActive, !Desk.inFront, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.occlusionState.contains(.visible) else { return false }
         let d = CGSessionCopyCurrentDictionary() as? [String: Any]
         return (d?["CGSSessionScreenIsLocked"] as? Bool) != true
     }

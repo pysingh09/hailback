@@ -39,11 +39,14 @@ final class AvatarPanel: NSObject {
     /// Where the pointer is, and whether ⌥ is down (the checks put their own here).
     var pointer: () -> (NSPoint, Bool) = { (NSEvent.mouseLocation, NSEvent.modifierFlags.contains(.option)) }
 
+    /// It's in the Desk's window now, so not here as well.
+    var elsewhere = false { didSet { if elsewhere != oldValue { sync() } } }
+
     /// Shows or hides it, per the Show Avatar switch.
     func sync() {
-        let on = UserDefaults.standard.bool(forKey: Prefs.showAvatar)
+        let on = UserDefaults.standard.bool(forKey: Prefs.showAvatar) && !elsewhere
         if on, panel == nil, !failed { show() } else if !on, panel != nil { hide() }
-        Self.setFlag(on && panel != nil)
+        Self.setFlag(elsewhere || (on && panel != nil))
     }
 
     /// While the avatar shows, ~/.config/hailback/avatar-on tells the Claude Code hook (tools/voice_hook.py) to ask
@@ -55,6 +58,11 @@ final class AvatarPanel: NSObject {
             try? fm.createDirectory(at: f.deletingLastPathComponent(), withIntermediateDirectories: true)
             fm.createFile(atPath: f.path, contents: Data("Hailback: the avatar is on screen\n".utf8))
         } else { try? fm.removeItem(at: f) }
+    }
+
+    static func touchFlag() {
+        let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hailback/avatar-on")
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)
     }
 
     /// Asks the server what every Claude chat is doing, once a second while the avatar shows.
@@ -75,8 +83,7 @@ final class AvatarPanel: NSObject {
         let now = Date().timeIntervalSince1970
         if now - flagAt > 300 {  // the hook ignores a flag older than 15 minutes (Hailback crashed)
             flagAt = now
-            let f = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".config/hailback/avatar-on")
-            try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.path)
+            Self.touchFlag()
         }
         show(state)
         let h = Calendar.current.component(.hour, from: Date())

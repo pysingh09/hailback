@@ -77,6 +77,24 @@ Talk to Hailback from any app. Off by default: turn on **Settings → General �
 
 What it needs and what leaves your Mac: [Setup](../docs/SETUP.md#voice-control-mac-app).
 
+## Desk
+
+One window for all your chats, off until you turn it on in Settings. Open it with **⌘D**, from the menu bar menu or the avatar.
+
+- **One card at a time**: an approval, a question, a chat that may be stuck, or everything that finished. A card never changes
+  under your hand; what comes after it is in the line at the bottom. **Later** puts it at the back.
+- **Finished chats** show what came out in a sentence or two, written by Claude (Sonnet, on your plan, once per answer, and only
+  while the window is open). **Show what it said** has the full answer.
+- **Approvals are never summed up**: the card shows the exact command or file edit. If it can't show all of it, it offers
+  **Open Chat** instead of Yes.
+- **Type** to answer the card. Enter only sends your words; a permission needs a clear yes or no. Start with a chat's name
+  (`docs: fix the header`) or use the **To** menu for another chat. **Hailback decides** works out which
+  chat you mean and asks first; it also does that when you start with "tell the…" or "ask the…".
+- An answer counts only for the card you saw: if that chat has moved on, nothing is sent and the new card is shown.
+- `~/.config/hailback/desk-use.jsonl` counts cards shown, answered and opened (time and kind only, on this Mac).
+
+`tools/test_desk_mac.sh` checks the card order and what typed words mean.
+
 ## Avatar
 
 A small floating figure that shows what all your Claude chats are doing and how it feels, tells you which ones finished

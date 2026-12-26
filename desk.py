@@ -137,14 +137,6 @@ def _edit_on_screen(box):
                 and re.search(rf"\s{re.escape(os.path.basename(path))}\?$", box["question"]))
 
 
-def _leaves(v):
-    if isinstance(v, dict):
-        return [x for k, y in v.items() for x in [str(k), *_leaves(y)]]
-    if isinstance(v, list):
-        return [x for y in v for x in _leaves(y)]
-    return [v if isinstance(v, str) else json.dumps(v)]
-
-
 def request(pt, calls, box, menu, cwd, shows):
     """What a chat asks, for its card: {"text", "whole", "note", "choices"}. note = Claude Code's own remark about it. whole
     = this is surely all of it, so it may be answered here; otherwise the card offers Open chat. calls: open tool calls
@@ -159,8 +151,9 @@ def request(pt, calls, box, menu, cwd, shows):
     qs = pt.get("questions") or []
     if qs:
         q = qs[0]
-        one = len(qs) == 1 and not q.get("multi") and bool(q.get("options"))
-        return out(q.get("question") or "", one, [{"label": o.get("label", ""), "about": o.get("description", ""), "key": str(i)} for i, o in enumerate(q.get("options") or [], 1)])
+        one = not box and len(qs) == 1 and not q.get("multi") and bool(q.get("options"))
+        return out(q.get("question") or "", one, [{"label": o.get("label", ""), "about": o.get("description", ""), "key": str(i)} for i, o in enumerate(q.get("options") or [], 1)
+                                                if not re.match(r"(?i)(type something|chat about this)\b", str(o.get("label") or "").strip())])  # they open a text box in the terminal
     if box:
         text, tight = "\n".join([box["kind"], *box["shown"]]), lambda t: re.sub(r"\s+", "", t)
         if box["kind"] in FILES:
@@ -170,12 +163,12 @@ def request(pt, calls, box, menu, cwd, shows):
         name, inp = calls[0]
         if name in ("Bash", "PowerShell"):
             return out(str(inp.get("command") or ""), True) if shows(calls[0], box, cwd) and inp.get("command") else out(text)
-        # another tool: its name and every value it gets have to be on screen too
-        there, parts = tight(" ".join([box["kind"], *box["shown"]])), name.split("__")
-        if name in ("Write", "Edit") or not all(tight(x) in there for x in [parts[-1], *_leaves(inp)]):
-            return out(text)
-        label = f"{parts[1]}: {parts[-1]}" if name.startswith("mcp__") and len(parts) > 2 else name
-        return out(label + ("\n" + json.dumps(inp, ensure_ascii=False, indent=1) if inp else ""), True)
+        # another tool: the screen has to have the very call that's in the log, all of it. The card shows the screen's own
+        # words, so whatever else is in the box is there to read too
+        parts, args = name.split("__"), ", ".join(f"{k}: {json.dumps(v, ensure_ascii=False)}" for k, v in inp.items())
+        mcp = name.startswith("mcp__") and len(parts) > 2
+        call = f"{parts[1]} - {'__'.join(parts[2:])}({args}) (MCP)" if mcp else f"{name}({args})"
+        return out(text, name not in ("Write", "Edit") and tight("".join(box["shown"])).startswith(tight(call)))
     m = pt.get("screen_menu") or menu
     if m and m.get("options"):
         asks = any(re.match(r"(?i)(yes|no|allow|approve|deny|run|proceed|accept|trust)\b", o.strip()) for o in m["options"])  # what for isn't on the card

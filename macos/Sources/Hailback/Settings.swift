@@ -10,6 +10,7 @@ enum Prefs {
     static let hotkeyOn = "hotkeyOn"
     static let menuBar = "showMenuBar"
     static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
+    static let desk = "desk"                    // the Desk window; off until you turn it on
     static let voiceControl = "voiceControl"    // hold ⌥` to talk; off until you turn it on
     static let voiceTalk = "voiceTalk"          // the microphone opens again after each answer
     static let voiceHistory = "voiceHistory"      // off; what you said by voice and what it answered, see VoiceHistory
@@ -177,6 +178,7 @@ struct SettingsView: View {
 private struct GeneralTab: View {
     @AppStorage(Prefs.serverURL) private var server = "http://127.0.0.1:7788"
     @AppStorage(Prefs.hotkeyOn) private var hotkeyOn = true
+    @AppStorage(Prefs.desk) private var desk = false
     @AppStorage(Prefs.voiceControl) private var voiceControl = false
     @State private var talkKeyTaken = false
     @AppStorage(Prefs.voiceTalk) private var voiceTalk = true
@@ -220,6 +222,8 @@ private struct GeneralTab: View {
                 }
                 .help("Saves what it heard and what it answered as text, so you can see what went wrong. Never sound, and never the command of an approval. The newest 1,000 entries.")
                 Toggle("Show in the menu bar", isOn: $menuBar)
+                Toggle("Desk: all your chats in one window (⌘D)", isOn: $desk)
+                    .help("One card at a time for what needs you. While its window is open, Claude sums up each finished answer, on your plan.")
                 Toggle("Show the avatar", isOn: $showAvatar)
                     .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Point at it for New Chat, Talk, reading replies aloud and Open Hailback. Press and hold it to talk, drag it anywhere, double-click to open the chat it's reacting to.")
                 Picker("Avatar look", selection: $avatarLook) { ForEach(AvatarLook.names.indices, id: \.self) { Text(AvatarLook.names[$0]).tag($0) } }

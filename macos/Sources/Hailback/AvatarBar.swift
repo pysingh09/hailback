@@ -43,7 +43,7 @@ final class AvatarBar: NSObject, ObservableObject, NSWindowDelegate {
         guard let f = a.figure, let area = NSScreen.screens.first(where: { $0.frame.contains(NSPoint(x: f.midX, y: f.midY)) })?.visibleFrame, !a.dragging else {
             top?.orderOut(nil); if writing == nil { bottom?.orderOut(nil) }; return
         }
-        let pill = NSRect(x: f.midX - 108, y: f.minY - 44, width: 216, height: 48)
+        let pill = NSRect(x: f.midX - 125, y: f.minY - 44, width: 250, height: 48)
         if a.over || writing != nil || (over && pill.contains(m)) { lastOver = Date() }
         let on = Date().timeIntervalSince(lastOver) < 0.35
         if on != over { over = on }
@@ -158,6 +158,7 @@ private struct BarButton: View {
 
 /// Under the avatar: the buttons, the message box, or a dash that says there's news while the updates are hidden.
 private struct BarView: View {
+    @AppStorage(Prefs.desk) private var desk = false
     @ObservedObject var bar: AvatarBar
     @ObservedObject private var voice = VoiceControl.shared
     @ObservedObject private var speaker = Speaker.shared
@@ -186,6 +187,7 @@ private struct BarView: View {
             if !aloud, let id = speaker.speakingID, id != "voice" { BarButton(icon: "stop.fill", help: "Stop reading", color: Look.news) { speaker.stop() } }
             else { BarButton(icon: aloud ? "speaker.wave.2.fill" : "speaker.slash", help: aloud ? "Replies are read aloud: turn off (⇧⌘L)" : "Read replies aloud (⇧⌘L)", color: aloud ? Look.news : Look.muted) { Store.setAutoRead(!aloud) } }
             if dictation.phase == .recording, let s = bar.store { BarButton(icon: "stop.circle.fill", help: "Stop dictating (⇧⌘D)", color: Look.bad) { dictation.toggle(s) } }  // stays in view while the microphone is on
+            if desk { BarButton(icon: "tray.full", help: "Open the Desk: one card at a time (⌘D)") { NotificationCenter.default.post(name: .openDesk, object: nil) } }
             BarButton(icon: "macwindow", help: "Open Hailback") { AvatarPanel.shared.open() }
             if !bar.rows.isEmpty { BarButton(icon: showNews ? "chevron.down" : "chevron.up", help: showNews ? "Hide updates" : "Show updates", color: Look.muted) { showNews.toggle() } }
         }

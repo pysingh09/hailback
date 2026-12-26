@@ -139,6 +139,13 @@ final class HailbackAPI: @unchecked Sendable {
     }
 
     #if os(macOS)
+    /// The Desk's cards. Asking for them is what makes the server write the summaries.
+    func desk() async throws -> DeskNews {
+        let (data, resp) = try await session.data(from: base.appendingPathComponent("api/desk"))
+        try check(resp)
+        return try JSONDecoder().decode(DeskNews.self, from: data)
+    }
+
     /// Every Claude chat, for the avatar: quick to answer, so it can be asked every second.
     func avatarChats() async throws -> [AvatarChat] {
         struct Feeling: Decodable { let name: String; let strength, at: Double }
