@@ -12,6 +12,16 @@ struct DeskCard: Decodable, Equatable {
 struct DeskChat: Decodable, Equatable { let sid: String, title: String, view: String }
 struct DeskNews: Decodable, Equatable { var cards: [DeskCard] = [], finished: [DeskCard] = [], working: [DeskChat] = [], chats: [DeskChat] = [] }
 
+/// A chat's words with their bold, code and links. Only web links work: a chat could write one that opens a file or an app.
+enum DeskText {
+    static func web(_ u: URL) -> Bool { ["http", "https"].contains(u.scheme?.lowercased() ?? "") }
+    static func marks(_ t: String) -> AttributedString {
+        guard var a = try? AttributedString(markdown: t, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) else { return AttributedString(t) }
+        for r in Array(a.runs) { if let u = r.link, !web(u) { a[r.range].link = nil } }
+        return a
+    }
+}
+
 /// Which card is in front of you. It stays until you're done with it, whatever else comes in. No views here: tools/desk_check tests it.
 struct DeskQueue {
     enum Item: Equatable {

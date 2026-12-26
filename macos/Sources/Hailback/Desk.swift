@@ -269,6 +269,7 @@ struct DeskView: View {
         .background(DeskWindow { if on { desk.open(store, $0) } else { dismiss() } })  // macOS may bring the window back at launch
         .onChange(of: on) { _, now in if !now { dismiss() } }
         .background(WindowLook())
+        .environment(\.openURL, OpenURLAction { DeskText.web($0) ? .systemAction : .discarded })
         .onDisappear { desk.pause() }
         .onAppear { typing = true }
     }
@@ -454,7 +455,7 @@ private struct DeskSays: View {
             }
         }.multilineTextAlignment(centred ? .center : .leading).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
-    static func marks(_ t: String) -> AttributedString { (try? AttributedString(markdown: t, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(t) }
+    static func marks(_ t: String) -> AttributedString { DeskText.marks(t) }
 }
 
 private struct DeskLinks: View {

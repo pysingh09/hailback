@@ -44,6 +44,8 @@ import Foundation
         for t in ["docs: go", "note: go", "ap: go", "API:", "run the api: now", "just go"] { ok(DeskQueue.addressed(t, chats) == nil, "\(t) names no single chat") }
         for t in ["tell the docs chat to add tests", "Ask the one about the bread shop when it closes", "please tell API to stop", "can you ask docs for the link"] { ok(DeskQueue.passesOn(t), "\(t) may be for another chat") }
         for t in ["tell me more", "ask it again", "tell them we're late", "tell me what the docs chat does", "yes", "the docs chat has it", "telling is fine", "tell", "ask me first"] { ok(!DeskQueue.passesOn(t), "\(t) is for the card") }
+        let links = DeskText.marks("[a](https://example.com) [b](file:///etc/hosts) [c](x-app://run) [d](HTTP://example.com) [e](/etc/hosts) **f**")
+        ok(links.runs.compactMap { $0.link?.absoluteString } == ["https://example.com", "HTTP://example.com"] && String(links.characters) == "a b c d e f", "only web links can be clicked")
         let j = #"{"cards":[{"sid":"a","title":"t","view":"v","print":"p","since":1.5,"kind":"approval","say":"","ask":"","yes":"","summary":"none","request":{"text":"ls","whole":true,"note":"","choices":[{"label":"Yes","about":"","index":0}]}}],"finished":[],"working":[{"sid":"w","title":"x","view":"y"}],"chats":[]}"#
         ok((try? JSONDecoder().decode(DeskNews.self, from: Data(j.utf8)))?.cards.first?.request?.choices.first?.index == 0, "reads the server's answer")
         print(failed == 0 ? "desk queue: ok" : "desk queue: \(failed) failed"); exit(failed == 0 ? 0 : 1)
