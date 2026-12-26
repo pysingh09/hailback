@@ -55,8 +55,8 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 
 Talk to Hailback from any app. Off by default: turn on **Settings → General → Talk to Hailback with ⌥\`** (the key above Tab).
 
-- **Hold ⌥\`** while you speak and let go, or **tap it** and talk; a pause ends what you say. With the avatar on, holding ⌥ and
-  pressing the avatar works too.
+- **Hold ⌥\`** while you speak and let go, or **tap it** and talk; a pause ends what you say. With the avatar on, pressing and
+  holding it or its Talk button works too.
 - **What you can say:** "what needs me?", "what is the docs chat doing?", "tell the API one to run the tests", "approve it",
   "pick the second one", "stop", "end the finished ones", "new chat in shop, fix the header". Bigger requests go to a **main
   chat**, a Claude Code chat that Hailback starts when it is first needed.
@@ -79,17 +79,23 @@ What it needs and what leaves your Mac: [Setup](../docs/SETUP.md#voice-control-m
 
 ## Avatar
 
-A small floating figure that shows what all your Claude chats are doing and how it feels: one figure, no text, no sound.
-Turn it on with **Show Avatar** in the menu bar menu or in Settings.
+A small floating figure that shows what all your Claude chats are doing and how it feels, tells you which ones finished
+or need you, and starts a voice conversation. Turn it on with **Show Avatar** in the menu bar menu or in Settings.
 
-- **Body:** resting, thinking, reading, working, juggling several chats (one strand of light each, up to five), a step
-  that failed, a chat that finished, a chat that needs you.
+- **Looks:** Buddy (a small figure with arms and feet), Lantern, Pearl or Glass.
+- **Body:** resting, thinking, reading, working, juggling several chats, a step that failed, a chat that finished, a chat
+  that needs you. Buddy holds a laptop while chats work, waves when one needs you and throws its arms up when one is done.
 - **Face and colour:** a feeling Claude sets itself with `tools/feel.py`. The newest one from any chat shows and fades
   over 4 minutes. This needs the hook from `tools/voice_hook.py`; it asks Claude only while the avatar is on screen.
-- **Keeps out of your way:** clicks go through it. The pointer passing by makes it fade; the pointer staying makes it
-  slide to a clear spot, and it comes back about a second after you leave.
-  Turn the moving off in Settings (**Avatar moves out of the pointer's way**); clicks still go through.
-- **Hold ⌥ to grab it:** drag to move it, double-click to open the chat it's reacting to, ✕ or right-click to hide it.
+- **Updates:** above it, up to three chats that need you or just finished, with their name and latest message. Click one to
+  open it; point at it to **Reply** or dismiss it. Chats that are still working aren't listed. Only chats in Hailback's own
+  list show. The arrow under the avatar (or Settings) hides them; a coloured dash then says there is something.
+- **Point at it** for New Chat (type the first message right there; it starts in your New Chat folder), Talk (with voice
+  control and "Keep the conversation going" on), reading replies aloud (on or off with one click) and Open Hailback.
+- **On the figure itself:** press and hold to talk, drag to move, double-click to open the chat it's reacting to,
+  right-click to hide it. Clicks beside the figure go to what's behind it.
+- **Moves out of the pointer's way** (Settings, off by default): it fades as the pointer passes, slides aside if you stay,
+  and clicks go through it; hold ⌥ for all of the above.
 - Easy on the eyes: it settles within 10 s, is dimmer 20:00-07:00, follows Reduce Motion and stops drawing when covered.
   `tools/test_avatar_mac.sh` checks this.
 
@@ -98,13 +104,13 @@ Turn it on with **Show Avatar** in the menu bar menu or in Settings.
 Sections in a sidebar:
 
 - **General:** server address (with a connection test), open at login, ⌥Space, voice control and its history, menu bar item,
-  avatar (on/off, look, moving out of the way), Dock badge and bounce.
+  avatar (on/off, look, chat updates, moving out of the way), Dock badge and bounce.
 - **Chats:** tabs, the Next bar, idle chats, chats without a live terminal, sort by recent or name, ask before ending, New Chat's
   agent and folder (or ask each time).
 - **Notifications:** needs-you and finished on/off, a sound for each (any macOS system sound, with preview), also while Hailback
   is in front, Mac health alerts (critical / with warnings / never), quiet hours.
 - **Appearance:** colour mode Auto / Light / Dark, hide the toolbar in full screen, text size.
-- **Terminal:** floating buttons (dictate, paste, copy, listen), Option as Meta, copy on select, scroll speed for full-screen apps.
+- **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps.
 - **Voice:** which voice reads aloud and how fast, and reading Claude's replies aloud (⇧⌘L).
 
 ## How it works

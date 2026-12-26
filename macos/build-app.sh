@@ -41,13 +41,13 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundleVersion</key><string>${version}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Dictate into a chat (the mic button) or talk to Hailback (while you hold its key); your speech is turned into text on this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Dictate into a chat (⇧⌘D) or talk to Hailback (while you hold its key); your speech is turned into text on this Mac.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
 # Sign with your Apple Development certificate when there is one (macOS only allows notifications for a
 # properly signed app); otherwise an ad-hoc signature, which runs but can't notify. Override: SIGN_ID=...
-ents="$(mktemp -t hailback-ents).plist"  # hardened runtime: the mic button needs this to record
+ents="$(mktemp -t hailback-ents).plist"  # hardened runtime: dictation and voice control need this to record
 cat > "$ents" <<ENTS
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

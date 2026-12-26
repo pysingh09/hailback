@@ -18,6 +18,14 @@ final class AvatarPanel: NSObject {
     /// While you talk with Hailback it shows that conversation: it listens, thinks and speaks, and stays put.
     var talk: AvatarMood? { didSet { if talk != oldValue { show(state) } } }
     var onMove: (() -> Void)?
+    // What goes with it (AvatarBar): every answer of the server, every frame with the pointer, and when it's hidden
+    var onChats: (([AvatarChat]) -> Void)?, onTick: ((NSPoint) -> Void)?, onHide: (() -> Void)?
+    /// The pointer is on the figure, and it takes the click.
+    private(set) var over = false
+    var dragging: Bool { view?.dragging == true }
+    /// The figure itself, on the screen.
+    var figure: NSRect? { place.map { AvatarLook.figure.offsetBy(dx: $0.minX, dy: $0.minY) } }
+    static var dodges: Bool { UserDefaults.standard.bool(forKey: Prefs.avatarDodges) }
     /// Where it is, for the conversation panel to open beside it; nil when it isn't on screen.
     var place: NSRect? { panel.flatMap { p in p.isVisible ? NSRect(x: dodge.home.x - Self.side / 2, y: dodge.home.y - Self.side / 2, width: Self.side, height: Self.side) : nil } }
     private func show(_ s: AvatarState) {
@@ -54,9 +62,10 @@ final class AvatarPanel: NSObject {
         guard !asking, view?.isPaused == false else { return }
         asking = true
         Task {
-            let chats = (try? await HailbackAPI.shared.avatarChats()) ?? []  // server not answering: it rests
+            let chats = try? await HailbackAPI.shared.avatarChats()
             asking = false
-            update(chats)
+            update(chats ?? [])  // server not answering: it rests
+            if let chats, panel != nil { onChats?(chats) }
         }
     }
 
@@ -74,18 +83,23 @@ final class AvatarPanel: NSObject {
         renderer.dim = h >= 20 || h < 7 ? 0.7 : 1
     }
 
-    /// Every frame: keep out of the pointer's way. Clicks go through to what's behind, unless you hold ⌥ to grab it.
+    /// Every frame. It stays where you put it and takes clicks on the figure only; what's around it lets them through.
+    /// With "moves out of the pointer's way" on, clicks go through all of it, unless you hold ⌥ to grab it.
     private func frame(_ dt: Double) {
         guard let panel, let view, let renderer else { return }
-        let (m, option) = pointer(), held = view.pressed || (option && panel.frame.contains(m)), half = Self.side / 2
-        if panel.ignoresMouseEvents == held { panel.ignoresMouseEvents = !held; view.showClose(held) }
+        let (m, option) = pointer(), dodges = Self.dodges, half = Self.side / 2
+        let held = view.pressed || (dodges ? option && panel.frame.contains(m) : AvatarLook.figure.offsetBy(dx: panel.frame.minX, dy: panel.frame.minY).contains(m))
+        over = held
+        if panel.ignoresMouseEvents == held { panel.ignoresMouseEvents = !held }
+        view.showClose(held && option)
+        defer { onTick?(m) }
         if view.pressed { return }  // you're dragging it
         guard let area = NSScreen.screens.first(where: { $0.frame.contains(dodge.home) })?.visibleFrame else {  // that screen is gone
             let o = origin(); dodge.settle(at: NSPoint(x: o.x + half, y: o.y + half)); return
         }
         // ⌥ anywhere keeps it from running away while you reach for it
-        dodge.step(dt, pointer: m, held: option, area: area, still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
-                   on: talk == nil && UserDefaults.standard.object(forKey: Prefs.avatarDodges) as? Bool ?? true)
+        dodge.step(dt, pointer: m, held: option && dodges, area: area, still: NSWorkspace.shared.accessibilityDisplayShouldReduceMotion,
+                   on: talk == nil && dodges)
         let o = NSPoint(x: dodge.pos.x - half, y: dodge.pos.y - half)
         if o != panel.frame.origin { panel.setFrameOrigin(o) }
         if abs(panel.alphaValue - dodge.alpha) > 0.004 { panel.alphaValue = dodge.alpha }
@@ -104,8 +118,9 @@ final class AvatarPanel: NSObject {
     }
 
     /// A double-click: Hailback, on the chat the avatar is reacting to.
-    func open() {
-        let chat = state.chat, hasWindow = NSApp.windows.contains { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
+    func open() { open(state.chat) }
+    func open(_ chat: String?) {
+        let hasWindow = NSApp.windows.contains { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
         NSApp.activate(ignoringOtherApps: true)
         if !hasWindow { NSWorkspace.shared.open(Bundle.main.bundleURL) }  // like clicking the Dock icon: makes the window
         guard let chat else { return }
@@ -152,7 +167,7 @@ final class AvatarPanel: NSObject {
         NotificationCenter.default.removeObserver(self, name: NSWindow.didChangeOcclusionStateNotification, object: panel)
         timer?.invalidate(); timer = nil
         view?.isPaused = true; view?.delegate = nil; panel?.orderOut(nil)
-        panel = nil; view = nil; renderer = nil
+        panel = nil; view = nil; renderer = nil; over = false; onHide?()
     }
 
     /// Covered, or the screen is off: stop drawing.
@@ -169,11 +184,13 @@ final class AvatarPanel: NSObject {
     }
 }
 
-/// While you hold ⌥: press and hold to talk (voice control), drag to move, double-click to open, right-click for the menu, ✕ to hide.
+/// Press and hold to talk (voice control), drag to move, double-click to open, right-click for the menu; ✕ to hide shows while you hold ⌥.
+/// A click makes it hop. When it moves out of the pointer's way, hold ⌥ for all of this.
 final class AvatarView: MTKView {
     weak var renderer: AvatarRenderer?
     private var from = NSPoint.zero, origin = NSPoint.zero, moved = false
     private(set) var pressed = false
+    var dragging: Bool { pressed && moved }
     private lazy var closeButton: NSButton = {
         let b = NSButton(image: NSImage(systemSymbolName: "xmark.circle.fill", accessibilityDescription: "Hide avatar") ?? NSImage(), target: AvatarPanel.shared, action: #selector(AvatarPanel.close))
         b.isBordered = false; b.contentTintColor = .secondaryLabelColor; b.isHidden = true
@@ -210,8 +227,8 @@ final class AvatarView: MTKView {
     override func mouseUp(with e: NSEvent) {
         pressed = false
         if talking { talking = false; VoiceControl.shared.release(); return }
-        if moved { AvatarPanel.shared.dropped() } else if e.clickCount == 2 { AvatarPanel.shared.open() }
+        if moved { AvatarPanel.shared.dropped() } else if e.clickCount == 2 { AvatarPanel.shared.open() } else { renderer?.jump() }
     }
     override func menu(for e: NSEvent) -> NSMenu? { AvatarPanel.shared.menu }
-    func showClose(_ on: Bool) { closeButton.isHidden = !on }
+    func showClose(_ on: Bool) { if closeButton.isHidden == on { closeButton.isHidden = !on } }
 }

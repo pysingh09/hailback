@@ -1,10 +1,11 @@
 import AVFoundation
 import SwiftUI
 
-/// The mic button: records, turns it into text with the server's Whisper, and types it into the open chat
+/// Dictation (⇧⌘D, or the Chats menu): records, turns it into text with the server's Whisper, and types it into the open chat
 /// without Enter, so it works with any agent (Codex, a shell, ...) and you can check it before sending.
 @MainActor
 final class Dictation: ObservableObject {
+    static let shared = Dictation()
     enum Phase { case idle, recording, transcribing }
     @Published var phase = Phase.idle { didSet { Self.busy = phase != .idle } }
     /// Recording or transcribing somewhere: replies aren't read aloud meanwhile.
@@ -31,7 +32,7 @@ final class Dictation: ObservableObject {
                     store.status = "Couldn't start recording"; return
                 }
                 self.recorder = r; self.file = url; self.phase = .recording
-                store.status = "Listening… click the mic again (or ⇧⌘D) to stop"
+                store.status = "Listening… press ⇧⌘D again to stop"
             }
         }
     }
@@ -52,62 +53,5 @@ final class Dictation: ObservableObject {
                 store.status = "Voice: \(error.localizedDescription)"
             }
         }
-    }
-}
-
-/// Floating buttons over the terminal: dictate, paste, copy the selection, listen. Drag the grip to move them (the
-/// place is kept; double-click the grip to put them back), the chevron folds them to one button, and Settings →
-/// Terminal (or Chats → Show Floating Buttons) hides them.
-struct TerminalTools: View {
-    @EnvironmentObject var store: Store
-    @StateObject private var dictation = Dictation()
-    @ObservedObject private var speaker = Speaker.shared
-    @State private var hover = false
-    @State private var drag = CGSize.zero
-    @AppStorage(Prefs.toolsX) private var x = 0.0
-    @AppStorage(Prefs.toolsY) private var y = 0.0
-    @AppStorage(Prefs.toolsFolded) private var folded = false
-    @AppStorage(Prefs.autoRead) private var autoRead = false
-
-    var body: some View {
-        HStack(spacing: 2) {
-            Image(systemName: "line.3.horizontal")
-                .font(.system(size: 11, weight: .semibold)).foregroundStyle(.tertiary)
-                .frame(width: 16, height: 26).contentShape(Rectangle())
-                .help("Drag to move these buttons; double-click to put them back")
-                .gesture(DragGesture(minimumDistance: 2)
-                    .onChanged { drag = $0.translation }
-                    .onEnded { v in x += v.translation.width; y += v.translation.height; drag = .zero })
-                .onTapGesture(count: 2) { x = 0; y = 0 }
-            if folded {
-                tool("ellipsis.circle", help: "Show the buttons") { folded = false }
-            } else {
-                tool(dictation.phase == .recording ? "stop.circle.fill" : dictation.phase == .transcribing ? "ellipsis.circle" : "mic.fill",
-                     help: "Dictate into this chat (⇧⌘D); the text is typed in, you press Enter",
-                     tint: dictation.phase == .recording ? Look.bad : nil) { dictation.toggle(store) }
-                    .keyboardShortcut("d", modifiers: [.command, .shift])
-                tool(speaker.speakingID == nil ? "speaker.wave.2" : "stop.fill",
-                     help: speaker.speakingID == nil ? "Listen to Claude's latest reply (⌘L)" : "Stop reading (⌘L)",
-                     tint: speaker.speakingID == nil ? nil : Look.news) { store.listen() }
-                tool(autoRead ? "waveform.circle.fill" : "waveform.slash",
-                     help: autoRead ? "Reading replies aloud from every chat: click to stop (⇧⌘L)" : "Read replies aloud when Claude finishes, every chat (⇧⌘L)",
-                     tint: autoRead ? Look.news : nil) { Store.setAutoRead(!autoRead) }
-                tool("chevron.right", help: "Fold these buttons into one") { folded = true }
-            }
-        }
-        .padding(4)
-        .background(Look.card, in: RoundedRectangle(cornerRadius: Look.box, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.hairline))
-        .opacity(hover || dictation.phase != .idle || speaker.speakingID != nil ? 1 : 0.55)
-        .onHover { hover = $0 }
-        .padding(12)
-        .offset(x: x + drag.width, y: y + drag.height)
-    }
-
-    private func tool(_ icon: String, help: String, tint: Color? = nil, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: icon).font(.system(size: 14, weight: .medium)).frame(width: 30, height: 26).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).foregroundStyle(tint ?? .secondary).help(help)
     }
 }

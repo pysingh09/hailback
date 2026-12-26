@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Tap ⌥` and talk, or hold it (or ⌥ and the avatar) while you speak. The server's Claude decides which chat and what to do.
+/// Tap ⌥` and talk, or hold it (or the avatar) while you speak. The server's Claude decides which chat and what to do.
 /// It is a conversation: after each answer the microphone opens again by itself, a pause ends what you say, and it closes
 /// when you say you're done, stay silent, or tap the key. While Hailback speaks you can talk over it, but only when its own voice is taken out of what
 /// the microphone hears (LiveAudio); otherwise it stays closed until the answer is out, so it never hears itself.
@@ -231,6 +231,9 @@ final class VoiceControl: ObservableObject {
         if phase == .idle { startEmpty() }
         held = true; listen(free: false)
     }
+
+    /// The avatar's Talk button: starts a conversation, like a tap of the key; in one, it ends it.
+    func tap() { if talking { dismiss() } else { press(); release() } }
 
     private func listen(free f: Bool) {
         turn += 1

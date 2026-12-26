@@ -78,6 +78,11 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         check(over() && Mic.opened == 3, "\"that is all\" closes the microphone: opened \(Mic.opened)")
         check(api.asked.first?["open_mic"] as? Bool == true, "the server knows nobody held the key")
 
+        fresh(["what is new"]); v.tap(); await until { v.phase == .listening && v.free && Mic.open }
+        check(v.talking && Mic.open, "the avatar's Talk button starts a conversation without holding anything")
+        await until { Mic.opened == 2 && Mic.open }; v.tap(); check(over() && !v.talking && api.asked.count == 1, "and ends it")
+
+        fresh(["what is new", "that is all"]); await tap(); await until(9) { api.asked.count == 2 && over() }
         let had = v.rounds.count; Mic.lines = [""]; await tap(); await until { Mic.open }
         check(had > 0 && v.rounds.isEmpty && v.heard.isEmpty && v.message.isEmpty, "opened again: it starts empty, had \(had) rounds")
 

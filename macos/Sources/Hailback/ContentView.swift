@@ -4,7 +4,6 @@ struct ContentView: View {
     @EnvironmentObject var store: Store
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Prefs.showStrip) private var showStrip = true
-    @AppStorage(Prefs.showTools) private var showTools = true
     @AppStorage(Prefs.nextBar) private var nextBar = true
 
     var body: some View {
@@ -43,7 +42,6 @@ struct ContentView: View {
                         ApprovalBar(session: s)
                         TerminalPane(controller: store.terminal, sid: sid)
                             .onAppear { store.screen.close() }
-                            .overlay(alignment: .topTrailing) { if showTools { TerminalTools() } }  // top: clear of the agent's input box
                         if !store.status.isEmpty {
                             Text(store.status).font(.caption).foregroundStyle(.secondary)
                                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)

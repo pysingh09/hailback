@@ -15,7 +15,7 @@ Use the names, not raw colours in views.
 |---|---|---|---|
 | canvas | 07080A | FFFFFF | the terminal's page |
 | surface | 0D0D0D | F7F7F8 | sidebar, tabs, toolbar |
-| card | 121212 | FFFFFF | approval bar, floating buttons, cards |
+| card | 121212 | FFFFFF | approval bar, the avatar's buttons, cards |
 | raised | 1B1C1E | EDEDEF | buttons, the open chat's tab |
 | hairline | 242728 | E2E2E5 | every border and divider |
 | ink / muted | F4F4F6 / 9C9C9D | 1A1A1A / 626266 | text |

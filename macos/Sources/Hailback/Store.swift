@@ -47,7 +47,7 @@ final class Store: ObservableObject {
             Self.log("notifications allowed=\(ok) error=\(err.map { String(describing: $0) } ?? "none")")
         }
         Self.syncVoiceFlag()
-        Task { AvatarPanel.shared.sync() }
+        Task { AvatarBar.shared.attach(self); AvatarPanel.shared.sync() }
         refresh()
         startTimer()
         Task { await loadAgents() }
@@ -151,7 +151,10 @@ final class Store: ObservableObject {
         if o != tabOrder { tabOrder = o }
     }
 
-    /// The one switch for reading replies aloud (floating button, ⇧⌘L): on reads every chat's replies; off also
+    /// The open chat has a terminal to type into.
+    var canDictate: Bool { selected.flatMap { id in sessions.first { $0.id == id } }?.hasTerminal == true }
+
+    /// The one switch for reading replies aloud (the avatar's speaker button, ⇧⌘L): on reads every chat's replies; off also
     /// stops whatever is playing.
     static func setAutoRead(_ on: Bool) {
         let d = UserDefaults.standard

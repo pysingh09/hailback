@@ -13,6 +13,7 @@ struct Session: Decodable, Identifiable, Hashable {
     let cwd: String?
     let term: Bool?
     let last_activity: Double?
+    let last_reply: String?  // the end of its newest answer
     let pinned: Bool?
     let archived: Bool?
     let starting: Bool?

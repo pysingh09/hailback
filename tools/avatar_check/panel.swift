@@ -22,6 +22,7 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
         func wait(_ s: Double) { RunLoop.main.run(until: Date() + s) }
         func panel() -> NSPanel? { NSApp.windows.compactMap { $0 as? NSPanel }.first { $0.isVisible && $0.contentView is AvatarView } }
         var mouse = NSPoint(x: -5000, y: -5000), option = false; a.pointer = { (mouse, option) }
+        d.set(true, forKey: Prefs.avatarDodges)  // first: moving out of the way
         d.removeObject(forKey: Prefs.avatarOrigin)
         d.set(false, forKey: Prefs.showAvatar); a.sync(); check(panel() == nil, "off: no avatar")
         d.set(true, forKey: Prefs.showAvatar); a.sync(); a.sync(); wait(0.3)
@@ -35,6 +36,7 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
             p.sendEvent(NSEvent.mouseEvent(with: t, location: p.convertPoint(fromScreen: s), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
                                            windowNumber: p.windowNumber, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!)
         }
+        func v0() -> NSView { p.contentView! }
         let o = p.frame.origin, c = NSPoint(x: o.x + 100, y: o.y + 100)
         check(p.ignoresMouseEvents, "clicks go through it")
         mouse = c; wait(1.5)
@@ -42,8 +44,9 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
         check(d.string(forKey: Prefs.avatarOrigin) == nil, "sliding away isn't remembered as its place")
         mouse = NSPoint(x: -5000, y: -5000); wait(2.5); check(p.frame.origin == o && p.alphaValue > 0.95, "comes back: \(p.frame.origin)")
         d.set(false, forKey: Prefs.avatarDodges); mouse = c; wait(1)
-        check(p.frame.origin == o && p.alphaValue > 0.95 && p.ignoresMouseEvents, "switched off: stays put, solid, clicks still go through")
-        d.removeObject(forKey: Prefs.avatarDodges)
+        check(p.frame.origin == o && p.alphaValue > 0.95 && !p.ignoresMouseEvents && a.over, "switched off: stays put, solid, takes the click")
+        mouse = NSPoint(x: o.x + 8, y: o.y + 100); wait(0.2); check(p.ignoresMouseEvents && !a.over, "beside the figure clicks go through")
+        d.set(true, forKey: Prefs.avatarDodges)
         option = true; mouse = c; wait(0.8)
         check(p.frame.origin == o && !p.ignoresMouseEvents && p.alphaValue > 0.95, "⌥: stays put and can be grabbed")
         send(.leftMouseDown, c); option = false; wait(0.2); check(!p.ignoresMouseEvents, "still yours if ⌥ goes up mid-drag"); option = true
@@ -69,19 +72,28 @@ extension Notification.Name { static let openChat = Notification.Name("hailback.
         send(.leftMouseDown, m); wait(0.5); send(.leftMouseDragged, NSPoint(x: m.x + 30, y: m.y)); check(voice.did == ["press", "cancel"], "moving it cancels")
         send(.leftMouseDragged, m); send(.leftMouseUp, m); check(voice.did == ["press", "cancel"] && p.frame.origin == here, "and sends nothing")
         VoiceControl.on = false
+        // without ⌥, when it stays put
+        option = false; d.set(false, forKey: Prefs.avatarDodges); mouse = m; wait(0.3); opened = nil
+        var ticks = 0, answers = 0, hidden = 0; a.onTick = { _ in ticks += 1 }; a.onChats = { _ in answers += 1 }; a.onHide = { hidden += 1 }
+        check(v0().subviews.compactMap { $0 as? NSButton }.allSatisfy(\.isHidden), "no ✕ without ⌥")
+        send(.leftMouseDown, m); send(.leftMouseUp, m); wait(0.1); check(opened == nil && p.frame.origin == here, "a click only makes it hop")
+        send(.leftMouseDown, m); send(.leftMouseDragged, NSPoint(x: m.x + 40, y: m.y)); check(a.dragging, "it can be dragged"); send(.leftMouseDragged, m); send(.leftMouseUp, m); check(!a.dragging && p.frame.origin == here, "and dropped")
+        send(.leftMouseDown, m, clicks: 2); send(.leftMouseUp, m, clicks: 2); wait(0.2); check(opened == "two", "double-click opens the chat")
+        wait(1.2); check(ticks > 10 && answers > 0, "the updates and buttons follow it: \(ticks) \(answers)")
+        option = true; wait(0.2)
         check(a.menu.items.map(\.title) == ["Open Chat", "Hide Avatar"], "menu")
         let v = p.contentView!
         let b = v.subviews.compactMap { $0 as? NSButton }.first
         check(b != nil && b?.isHidden == false && v.hitTest(NSPoint(x: b!.frame.midX, y: b!.frame.midY)) === b, "✕ shows while ⌥ is held")
         b?.performClick(nil); wait(0.2)
         option = false; mouse = NSPoint(x: -5000, y: -5000)
-        check(panel() == nil && !d.bool(forKey: Prefs.showAvatar), "✕ hides it and turns the switch off")
+        check(panel() == nil && !d.bool(forKey: Prefs.showAvatar), "✕ hides it and turns the switch off"); check(hidden == 1 && a.figure == nil, "what goes with it is hidden too")
         d.set(true, forKey: Prefs.showAvatar); a.sync(); wait(0.2)
         check(panel()?.frame.origin == NSPoint(x: o.x - 200, y: o.y + 100), "comes back where you left it")
         d.set(false, forKey: Prefs.showAvatar); a.sync()
         d.set("{90000, 90000}", forKey: Prefs.avatarOrigin); d.set(true, forKey: Prefs.showAvatar); a.sync(); wait(0.2)
         check(panel()?.frame.origin == o, "that screen is gone: back to the main one")
-        d.set(false, forKey: Prefs.showAvatar); a.sync(); d.removeObject(forKey: Prefs.avatarOrigin); d.removeObject(forKey: Prefs.showAvatar)
+        d.set(false, forKey: Prefs.showAvatar); a.sync(); d.removeObject(forKey: Prefs.avatarOrigin); d.removeObject(forKey: Prefs.showAvatar); d.removeObject(forKey: Prefs.avatarDodges)
         print(failed == 0 ? "avatar panel: ok" : "avatar panel: \(failed) failed"); exit(failed == 0 ? 0 : 1)
     }
 }

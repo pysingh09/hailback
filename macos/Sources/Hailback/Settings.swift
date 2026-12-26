@@ -16,6 +16,7 @@ enum Prefs {
     static let recordOpenChat = "recordOpenChat"  // off; see OpenChatLog
     static let avatarOrigin = "avatarOrigin"    // where you dragged it
     static let avatarDodges = "avatarDodges"    // it keeps out of the pointer's way
+    static let avatarNews = "avatarNews"        // updates of your chats above it
     static let dockBadge = "dockBadge"
     static let dockBounce = "dockBounce"
     static let refreshSec = "refreshSec"
@@ -44,10 +45,6 @@ enum Prefs {
     static let wheelSpeed = "wheelSpeed"        // 1, 2 or 3
     static let plainRefresh = "plainRefresh"    // seconds
     static let fullScreenHideToolbar = "fullScreenHideToolbar"
-    static let showTools = "showTools"          // floating buttons over the terminal
-    static let toolsX = "toolsX"                // where you dragged them (from the top-right corner)
-    static let toolsY = "toolsY"
-    static let toolsFolded = "toolsFolded"
     // voice (Listen)
     static let speechVoice = "speechVoice"      // voice identifier; "" = automatic (Australian female, natural)
     static let speechRate = "speechRate"        // 0...1, 0.5 = normal
@@ -57,12 +54,12 @@ enum Prefs {
 
     static func registerDefaults() {
         UserDefaults.standard.register(defaults: [
-            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, voiceTalk: true, menuBar: true, showAvatar: false, avatarDodges: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
+            serverURL: "http://127.0.0.1:7788", hotkeyOn: true, voiceTalk: true, menuBar: true, showAvatar: false, avatarDodges: false, avatarNews: true, dockBadge: true, dockBounce: true, refreshSec: 2.0,
             showStrip: true, nextBar: true, showIdle: true, showPlainTabs: false, sortOrder: "activity", confirmEnd: true, defaultAgent: "claude-code", defaultFolder: "",
             notifyNeeds: true, notifyDone: true, notifyFront: true, needsSoundName: "Glass", doneSoundName: "Hero",
             quietOn: false, quietFrom: 23, quietTo: 8, healthAlerts: "critical",
             optionMeta: true, copyOnSelect: false, wheelSpeed: 1, plainRefresh: 1.0, fullScreenHideToolbar: true,
-            speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "all", showTools: true, toolsX: 0.0, toolsY: 0.0, toolsFolded: false,
+            speechVoice: "", speechRate: 0.5, autoRead: false, autoReadLength: "short", autoReadWhich: "all",
             Theme.appearanceKey: "system", Theme.fontSizeKey: 14.0])
     }
 
@@ -187,8 +184,9 @@ private struct GeneralTab: View {
     @Environment(\.openWindow) private var openWindow
     @AppStorage(Prefs.menuBar) private var menuBar = true
     @AppStorage(Prefs.showAvatar) private var showAvatar = false
-    @AppStorage(AvatarLook.key) private var avatarLook = 0
-    @AppStorage(Prefs.avatarDodges) private var avatarDodges = true
+    @AppStorage(AvatarLook.key) private var avatarLook = AvatarLook.buddy
+    @AppStorage(Prefs.avatarDodges) private var avatarDodges = false
+    @AppStorage(Prefs.avatarNews) private var avatarNews = true
     @AppStorage(Prefs.dockBadge) private var dockBadge = true
     @AppStorage(Prefs.dockBounce) private var dockBounce = true
     @State private var atLogin = SMAppService.mainApp.status == .enabled
@@ -210,7 +208,7 @@ private struct GeneralTab: View {
                     .onChange(of: hotkeyOn) { _, on in if on { HotKey.shared.register() } else { HotKey.shared.unregister() } }
                 Toggle("Talk to Hailback with ⌥`", isOn: $voiceControl)
                     .onChange(of: voiceControl) { _, _ in talkKeyTaken = !VoiceControl.shared.sync() }
-                    .help("Tap the key (above Tab) and say what you want in any chat, or hold it while you speak. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also hold ⌥ and press it.")
+                    .help("Tap the key (above Tab) and say what you want in any chat, or hold it while you speak. Your words become text on this Mac; the text, and what your open chats are about, go to Claude through your own Claude Code login. With the avatar on, you can also press and hold it, or point at it and click Talk.")
                 if talkKeyTaken { Text("Another app is using ⌥`, so Hailback can't.").font(.caption).foregroundStyle(Look.bad) }
                 Toggle("Keep the conversation going", isOn: $voiceTalk).disabled(!voiceControl)
                     .help("After each answer the microphone opens again, so you can just reply, and with the natural voice you can talk over an answer to stop it. It closes when you say you're done, after about a minute of silence (it asks first), or when you tap the key. Off: it is on only while you hold the key.")
@@ -223,11 +221,13 @@ private struct GeneralTab: View {
                 .help("Saves what it heard and what it answered as text, so you can see what went wrong. Never sound, and never the command of an approval. The newest 1,000 entries.")
                 Toggle("Show in the menu bar", isOn: $menuBar)
                 Toggle("Show the avatar", isOn: $showAvatar)
-                    .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Clicks go through it. Hold ⌥ to grab it: drag it anywhere, double-click to open the chat it's reacting to.")
+                    .help("A small floating figure that shows what all your Claude chats are doing and how it feels. Point at it for New Chat, Talk, reading replies aloud and Open Hailback. Press and hold it to talk, drag it anywhere, double-click to open the chat it's reacting to.")
                 Picker("Avatar look", selection: $avatarLook) { ForEach(AvatarLook.names.indices, id: \.self) { Text(AvatarLook.names[$0]).tag($0) } }
                     .disabled(!showAvatar).onChange(of: avatarLook) { _, _ in AvatarPanel.shared.restyle() }
+                Toggle("Show chat updates with the avatar", isOn: $avatarNews).disabled(!showAvatar)
+                    .help("Above the avatar: chats that need you and chats that just finished, with their latest message. Point at one to reply or dismiss it. The names and last lines of your chats are visible over other apps.")
                 Toggle("Avatar moves out of the pointer's way", isOn: $avatarDodges).disabled(!showAvatar)
-                    .help("It fades as the pointer passes and slides aside if you stay. Off: it stays where you put it; clicks still go through it.")
+                    .help("It fades as the pointer passes and slides aside if you stay. Clicks go through it; hold ⌥ to use it. Off: it stays where you put it, and only the figure takes clicks.")
                 Toggle("Dock icon shows how many chats need you", isOn: $dockBadge)
                 Toggle("Dock icon bounces once when a chat starts needing you", isOn: $dockBounce)
             }
@@ -396,20 +396,9 @@ private struct TerminalTab: View {
     @AppStorage(Prefs.optionMeta) private var optionMeta = true
     @AppStorage(Prefs.copyOnSelect) private var copyOnSelect = false
     @AppStorage(Prefs.wheelSpeed) private var wheelSpeed = 1
-    @AppStorage(Prefs.showTools) private var showTools = true
-    @AppStorage(Prefs.toolsX) private var toolsX = 0.0
-    @AppStorage(Prefs.toolsY) private var toolsY = 0.0
 
     var body: some View {
         Page {
-            Card("Floating buttons (dictate, paste, copy, listen)") {
-                Toggle("Show floating buttons over the terminal", isOn: $showTools)
-                HStack {
-                    Text("Drag the grip to move them; the chevron folds them to one button.").foregroundStyle(.secondary)
-                    Spacer()
-                    Button("Put Back") { toolsX = 0; toolsY = 0 }.disabled(toolsX == 0 && toolsY == 0)
-                }
-            }
             Card("Keys and mouse") {
                 Toggle("Option key works as Meta (Alt) in the terminal", isOn: $optionMeta).onChange(of: optionMeta) { _, _ in Prefs.notifyTheme() }
                 Toggle("Copy text when you select it", isOn: $copyOnSelect).onChange(of: copyOnSelect) { _, _ in Prefs.notifyTheme() }

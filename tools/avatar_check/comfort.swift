@@ -1,6 +1,6 @@
 // Checks that the avatar is easy on the eyes: plays every mood and feeling and measures the light it gives off.
 // Limits: no spot swings by 10% or more over 3 times a second (WCAG 2.3.1); average light under 5% of a white screen (dark theme only: in the light theme its body is pale, like the window behind it);
-// it has calmed down 10 s after a change. `comfort <file.png>` also saves a picture of each one.
+// it has calmed down 10 s after a change. `comfort <file.png>` also saves a picture of each one; `-avatarLook 0…3` picks the look.
 import AppKit
 import MetalKit
 
@@ -25,7 +25,7 @@ import MetalKit
         let size = 240, cols = 6, rows = (cases.count + cols - 1) / cols
         let sheet = CGContext(data: nil, width: size * cols, height: size * rows, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
         var bad = 0
-        let day = CommandLine.arguments.contains("--day"), file = CommandLine.arguments.dropFirst().first { $0 != "--day" }
+        let day = CommandLine.arguments.contains("--day"), file = CommandLine.arguments.dropFirst().first { $0.hasSuffix(".png") }
         print(day ? "light theme" : "dark theme")
         print("mood/feeling      light  swings/s  settled")
         for (k, s) in cases.enumerated() {
