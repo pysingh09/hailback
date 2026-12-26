@@ -1,6 +1,7 @@
 """The Desk: one screen for all chats. What each card says, what it shows of a request, and which card an answer is for.
 Rules only; server.py feeds it. Nothing here runs unless an app asks for GET /api/desk. Stdlib only."""
 import json, os, re, shutil, subprocess, threading, time, unicodedata
+from hashlib import sha256
 
 TIMEOUT = 30.0          # seconds for one summary: nobody is waiting for it by voice
 AT_ONCE = 2             # summaries being made at the same time
@@ -118,51 +119,63 @@ def _plain_to_see(t):
     return all(c in "\n\t" or unicodedata.category(c) not in ("Cc", "Cf", "Zl", "Zp", "Co", "Cs", "Cn") for c in t)
 
 
-def _written(name, inp):
-    """A tool call as text, all of it."""
-    get, signed = (lambda k: str(inp.get(k) or "")), (lambda sign, t: "".join(f"\n{sign} {x}" for x in t.split("\n")) if t else "")
-    if name in ("Bash", "PowerShell"):
-        return get("command")
-    if name == "Write":
-        return f"Write {get('file_path')}{signed('+', get('content'))}" if get("file_path") else ""
-    if name == "Edit":
-        every = " (every place it occurs)" if inp.get("replace_all") else ""
-        return f"Edit {get('file_path')}{every}{signed('-', get('old_string'))}{signed('+', get('new_string'))}" if get("file_path") else ""
-    parts = name.split("__")
-    label = f"{parts[1]}: {parts[-1]}" if name.startswith("mcp__") and len(parts) > 2 else name
-    return label + ("\n" + json.dumps(inp, ensure_ascii=False, indent=1) if inp else "")
+def seen(box):
+    """A fingerprint of everything in the permission box, so an answer can't land on a longer one that starts the same."""
+    return sha256(json.dumps(box, sort_keys=True).encode()).hexdigest()[:12] if box else ""
+
+
+FILES = ("Edit file", "Create file", "Overwrite file")
 
 
 def _edit_on_screen(box):
-    """Is a whole file change in the box? Claude Code logs an edit only once it's answered, so there is nothing to
-    compare it with. Every line has its number; a cut one says so. (The answer goes only if the box is still the same.)"""
-    if box["kind"] not in ("Edit file", "Create file", "Overwrite file") or len(box["shown"]) < 2 or box["shown"][0].startswith("(More than one"):
+    """Is a whole file change in the box? It's shown as the screen has it, never from the log: Claude Code logs an edit
+    only once it's answered. Every row has its line number; one without (cut, or too wide) means it isn't all there."""
+    if box["kind"] not in FILES or not box.get("flush") or len(box["shown"]) < 2 or box["shown"][0].startswith("(More than one"):
         return False
-    path, lines = box["shown"][0], box["shown"][1:]
-    cut = r"^(?:…|⋮|\.\.\.)|\bmore lines?\b|\+\d+ lines?\b|ctrl\+"
-    return bool(re.match(r"\d+(?:\s|$)", lines[0]) and not any(re.search(cut, l) for l in lines)
+    path, rows = box["shown"][0], box["shown"][1:]
+    return bool(all(re.match(r"\d+(?:\s|$)", r) for r in rows) and not any(re.search(r"\bmore lines?\b|\+\d+ lines?\b|ctrl\+", r) for r in rows)
                 and re.search(rf"\s{re.escape(os.path.basename(path))}\?$", box["question"]))
 
 
+def _leaves(v):
+    if isinstance(v, dict):
+        return [x for k, y in v.items() for x in [str(k), *_leaves(y)]]
+    if isinstance(v, list):
+        return [x for y in v for x in _leaves(y)]
+    return [v if isinstance(v, str) else json.dumps(v)]
+
+
 def request(pt, calls, box, menu, cwd, shows):
-    """What a chat asks, for its card: {"text", "whole", "note", "choices"}. note = Claude Code's own remark about it. whole = this is surely all of it, so it may be
-    answered here; otherwise the card offers Open chat. calls: open tool calls [(name, input)]; box, menu: what its
-    screen shows; shows(call, box, cwd): is that call the one in the box?"""
-    out = lambda text, whole=False, choices=(): {"text": text, "whole": bool(whole and text and len(text) <= MOST and _plain_to_see(text)), "note": (box or {}).get("note") or "", "choices": list(choices) if whole else []}
+    """What a chat asks, for its card: {"text", "whole", "note", "choices"}. note = Claude Code's own remark about it. whole
+    = this is surely all of it, so it may be answered here; otherwise the card offers Open chat. calls: open tool calls
+    [(name, input)]; box, menu: what its screen shows; shows(call, box, cwd): is that call the one in the box?"""
+    def out(text, whole=False, choices=()):
+        note, choices = (box or {}).get("note") or "", list(choices)
+        words = [text, note, *(str(c[k]) for c in choices for k in ("label", "about"))]
+        whole = bool(whole and text and sum(map(len, words)) <= MOST and all(map(_plain_to_see, words)) and all(c["label"].strip() for c in choices))
+        return {"text": text, "whole": whole, "note": note, "choices": choices if whole else []}
+    if "seen" in pt and pt["seen"] != seen(box):
+        return out(pt.get("brief") or "")  # the screen moved on after the chat list was made: the next look has it right
     qs = pt.get("questions") or []
     if qs:
         q = qs[0]
         one = len(qs) == 1 and not q.get("multi") and bool(q.get("options"))
         return out(q.get("question") or "", one, [{"label": o.get("label", ""), "about": o.get("description", ""), "key": str(i)} for i, o in enumerate(q.get("options") or [], 1)])
     if box:
-        text = "\n".join([box["kind"], *box["shown"]])
+        text, tight = "\n".join([box["kind"], *box["shown"]]), lambda t: re.sub(r"\s+", "", t)
+        if box["kind"] in FILES:
+            return out(text, _edit_on_screen(box) and (not calls or (len(calls) == 1 and shows(calls[0], box, cwd))))
         if len(calls) != 1:
-            return out(text, not calls and _edit_on_screen(box))
+            return out(text)
         name, inp = calls[0]
-        full, tight = _written(name, inp), lambda t: re.sub(r"\s+", "", t)
-        known = name in ("Bash", "PowerShell", "Write", "Edit")
-        same = shows(calls[0], box, cwd) if known else tight(name.split("__")[-1]) in tight(" ".join([box["kind"], *box["shown"]]))
-        return out(full, True) if same and full else out(text)
+        if name in ("Bash", "PowerShell"):
+            return out(str(inp.get("command") or ""), True) if shows(calls[0], box, cwd) and inp.get("command") else out(text)
+        # another tool: its name and every value it gets have to be on screen too
+        there, parts = tight(" ".join([box["kind"], *box["shown"]])), name.split("__")
+        if name in ("Write", "Edit") or not all(tight(x) in there for x in [parts[-1], *_leaves(inp)]):
+            return out(text)
+        label = f"{parts[1]}: {parts[-1]}" if name.startswith("mcp__") and len(parts) > 2 else name
+        return out(label + ("\n" + json.dumps(inp, ensure_ascii=False, indent=1) if inp else ""), True)
     m = pt.get("screen_menu") or menu
     if m and m.get("options"):
         asks = any(re.match(r"(?i)(yes|no|allow|approve|deny|run|proceed|accept|trust)\b", o.strip()) for o in m["options"])  # what for isn't on the card
@@ -179,16 +192,24 @@ def _stuck(s, now):
     return ""
 
 
+SILENT = sha256(b"").hexdigest()[:12]  # the reply_id of a chat that hasn't answered your last message
+
+
 def cards(ss, note, ask_for, view, title, now):
-    """{"cards": [...], "finished": [...], "working": [...]}: one card per chat that needs you, the most urgent first."""
-    out, finished, working = [], [], []
+    """{"cards", "finished", "working", "chats"}: one card per chat that needs you, the most urgent first."""
+    out, finished, working, chats = [], [], [], []
     for s in ss:
         state = s.get("state")
+        if s.get("agent") != "shell" and not s.get("archived") and not s.get("starting") and state != "approval":
+            chats.append({"sid": s["session_id"], "title": title(s), "view": view(s)})  # where a typed message can go
         if s.get("agent") == "shell" or s.get("archived") or (s.get("starting") and state != "approval") or state not in ("approval", "needs_you", "working", "done"):
             continue
         said_at = max(s.get("claude_ts") or [0]) or s.get("last_activity") or 0
         if state == "done" and (now - said_at > RECENT or (s.get("seen") or 0) >= said_at):
             continue
+        silent = bool(s.get("last_prompt")) and s.get("reply_id") == SILENT  # its last_reply is an older one
+        if silent and state == "done" and s["last_prompt"].startswith("[Request interrupted"):
+            continue  # you stopped it, or said no: not news
         c = {"sid": s["session_id"], "title": title(s), "view": view(s), "print": s.get("pending_print") or "", "since": s.get("since") or 0,
              "kind": "approval", "say": "", "ask": "", "yes": "", "summary": "none", "request": None}
         if state == "approval":
@@ -196,8 +217,12 @@ def cards(ss, note, ask_for, view, title, now):
         elif state == "working":
             c.update(kind="stuck", say=_stuck(s, now))
             if not c["say"]:
-                working.append({"sid": c["sid"], "title": c["title"]})
+                working.append({"sid": c["sid"], "title": c["title"], "view": c["view"]})
                 continue
+        elif silent:
+            c.update(kind="question" if state == "needs_you" else "result", say="It stopped without an answer.")
+            if s.get("needs_mac"):
+                c.update(kind="question", ask=f"At the Mac: {s['needs_mac'].get('reason') or 'it needs you there'}")
         else:
             n, reply = note(s), s.get("last_reply") or ""
             ok = bool(n and not n.get("failed"))
@@ -211,7 +236,7 @@ def cards(ss, note, ask_for, view, title, now):
     rank = {"approval": 0, "question": 1, "result": 1, "stuck": 2}
     out.sort(key=lambda c: (rank[c["kind"]], c["since"]))
     finished.sort(key=lambda c: c["since"])
-    return {"cards": out, "finished": finished, "working": working}
+    return {"cards": out, "finished": finished, "working": working, "chats": chats}
 
 
 def on_card(card, find, view, title, decide):
@@ -228,9 +253,15 @@ def on_card(card, find, view, title, decide):
     d = decide([{"sid": sid, "text": str(card.get("say") or "")}])
     if not same():
         return changed
-    if d.get("post") and d.get("sid") and d["sid"] != sid:
+    # "run" is your yes to the question just asked. Anything else that isn't for this card asks first, also with voice_trust
+    if d.get("post") and d.get("do") != "run" and d.get("sid") != sid:
         d.pop("wait", None)
         if not d.get("confirm"):
-            name = title(find(d["sid"]) or {"session_id": d["sid"]})
-            d["confirm"] = f"Send “{d.get('text', '')}” to {name}?" if d["post"]["path"] == "api/voice/send" else f"{d['say'].rstrip('. ')}. Go ahead?"
+            text, path = d.get("text") or (d["post"].get("body") or {}).get("text") or "", d["post"].get("path")
+            if path == "api/voice/send" and d.get("sid"):
+                d["confirm"] = f"Send “{text}” to {title(find(d['sid']) or {'session_id': d['sid']})}?"
+            elif path == "api/voice/main":
+                d["confirm"] = f"Pass this to the main chat: “{text}”?"
+            else:
+                d["confirm"] = f"{(d.get('say') or 'I would do that').rstrip('. ')}" + (f": “{text}”" if text else "") + ". Go ahead?"
     return d

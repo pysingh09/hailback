@@ -82,7 +82,8 @@ def prompt_box(text):
         shown.insert(0, "(More than one box on its screen: read it in the chat)")
     elif kind == "Bash command" and len(rules) == 2:  # without the agent's description above the command
         shown = [l.strip() for l in inside if l.strip()] + ([note] if note else [])
-    return {"kind": kind, "shown": shown, "body": body, "note": note, "question": lines[q].strip()}
+    return {"kind": kind, "shown": shown, "body": body, "note": note, "question": lines[q].strip(),
+            "flush": lines[tops[-1]].startswith("─") and bool(re.match(r" ?\S", next(l for l in box if l.strip())))}  # at the left edge, where nothing inside a box can be
 
 
 def permission(text, menu, calls, cwd=""):

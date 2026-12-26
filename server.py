@@ -874,7 +874,7 @@ def pending_print(s):
         return ""
     menu = pt.get("screen_menu") or {}
     what = [s.get("session_id"), pt.get("id", ""), pt.get("name", ""), pt.get("brief", ""), pt.get("questions"),
-            menu.get("question"), menu.get("options")]  # not which option is highlighted: that moves by itself
+            menu.get("question"), menu.get("options"), pt.get("seen")]  # seen: the whole box, brief can be cut; not which option is highlighted: that moves by itself
     return sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()[:12]
 
 
@@ -941,8 +941,8 @@ def _asked_for(s, pt):
     options = [o.strip() for o in (menu or {}).get("options") or []]
     if options and not ("Yes" in options and any(re.match(r"No\b", o) for o in options)):
         # not a plain yes or no (a plan to accept...): its real options, not our three
-        return {"name": "menu", "brief": brief, "about": about, "screen_menu": {**menu, "question": f"{brief} · {menu['question']}"}}
-    return {"id": pt.get("id", "") if one else "", "name": name, "brief": brief, "about": about, "options": options,
+        return {"name": "menu", "brief": brief, "about": about, "seen": desk.seen(box), "screen_menu": {**menu, "question": f"{brief} · {menu['question']}"}}
+    return {"id": pt.get("id", "") if one else "", "name": name, "brief": brief, "about": about, "seen": desk.seen(box), "options": options,
             "second": next(iter([o for o in options if _yes_and_more(o)]), "")}  # what the middle button really does; "" = no such option
 
 
@@ -1026,7 +1026,7 @@ _VOICE_LINE = re.compile(r"^[ \t>*_-]*\**Voice:\**.*$", re.M | re.I)
 
 
 def _desk_request(s):
-    text = providers.screen_text(s["tty"], lines=60, max_age=1.5) if TTY_RE.match(s.get("tty") or "") else ""
+    text = providers.screen_text(s["tty"], lines=60, max_age=0) if TTY_RE.match(s.get("tty") or "") else ""
     calls = _open_calls(s["session_id"]) if s.get("agent") == "claude-code" else []
     return desk.request(s.get("pending_tool") or {}, calls, voicectl.prompt_box(text), providers.screen_menu(text), s.get("cwd") or "", _box_shows)
 

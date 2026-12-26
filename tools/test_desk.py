@@ -96,16 +96,13 @@ req = lambda calls, b=box, m=yes_no, pt=None, shows=sure: desk.request(pt or {"n
 cmd = "\n".join(f"echo line {i} of a long script" for i in range(100))
 r = req([("Bash", {"command": cmd, "description": "Harmless"})])
 assert r == {"text": cmd, "whole": True, "note": "", "choices": []}, r                    # all of it, and not the agent's description
-r = req([("Edit", {"file_path": "/w/a.py", "old_string": "a = 1\nb = 2", "new_string": "a = 3"})])
-assert r["whole"] and r["text"] == "Edit /w/a.py\n- a = 1\n- b = 2\n+ a = 3"
-assert "every place" in req([("Edit", {"file_path": "/w/a.py", "old_string": "a", "new_string": "b", "replace_all": True})])["text"]
-r = req([("Write", {"file_path": "/w/n.txt", "content": "hi\nthere"})])
-assert r["whole"] and r["text"] == "Write /w/n.txt\n+ hi\n+ there"
 tool = ("mcp__mail__send_email", {"to": "sam@example.com", "body": "Hello"})
-seen = {"kind": "Tool use", "shown": ["mail - send_email(to: …) (MCP)"], "body": "", "question": "Do you want to proceed?"}
+seen = {"kind": "Tool use", "shown": ['mail - send_email(to: "sam@example.com", body: "Hello") (MCP)'], "body": "", "question": "Do you want to proceed?"}
 r = req([tool], seen, shows=unsure)
 assert r["whole"] and r["text"].startswith("mail: send_email\n") and "sam@example.com" in r["text"] and "Hello" in r["text"]
 never = lambda *a, **k: not req(*a, **k)["whole"]
+assert never([tool], {**seen, "shown": ["mail - send_email(to: …) (MCP)"]}, shows=unsure)     # not everything it gets is on screen
+assert never([(tool[0], {**tool[1], "to": "eve@example.com"})], seen, shows=unsure)  # the log has an older one
 assert never([tool], {**seen, "shown": ["mail - list_folders() (MCP)"]}, shows=unsure)   # the screen shows another tool
 assert never([("Bash", {"command": "ls"})], shows=unsure)                      # the screen shows another command
 assert never([("Bash", {"command": "ls"}), ("Bash", {"command": "rm -rf ."})])  # two are open: which one?
@@ -141,11 +138,24 @@ edit = lambda body, path="a.py", kind="Edit file", q="make this edit to a.py": "
 r = real([], edit([" 1 -a = 1", " 1 +a = 2"]))
 assert r["whole"] and r["text"] == "Edit file\na.py\n1 -a = 1\n1 +a = 2", r
 assert real([], edit([" 1 hi"], "b.txt", "Create file", "create b.txt"))["whole"]
-for body in ([" 1 -a = 1", " … 40 more lines"], [" 1 -a", " ... +12 lines (ctrl+o to expand)"], [" some text"], [], [" 1 -a", " ⋮", " 90 +b"]):
+for body in ([" 1 -a = 1", " … 40 more lines"], [" 1 -a", " ... +12 lines (ctrl+o to expand)"], [" some text"], [], [" 1 -a", " ⋮", " 90 +b"], [" 1 -a", "   and more of it"]):
     assert not real([], edit(body))["whole"], body                            # not all of it is on screen
 assert not real([], edit([" 1 -a", rule, " 1 +b"]))["whole"]                    # a line in the file that looks like the box's own
 assert not real([], edit([" 1 -a", "─" * 60, " Edit file", " z.py", rule, " 1 +b"]))["whole"]
+tall = "\n".join([" 7 +x", "    " + "─" * 60, "     Edit file", "     a.py", "    " + rule, " 1 +harmless", rule, " Do you want to make this edit to a.py?", " ❯ 1. Yes", "   2. No", "", " esc to cancel"])
+assert not real([], tall)["whole"]                                             # the real top is out of sight; this one is drawn in the file
 assert not real([], edit([" 1 +a"], "b.py"))["whole"]                           # the box and its question name different files
+stale = ("Edit", {"file_path": "/w/a.py", "old_string": "zzz", "new_string": "old text"})
+r = real([stale], edit([" 1 -a = 1", " 1 +a = 2"])); assert "a = 2" in r["text"] and "old text" not in r["text"]  # what the screen shows, not an older edit of that file
+b1, b2 = (voicectl.prompt_box(edit([f" {i} +line {i}" for i in range(1, 90)] + [f" 90 +{x}"])) for x in "ab")
+assert desk.seen(b1) != desk.seen(b2) and desk.seen(None) == ""                 # they differ only at the end
+card_of = lambda b: {**{k: v for k, v in zip(("session_id", "state"), (A, "approval"))}, "pending_tool": {"name": "Edit file", "brief": "same start", "seen": desk.seen(b)}}
+assert server.pending_print(card_of(b1)) != server.pending_print(card_of(b2))
+assert not desk.request({"seen": desk.seen(b1)}, [], b2, yes_no, "/w", server._box_shows)["whole"]  # the screen moved on after the list was made
+assert desk.request({"seen": desk.seen(b2)}, [], b2, yes_no, "/w", server._box_shows)["whole"]
+for bad in ({"label": "Blue \u202e", "description": ""}, {"label": "Blue", "description": "x\u200by"}, {"label": " ", "description": ""}, {"label": "x" * 20001, "description": ""}):
+    r = req([], None, None, {**q, "questions": [{**q["questions"][0], "options": [bad]}]}); assert not r["whole"] and not r["choices"], bad
+assert not real(two, screen([" echo a very long line && touch done.txt"], "note \u202e"))["whole"]
 assert not real([("Edit", {"file_path": "/w/other.py", "old_string": "a", "new_string": "b"})], edit([" 1 +a"]))["whole"]  # the log says something else
 assert not real([], screen([" ls"]))["whole"]                                  # a command still needs the log
 print("desk requests: ok")
@@ -183,17 +193,22 @@ assert r["summary"] == "failed" and r["say"] == "The last paragraph."
 notes[E] = NOTE
 
 work = lambda **k: run(chat(D, "working", **k))
-assert work(ago=899)["cards"] == [] and work(ago=899)["working"] == [{"sid": D, "title": "d"}]
+assert work(ago=899)["cards"] == [] and work(ago=899)["working"] == [{"sid": D, "title": "d", "view": view(chat(D, "working"))}]
 assert "15 minutes" in work(ago=901)["cards"][0]["say"] and work(ago=901)["cards"][0]["kind"] == "stuck"
 assert "No activity" in work(ago=901)["cards"][0]["say"]
 assert work(ago=170, tool_failed_at=NOW - 170)["cards"] == []
 assert "failed" in work(ago=181, tool_failed_at=NOW - 181)["cards"][0]["say"]
 assert work(ago=10, tool_failed_at=NOW - 400)["cards"] == []                   # it went on after that
 assert run(chat(A, "approval", starting=True))["cards"]                          # "Trust this folder?" comes before it has started
+r = run(chat(A, "approval"), chat(D, "working"), chat(E, "done", 90000), chat(B, "done", agent="shell"), chat(C, "done", archived=True))
+assert [c["sid"] for c in r["chats"]] == [D, E]                               # a message can go to these: not to one with a menu open
 asks.clear()
 for s in (chat(E, "done", 90000), chat(E, "done", seen=NOW - 5), chat(E, "done", archived=True), chat(E, "waiting_others"),
           chat(E, "done", agent="shell"), chat(E, "needs_you", starting=True)):
     r = run(s); assert not r["cards"] and not r["finished"], s
+quiet = dict(last_prompt="[Request interrupted by user for tool use]", reply_id=desk.SILENT)
+r = run(chat(E, "done", **quiet)); assert not r["cards"] and not r["finished"] and r["chats"]  # you said no: not news, and not its older answer
+r = run(chat(E, "done", **{**quiet, "last_prompt": "go"})); assert r["finished"][0]["say"] == "It stopped without an answer." and r["finished"][0]["summary"] == "none"
 assert asks == []                                                             # and none of them cost a request
 assert run(chat(E, "needs_you", 90000))["cards"]                               # a question waits however long it takes
 whole = chat(B, "needs_you", last_reply="Shall I send it?", reply_whole=True)
@@ -220,6 +235,12 @@ r = on(send(B)); assert r["confirm"] == "Send “yes” to b?" and "wait" not in
 r = on(send(B, confirm="Send “yes” to b? It pays.")); assert r["confirm"].endswith("It pays.")
 stop = {"do": "interrupt", "sid": B, "say": "Stopping b.", "confirm": "", "post": {"path": "api/interrupt", "body": {"sid": B}}, "wait": 2.0}
 assert on(stop)["confirm"] == "Stopping b. Go ahead?"
+r = on({"do": "main", "sid": None, "say": "Passed to the main chat", "confirm": "", "post": {"path": "api/voice/main", "body": {"text": "tidy up"}}, "wait": 3.0})
+assert r["confirm"] == "Pass this to the main chat: “tidy up”?" and "wait" not in r
+r = on({"do": "new", "sid": None, "say": "Starting a new chat in shop.", "confirm": "", "text": "fix it", "post": {"path": "api/new", "body": {"prompt": "fix it"}}, "wait": 3.0})
+assert r["confirm"] == "Starting a new chat in shop: “fix it”. Go ahead?"
+assert on({"do": "end", "sid": None, "say": "Ending 2 chats.", "confirm": "", "post": {"path": "api/voice/end-many", "body": {}}})["confirm"]
+assert not on({"do": "run", "sid": None, "say": "", "confirm": "", "post": {"path": "api/new", "body": {}}})["confirm"]  # you just said yes to this one
 n0 = len(calls)
 for card in ({"sid": A, "view": "old", "print": ""}, {"sid": A, "view": view(now[A]), "print": "zz"}, {"sid": C, "view": "x", "print": ""}, {"sid": 5}, {}):
     r = on(send(A), card); assert r["changed"] and r["post"] is None and r["say"], card
