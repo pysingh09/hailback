@@ -164,6 +164,9 @@ def _say(do, text, sid=None):
 # Claude also reads text from the chats, so for these two your own words have to sound like it; otherwise it asks first.
 MEANT = {"end": r"\b(?:end|close|terminate|terminator|kill|finish|remove|delete|shut|exit|quit|get rid|clear|clean|done with)\b"}
 UNSURE = r"\b(?:not|no|never|stop|wait|hold on|cancel)\b|^\W*(?:what|why|when|who|which|how|is|are|was|does|did|should|shall|would)\b"
+# after you stopped something: only these let it go on without a question, and none of those
+CORRECTS = r"^\W*(?:(?:sorry|oh|actually|and)\W+)*(?:i mean|i meant|i said|i was saying|make (?:that|it)|it'?s called|the name is|also|add|plus)\b"
+REFUSES = r"\b(?:dont|nope|nah|nothing|forget|leave|skip|drop|abort|scratch|ignore|undo|hang on|quit|kill|discard|delete|remove|later|instead of sending)\b"
 NUMBERS = ("one first 1", "two second 2", "three third 3", "four fourth 4", "five fifth 5", "six sixth 6", "seven seventh 7", "eight eighth 8", "nine ninth 9")
 
 
@@ -375,9 +378,9 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         first = str((halted["post"].get("body") or {}).get("text") or "") if halted and halted.get("do") == "main" and d.get("fix") is True else ""
         words = plain_message(f"{first} (Correction: {heard})" if first else heard)  # it can use files and every chat: with nobody at the key you have time to stop it
         out = {**_say("main", "Passing it to the main chat." if open_mic else "Passed to the main chat"), "post": {"path": "api/voice/main", "body": {"text": words}}}
-        if first:  # Claude took it for a correction. Your own words decide: anything like a no asks, and you always see all of it, with time to stop it
-            no = re.search(UNSURE, _plain(heard)) or re.search(r"\b(no|not|dont|don t|stop|cancel|never|forget|leave|wait|nothing|skip|drop)\b", _plain(heard))
-            return {**out, "text": words, "confirm": f"Pass this to the main chat: “{words}”?"} if no or not trust else {**out, "say": "Passing it to the main chat, corrected.", "text": words, "wait": 5.0}
+        if first:  # Claude took it for a correction. Your own words decide: it asks unless they plainly are one, and you always see all of it, with time to stop it
+            clear = re.search(CORRECTS, _plain(heard)) and not re.search(REFUSES, _plain(heard)) and not re.search(UNSURE, _plain(heard))
+            return {**out, "say": "Passing it to the main chat, corrected.", "text": words, "wait": 5.0} if clear and trust else {**out, "text": words, "confirm": f"Pass this to the main chat: “{words}”?"}
         return {**out, "confirm": f"Pass this to the main chat: “{words}”?"} if not trust else {**out, "wait": 3.0} if open_mic else out
     if do in ("answer", "ask", "none"):
         text = text or "I didn't get that."
