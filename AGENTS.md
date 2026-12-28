@@ -22,3 +22,10 @@ Run checks directly with Python, for example `python3 tools/test_folders.py`. Fo
 ## Commits and Pull Requests
 
 Recent commits use descriptive, behavior-focused subjects, often with issue or PR references. Use a GitHub no-reply commit email. Follow the PR template by summarizing the change, linking an issue when applicable, and describing what you tested, including the platform or agent when relevant.
+
+## Branches and installs
+
+`main` is the only source of what people run.
+- Finish work by merging it: pull request, green checks, squash-merge, then delete the branch (local and on GitHub) and its worktree. Don't start a second long-lived branch on top of an unmerged one.
+- Don't leave changes uncommitted in the `main` folder. Start a branch before the first edit.
+- Install only from an up-to-date `main`: `macos/build-app.sh --install` refuses anything else, and refuses to replace an app that has unmerged work. `--install --unmerged` is for trying a branch before you merge it. The same goes for a server you run daily: update it from `origin/main`.

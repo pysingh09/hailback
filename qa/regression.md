@@ -42,6 +42,8 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - 2026-12-23 (reported by the user): the avatar covered things on screen, and a click meant for a button under it opened Hailback. Fixed: clicks go through it, it moves out of the pointer's way, ⌥ grabs it (automated: `tools/test_avatar_mac.sh`).
 - 2026-12-24 (found in QA): web Settings on a wide screen was squeezed into the first column with a tiny title, because the `.settings-page {` selector was missing in `index.html`. Check: open Settings at 1400×900; it is centred, 640 px wide.
 - 2026-12-24 (found in QA): the iPhone terminal kept its old colours when the phone switched light / dark with a chat open. Check: open a chat, switch the phone's appearance; the terminal follows.
+- Installing the Mac app, 2026-12-28: `macos/build-app.sh --install` stops with a reason, and leaves the installed app alone, when run from a branch, from an out-of-date `main`, with uncommitted changes, or when the installed app came from a branch that still exists (a build from `main` had removed Desk and the avatar).
+- Mac app, 2026-12-27: scroll up in a long chat: more than 500 lines are there, and after a reconnect the history isn't shown twice.
 
 ## Known gaps (not bugs fixed)
 
