@@ -9,10 +9,13 @@
   hb.py end <id>                    end a chat
   hb.py search <words>              find an exact word or phrase in all chats, old ones too
 
-<id> = the first 8 characters are enough. An approval is never given from here: only the user does that. Stdlib only."""
+<id> = the first 8 characters are enough. An approval is never given from here: only the user does that. Stdlib only.
+Every text sent with send or new is also written to ~/.config/hailback/sent.jsonl, on this computer only: in the other
+chat it looks as if the user typed it, and the list tells the two apart."""
 import json, os, sys, time, urllib.error, urllib.parse, urllib.request
 MAIN = os.environ.get("HAILBACK_MAIN") or os.path.expanduser("~/.config/hailback/main-chat.json")
 INDEX = os.path.expanduser("~/.cache/hailback/search")
+SENT = os.path.expanduser("~/.config/hailback/sent.jsonl")
 
 
 def main_chat():
@@ -112,11 +115,23 @@ def plain(text):
     return text
 
 
+def note(to, text):
+    """Written before the text goes out: a text that can't be written down isn't sent."""
+    row = {"t": round(time.time(), 3), "to": to, "from": os.environ.get("CLAUDE_CODE_SESSION_ID"), "text": text}
+    try:
+        os.makedirs(os.path.dirname(SENT), mode=0o700, exist_ok=True)
+        with os.fdopen(os.open(SENT, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600), "a", encoding="utf-8") as f:
+            f.write(json.dumps(row, ensure_ascii=False) + "\n")
+    except OSError as e:
+        sys.exit(f"Not sent: it couldn't be written to {SENT}: {e}")
+
+
 def new(folder, text):
     text = plain(text)
     path = os.path.realpath(os.path.expanduser(folder))
     if not os.path.isdir(path):
         sys.exit(f"No such folder: {folder}")
+    note(path, text)
     r = call("/api/new", {"path": path, "prompt": text, "agent": "claude-code", "terminal_tab": False})
     if not r.get("ok"):
         sys.exit(f"Couldn't start it: {r.get('error')}")
@@ -133,6 +148,7 @@ def send(cid, text):
     s = not_me(find(cid))
     if s.get("state") == "approval":
         sys.exit("That chat waits for the user's approval first. Tell the user.")
+    note(s["session_id"], text)
     if s.get("state") == "working":
         r = call("/api/queue", {"sid": s["session_id"], "action": "add", "text": text})
     else:
