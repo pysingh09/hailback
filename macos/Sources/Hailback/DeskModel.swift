@@ -213,6 +213,45 @@ struct DeskThread {
         entries[i].talk = sid; entries[i].words = true
         for p in parts { if let k = entries.firstIndex(where: { $0.id == p }) { entries[k].root = id } }
     }
+    /// The other threads of the same chat: what one can be merged with. Two chats can't be: each has its own memory and folder.
+    func alike(_ id: Int) -> [Entry] { let c = entry(id)?.chat; return c == nil ? [] : timeline.filter { $0.id != id && $0.chat == c } }
+    /// What a thread is called.
+    func name(_ e: Entry) -> String {
+        func short(_ t: String) -> String { let w = t.split(whereSeparator: \.isWhitespace); return w.prefix(8).joined(separator: " ") + (w.count > 8 ? "…" : "") }
+        if let j = e.job { return j.title }
+        if case .me(let t, _) = e.what { return short(t) }
+        return newest(e.id)?.card.map { short($0.say.isEmpty ? $0.title : $0.say) } ?? "Messages"
+    }
+    /// For Hailback, to see which one your next words go on with; the newest last.
+    var brief: [[String: Any]] {
+        timeline.suffix(15).compactMap { e in
+            guard let sid = e.chat else { return nil }
+            var said = ""
+            if case .me(let t, _)? = whole(e.id).last(where: \.words)?.what { said = t }
+            let c = newest(e.id)?.card
+            return ["id": e.id, "sid": sid, "title": name(e), "words": said, "latest": c.map { [$0.say, $0.ask].joined(separator: " ") } ?? "", "state": status(e.id).map { "\($0)" } ?? ""]
+        }
+    }
+    /// Two threads of one chat become one, called as `into` is; the older one's first message leads. Returns its id.
+    @discardableResult mutating func merge(_ from: Int, into: Int, now: Double) -> Int? {
+        guard from != into, let a = entry(from), let b = entry(into), a.root == nil, b.root == nil, let c = a.chat, c == b.chat else { return nil }
+        let first = min(from, into), other = max(from, into)
+        var job = b.job ?? a.job
+        if let x = a.job, let y = b.job {
+            func live(_ j: Job) -> Bool { j.open && !j.marked }
+            // still going on if either is; from the first words that have no answer yet
+            job?.asked = live(x) && live(y) ? min(x.asked, y.asked) : live(x) ? x.asked : y.asked
+            job?.open = live(x) || live(y) || (x.open && y.open); job?.marked = !live(x) && !live(y) && (x.marked || y.marked)
+            job?.touched = max(x.touched, y.touched)
+        }
+        for i in entries.indices {
+            if entries[i].root == other || entries[i].id == other { entries[i].root = first }
+            if entries[i].id == other { entries[i].job = nil }
+            if entries[i].id == first { entries[i].job = job; if job != nil { entries[i].talk = nil } }
+        }
+        moved = now
+        return first
+    }
     /// You say how it stands.
     mutating func mark(_ id: Int, done: Bool, now: Double) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }

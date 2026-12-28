@@ -691,6 +691,20 @@ assert _t({"task": "Fix the header"})["task"] == "Fix the header" and _t({})["ta
 assert "task" not in v.decide("open it", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"","task":"x"}')
 _q = {**_t({"task": "Fix the header"}), "confirm": "Send it?"}
 assert v.decide("yes", None, [shop], _q, None)["task"] == "Fix the header"
+# words that go on with a thread on the Desk are filed there, if they really go to its chat
+_th = [{"id": 7, "title": "Fix the header", "sid": A, "state": "done", "latest": "Fixed."}, {"id": 9, "title": "x", "sid": "gone"}]
+def _u(a, th=_th, ss=None, asked=None, heard="make the header blue too"):
+    seen = []
+    def ask(p):
+        seen.append(p); return json.dumps({"do": "send", "chat": "c1", "text": heard, **a})
+    return v.decide(heard, None, ss or [shop], asked, ask, trust=True, threads=th), (seen or [""])[0]
+_o, _p = _u({"thread": "t1"}); assert _o["thread"] == 7 and '"about": "Fix the header"' in _p and "gone" not in _p
+assert _u({"thread": None})[0]["thread"] is None and _u({"thread": "t2"})[0]["thread"] is None and _u({"thread": ["t1"]})[0]["thread"] is None
+assert _u({"thread": "t1", "chat": "c2"}, ss=_two)[0]["thread"] is None  # another chat gets it
+_m = {**shop, "session_id": "m" * 8, "main": True}
+assert _u({"thread": "t1", "do": "main"}, th=[{"id": 3, "sid": "m" * 8}], ss=[_m])[0]["thread"] == 3 and _u({"thread": "t1", "do": "main"}, ss=[shop, _m])[0]["thread"] is None
+assert v.decide("yes", None, [shop], {**_o, "confirm": "Send it?"}, None)["thread"] == 7
+for bad in (None, "x", [1, None], [{"id": "7", "sid": A}], {"id": 1}): assert "THREADS" not in _u({"thread": "t1"}, th=bad)[1]
 print("tasks: ok")
 
 # you spoke before it went: it knows that, passes on the words with the correction, and never says it was done
