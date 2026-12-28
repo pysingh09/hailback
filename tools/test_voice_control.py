@@ -49,7 +49,7 @@ assert server.answer_key(SID, "1", seen) == "changed" and pressed == ["1", "1"]
 print("approval print: ok")
 
 # --- deciding: Claude proposes, code disposes ---
-import json, time, tempfile, stat  # noqa: E402
+import stat  # noqa: E402
 import voicectl as v  # noqa: E402
 
 A, B, C = SID, SID.replace("1111", "aaaa", 1), SID.replace("1111", "bbbb", 1)
