@@ -34,9 +34,10 @@ struct PairView: View {
 struct ChatListView: View {
     @EnvironmentObject var store: Store
     @State private var settings = false
+    @State private var path: [String] = []
 
     var body: some View {
-        NavigationStack {
+        NavigationStack(path: $path) {
             List {
                 if let e = store.error { Text(e).font(.callout).foregroundStyle(Look.bad) }
                 section("Needs you", store.needsYou)
@@ -53,7 +54,10 @@ struct ChatListView: View {
             }
             .sheet(isPresented: $settings) { SettingsView() }
             #if DEBUG
-            .onAppear { if UserDefaults.standard.bool(forKey: "hbAccessLogin") { settings = true } }  // simulator testing
+            .onAppear {  // simulator testing
+                if UserDefaults.standard.bool(forKey: "hbAccessLogin") { settings = true }
+                if let sid = UserDefaults.standard.string(forKey: "hbOpen"), path.isEmpty { path = [sid] }
+            }
             #endif
             .overlay {
                 if store.sessions.isEmpty && store.error == nil { ContentUnavailableView("No chats", systemImage: "terminal") }
@@ -88,14 +92,13 @@ struct ChatListView: View {
     }
 }
 
-/// One chat: the live terminal (New chat chats) or, for plain Terminal tabs, a reply box.
+/// One chat: the live terminal (New chat chats) or a note for plain Terminal tabs, with the message bar below.
 struct ChatView: View {
     @EnvironmentObject var store: Store
     let sid: String
     @State private var renaming = false
     @State private var newName = ""
     @State private var ending = false
-    @State private var reply = ""
 
     private var session: Session? {
         store.sessions.first { $0.id == (store.selected ?? sid) } ?? store.sessions.first { $0.id == sid }
@@ -110,20 +113,12 @@ struct ChatView: View {
                 } else {
                     ContentUnavailableView("No live view", systemImage: "rectangle.on.rectangle.slash",
                                            description: Text("This chat is in a plain Terminal tab. Chats started with New Chat on the Mac open as a live terminal here."))
-                    HStack {
-                        TextField("Reply", text: $reply, axis: .vertical).textFieldStyle(.roundedBorder)
-                        Button("Send") {
-                            let t = reply
-                            Task { if await store.send(s, t) { reply = "" } }
-                        }
-                        .disabled(reply.isEmpty)
-                    }
-                    .padding(10)
                 }
                 if !store.status.isEmpty {
                     Text(store.status).font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.vertical, 4)
                 }
+                MessageBar(session: s)
             } else {
                 ContentUnavailableView("Chat ended", systemImage: "terminal")
             }

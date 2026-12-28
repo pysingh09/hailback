@@ -5,8 +5,27 @@ import UIKit
 /// A native terminal mirroring one chat's tmux pane, the same protocol as the Mac app and the web Terminal view:
 /// GET /api/term/stream (hello, history, data, mode, end) in; /api/term/input, /resize and /wheel out.
 /// SwiftTerm's keyboard bar above the keyboard has Esc, Ctrl, Tab and the arrow keys.
+/// The terminal, whose keyboard opens only from the ⌨ button: tapping the screen to scroll or read
+/// doesn't throw the keyboard over it. Typing normally goes through the message bar.
+final class PhoneTerminalView: TerminalView {
+    var keyboardAllowed = false
+    var onKeyboard: ((Bool) -> Void)?
+    override var canBecomeFirstResponder: Bool { keyboardAllowed }
+    override func becomeFirstResponder() -> Bool {
+        let ok = super.becomeFirstResponder()
+        if ok { onKeyboard?(true) }
+        return ok
+    }
+    override func resignFirstResponder() -> Bool {
+        keyboardAllowed = false
+        let ok = super.resignFirstResponder()
+        onKeyboard?(false)
+        return ok
+    }
+}
+
 final class TermController: NSObject, TerminalViewDelegate, UIGestureRecognizerDelegate {
-    let view: TerminalView
+    let view: PhoneTerminalView
     private(set) var sid = ""
     private var vid = ""
     private var mode = "local"      // local: own scrollback; mouse / keys: the app in the pane scrolls itself
@@ -20,7 +39,7 @@ final class TermController: NSObject, TerminalViewDelegate, UIGestureRecognizerD
     var onStatus: ((String) -> Void)?
 
     override init() {
-        view = TerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
+        view = PhoneTerminalView(frame: CGRect(x: 0, y: 0, width: 390, height: 600))
         super.init()
         view.terminalDelegate = self
         view.allowMouseReporting = false
@@ -128,6 +147,23 @@ final class TermController: NSObject, TerminalViewDelegate, UIGestureRecognizerD
             view.feed(text: "\r\n\u{1B}[2m· \(j["reason"] as? String ?? "chat ended")\u{1B}[0m\r\n")
         default: break
         }
+    }
+
+    // MARK: message bar helpers
+
+    /// Opens the terminal's own keyboard (keys go straight into the chat, with Esc/Ctrl/arrows above it).
+    func showKeyboard() {
+        view.keyboardAllowed = true
+        _ = view.becomeFirstResponder()
+    }
+
+    func hideKeyboard() { _ = view.resignFirstResponder() }
+
+    /// The text on screen right now, without trailing blank lines.
+    func screenText() -> String {
+        var lines = view.visibleRowsText(0..<view.terminalDimensions.rows)
+        while lines.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { lines.removeLast() }
+        return lines.joined(separator: "\n")
     }
 
     // MARK: input -> the pane, in order, one request at a time
