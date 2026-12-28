@@ -93,8 +93,11 @@ the card itself and it stays where you leave it (double-click its title: back be
 - **Type** to answer or ask. Enter only sends your words; a permission needs a clear yes or no. Press **Reply** under a message,
   use the **To** menu, or start with a chat's name (`docs: fix the header`) to choose the chat. Otherwise **Hailback decides**: a
   plain yes, no or choice goes to the one chat that's waiting; with more than one waiting it asks which; for other words it
-  works out the chat and asks first.
-- **Talk** with the microphone in the box, or **⌥\`** while the Desk is on screen; the conversation stays in the Desk. New
+  works out the chat and, with `voice_trust` on, does it. A harmless guess shows **Cancel** for a few seconds; it asks only when
+  it isn't sure or a mistake would be serious.
+- **Speak into the box:** the microphone there writes your words into the draft as you talk. Correct them, or press it again to
+  add more; only Enter sends. It stops by itself after 8 quiet seconds.
+- **Talk live** with **⌥\`** while the Desk is on screen, or the avatar's Talk button: a pause sends what you said; the conversation stays in the Desk. New
   messages are read out one at a time, without the chat's name (a command never is). "Later" goes to the next one; a permission
   needs "approve", or a click on Yes. With voice off, they are read only while replies are read aloud (⇧⌘L).
 - An answer counts only for the message you saw: if that chat has moved on, nothing is sent and its new message comes in.

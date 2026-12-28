@@ -174,6 +174,8 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
             card = nil; fresh(["tell it to go", ""]); await tap(); await until { v.canAnswer }
             check(v.canAnswer && api.did.isEmpty && v.message.hasSuffix("Go ahead?"), "with no card it asks before it does anything: \(v.message)")
             v.click(yes: true); await until { api.did.count == 1 }; check(api.did == ["api/voice/send"], "and a yes does it")
+        api.answers["just do it"] = ["do": "send", "say": "Sending.", "wait": 0.0, "trust": true, "post": ["path": "api/voice/send", "body": ["sid": "a", "text": "x"]]]
+        card = nil; fresh(["just do it"]); await tap(); await until { api.did.count == 1 }; check(api.did == ["api/voice/send"] && !v.canAnswer, "when your word is enough it doesn't ask again")
             let shown: [String: Any] = ["sid": "z", "view": "v", "print": "p1", "kind": "approval"]
             card = shown; fresh(["approve", ""]); await tap(); await until { v.canAnswer }; check(v.permissionFor == "z", "a permission on the card can be approved")
             card?["print"] = "p2"; v.click(yes: true); try? await Task.sleep(for: .milliseconds(150))

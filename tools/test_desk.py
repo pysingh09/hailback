@@ -234,13 +234,13 @@ print("desk cards: ok")
 now = {A: chat(A, "needs_you"), B: chat(B, "needs_you")}
 calls = []
 whole_now = [True]
-def on(d, card=None, during=None):
+def on(d, card=None, during=None, trust=False):
     def decide(said):
         calls.append(said)
         if during:
             during()
         return dict(d)
-    return desk.on_card(card if card is not None else {"sid": A, "view": view(now[A]), "print": "", "say": "Send it?"}, now.get, view, title, decide, lambda s: {"whole": whole_now[0]})
+    return desk.on_card(card if card is not None else {"sid": A, "view": view(now[A]), "print": "", "say": "Send it?"}, now.get, view, title, decide, lambda s: {"whole": whole_now[0]}, trust)
 send = lambda sid, **k: {"do": "send", "sid": sid, "say": "Sending.", "confirm": "", "text": "yes", "post": {"path": "api/voice/send", "body": {"sid": sid, "text": "yes", "view": "x"}}, "wait": 1.0, **k}
 r = on(send(A)); assert r["post"] and not r["confirm"] and calls[-1] == [{"sid": A, "text": "Send it?"}]
 r = on(send(B)); assert r["confirm"] == "Send “yes” to b?" and "wait" not in r and r["post"]      # another chat: ask first
@@ -267,4 +267,11 @@ for path in desk.PRESSES:                                                      #
     whole_now[0] = False; r = on(yes); assert r["post"] is None and "Open the chat" in r["say"] and not r["changed"]
     assert on({**yes, "do": "run"})["post"] is None                            # also when it's the yes to what was read out
     whole_now[0] = True; r = on({**yes, "sid": B, "post": {"path": path, "body": {"sid": B}}}); assert r["post"] is None and "isn't on the card" in r["say"]
+# voice_trust: no second question for what's clear; the server's own doubt still asks, and permissions stay tied to the card
+r = on(send(B), trust=True); assert not r["confirm"] and r["wait"] == 1.0 and r["post"]
+assert not on(stop, trust=True)["confirm"]
+assert on(send(B, confirm="Send “yes” to b? It pays."), trust=True)["confirm"].endswith("It pays.")
+assert on({**yes, "sid": B, "post": {"path": path, "body": {"sid": B}}}, trust=True)["post"] is None
+whole_now[0] = False; assert on(yes, trust=True)["post"] is None; whole_now[0] = True
+assert on(send(A), {"sid": A, "view": "old", "print": ""}, trust=True)["changed"]
 print("desk answers: ok")

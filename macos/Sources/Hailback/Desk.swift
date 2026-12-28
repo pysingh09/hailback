@@ -52,17 +52,18 @@ final class Desk: ObservableObject {
         start()
     }
     /// The keyboard goes back to the app you were in.
-    func close() { seen(); pause(); panel?.orderOut(nil) }
+    func close() { halt(); seen(all: true); pause(); panel?.orderOut(nil) }
     /// An empty page: what was said before is gone.
     private func fresh() {
-        thread = DeskThread(); loaded = false; asking = nil; whole = [:]; target = .anyone; draft = ""; trouble = ""; round += 1; opened = now; asked = 0
+        thread = DeskThread(); rescuing = []; marked = []; loaded = false; asking = nil; if going != nil { going = nil; busy = false }; whole = [:]; target = .anyone; draft = ""; trouble = ""; round += 1; opened = now; asked = 0
     }
     private var round = 0  // which opening this is: an answer that comes back after you closed it isn't shown in the next
     private var marked: Set<Int> = []
     /// Finished chats you've had in front of you aren't news anywhere else either.
-    private func seen() {
+    /// Not before its summary is there: the server stops listing one that's seen, and the summary would never come.
+    private func seen(all: Bool = false) {
         for e in thread.entries where !marked.contains(e.id) {
-            guard case .finished(let c) = e.what, now - e.at > 1 else { continue }
+            guard case .finished(let c) = e.what, now - e.at > 1, all || c.summary != "making" else { continue }
             marked.insert(e.id); store?.waitingSince[c.sid] = nil
             Task { _ = await Self.post("api/mark", ["sid": c.sid, "seen": true]) }
         }
@@ -148,7 +149,7 @@ final class Desk: ObservableObject {
         timer = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] _ in Task { @MainActor in self?.tick() } }
         tick()
     }
-    private func pause() { VoiceControl.shared.leaveDesk(); timer?.invalidate(); timer = nil }
+    private func pause() { dictation.cancel(); VoiceControl.shared.leaveDesk(); timer?.invalidate(); timer = nil }
 
     /// Every second. The cards every 2 s, or every 10 s while something covers it, so they're ready when you look.
     private func tick() {
@@ -178,6 +179,7 @@ final class Desk: ObservableObject {
                     for e in thread.entries where e.id > had { DeskUse.note("shown", e.card?.kind) }
                     if (thread.entries.last?.id ?? 0) > had { wake() }
                 }
+                for e in thread.orphans { rescue(e) }
                 loaded = true; readAloud(); if !trouble.isEmpty { trouble = "" }
             } catch {
                 guard mine == round else { return }
@@ -185,11 +187,38 @@ final class Desk: ObservableObject {
             }
         }
     }
+    private var rescuing: Set<Int> = []
+    private func rescue(_ e: DeskThread.Entry) {
+        guard let c = e.card, rescuing.insert(e.id).inserted else { return }
+        let mine = round
+        Task {
+            let t = (try? await HailbackAPI.shared.lastReply(c.sid)).map { Speaker.brief(Speaker.withoutVoiceLine($0)) } ?? ""
+            if mine == round { thread.fill(e.id, t.isEmpty ? "Open the chat to read its answer." : t) }
+        }
+    }
     /// The buttons come alive a moment after something came in.
     private func wake() { Task { try? await Task.sleep(for: .seconds(DeskThread.settle + 0.05)); objectWillChange.send() } }
     @discardableResult private func add(_ w: DeskThread.Entry.What, sent: DeskThread.Entry.Sent = .gone) -> Int { defer { wake() }; return thread.add(w, sent: sent, now: now) }
 
     // MARK: voice
+
+    let dictation = DeskDictation()
+    private var spoken = SpokenDraft("")
+    /// The microphone in the box: writes what you say into it. In a live conversation it ends that instead.
+    func dictate() {
+        if VoiceControl.shared.talking { VoiceControl.shared.tap(); return }
+        guard dictation.phase == .idle else { dictation.finish(write); return }
+        spoken = SpokenDraft(draft)
+        let inView = draft.isEmpty ? Set(thread.waiting.map(\.id) + [asking?.id].compactMap { $0 }) : meant
+        heardFor = inView
+        dictation.start(hints: VoiceControl.shared.hints(), write: write)
+    }
+    private var heardFor: Set<Int> = []
+    private func write(_ words: String) -> Bool {
+        guard let t = spoken.with(words, box: draft) else { return false }
+        if t != draft { draft = t; meant = heardFor }  // it can only answer what was there when you began to speak
+        return true
+    }
 
     private var spokenCard: [String: Any]? { Self.about(thread.about(now)) }
     private static func about(_ e: DeskThread.Entry?) -> [String: Any]? {
@@ -200,7 +229,7 @@ final class Desk: ObservableObject {
     private func readAloud() {
         let v = VoiceControl.shared, talk = v.atDesk && v.talking
         guard Desk.inFront, talk || UserDefaults.standard.bool(forKey: Prefs.autoRead), !Prefs.inQuietHours() || talk else { return }
-        guard let e = thread.toRead(talking: talk), !talk || v.canHear else { return }  // you're speaking, or it waits for your yes: after that
+        guard dictation.phase == .idle, let e = thread.toRead(talking: talk), !talk || v.canHear else { return }  // you're speaking, or it waits for your yes: after that
         thread.wasRead(e.id)
         let t = DeskThread.aloud(e)
         if talk { if v.mainSaid(t, from: e.card?.sid) { Speaker.shared.enqueue(t, id: "voice") } } else { Speaker.shared.enqueue(t, id: "desk") }
@@ -310,6 +339,7 @@ final class Desk: ObservableObject {
     func send() {
         let (to, text) = address
         guard !text.isEmpty, !busy else { return }
+        dictation.cancel()  // exactly what you see is sent, no later words
         var named: String?  // you picked the chat, or began with its name
         if case .chat(let sid) = to, target != .anyone || DeskThread.addressed(draft, chats) != nil { named = sid }
         switch thread.route(text, to: named, meant: meant, replied: replied, asking: asking?.id) {
@@ -336,7 +366,8 @@ final class Desk: ObservableObject {
             if let i = DeskThread.choice(text, in: r.choices) { pick(e, i, typed: true) } else { refuse(text, "Pick one of the choices, by name or number, or open the chat.") }
         } else if let yes = DeskThread.yesNo(text) { permit(e, yes, typed: true) } else { refuse(text, "It needs a yes or a no first. Nothing was sent.") }
     }
-    /// No chat named: Hailback works out what you mean, and says what it would do before it does it.
+    /// No chat named: Hailback works out what you mean and does it. A harmless guess waits a few seconds so you can stop it;
+    /// it asks only when it isn't sure, or a mistake would be serious.
     private func decide(_ text: String) {
         busy = true
         if let a = asking { thread.done(a.id, "Not done"); asking = nil }
@@ -358,13 +389,36 @@ final class Desk: ObservableObject {
                         return
                     }
                 }
-                var q = confirm.isEmpty ? say.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) + ". Go ahead?" : confirm
-                if let t = d["text"] as? String, confirm.isEmpty, !t.isEmpty { q = "“\(t)”: " + q }
-                asking = (add(.confirm(q)), d)
+                guard let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { add(.note("I couldn't do that. Nothing was sent.")); return }
+                let sid = body["sid"] as? String ?? d["sid"] as? String, sends = path == "api/voice/send"
+                switch thread.next(confirm: confirm, trust: d["trust"] as? Bool == true, wait: d["wait"] as? Double, say: say, text: d["text"] as? String ?? "", path: path, sid: sid) {
+                case .refuse(let why): add(.note(why))
+                case .ask(let q): asking = (add(.confirm(q)), d)
+                case .now: act(text, id, path, body, sid, then: sends ? "" : say)
+                case .soon(let wait):
+                    let words = d["text"] as? String ?? "", g = add(.doing(say + (words.isEmpty || words == text ? "" : "\n“\(words)”")))
+                    going = g; busy = true
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard mine == round, going == g else { return }  // you stopped it, or closed the Desk
+                    going = nil; busy = false
+                    thread.done(g, "Doing it…"); act(text, id, path, body, sid, then: "", part: g)
+                }
                 return
             }
             if d["do"] as? String == "open", let sid = d["sid"] as? String { openChat(sid); return }
             add(.hailback(say.isEmpty ? "I didn't get that." : say))
+        }
+    }
+    @Published private(set) var going: Int?  // what is about to happen
+    func halt() { guard let g = going else { return }; going = nil; busy = false; thread.done(g, "Cancelled. Nothing was done.") }
+    /// Carries it out; the line under your words says where they went, or why not.
+    private func act(_ text: String, _ id: Int, _ path: String, _ body: [String: Any], _ sid: String?, then: String, part: Int? = nil) {
+        let e = path == "api/voice/send" ? thread.waiting.last { $0.card?.sid == sid } : nil
+        run(text, to: path == "api/voice/send" ? sid.map { name(.chat($0)) } ?? "" : "", e, bubble: id) { [weak self] in
+            let wrong = await Self.post(path, body)
+            if let part { self?.thread.end(part, wrong == nil ? "Done" : "Didn't work") }
+            if wrong == nil, !then.isEmpty { self?.add(.hailback(then)) }
+            return wrong
         }
     }
     func goAhead(_ yes: Bool) {
@@ -399,7 +453,9 @@ struct DeskMenuItem: View {
 /// Takes the keyboard, but never makes Hailback the front app.
 private final class DeskPanel: NSPanel {
     override var canBecomeKey: Bool { true }
-    override func cancelOperation(_ sender: Any?) { Desk.shared.close() }  // Esc
+    override func cancelOperation(_ sender: Any?) {  // Esc: the microphone first, then the Desk
+        if Desk.shared.dictation.phase != .idle { Desk.shared.dictation.cancel() } else { Desk.shared.close() }
+    }
 }
 /// Its buttons work on the first click, while another app keeps the keyboard.
 private final class DeskHost: NSHostingView<AnyView> {
@@ -412,6 +468,7 @@ struct DeskView: View {
     @EnvironmentObject var store: Store
     @ObservedObject private var desk = Desk.shared
     @ObservedObject private var voice = VoiceControl.shared
+    @ObservedObject private var dictation = Desk.shared.dictation
     @ObservedObject private var speaker = Speaker.shared
     @AppStorage(Prefs.voiceControl) private var voiceOn = false
     @Environment(\.accessibilityReduceMotion) private var still
@@ -541,8 +598,11 @@ struct DeskView: View {
         let to = desk.address.target
         return VStack(spacing: 6) {
             VStack(spacing: 6) {
-                TextField("Answer or ask anything", text: $desk.draft, prompt: Text("Answer or ask anything").foregroundStyle(Look.muted), axis: .vertical).lineLimit(1...6)
-                    .textFieldStyle(.plain).font(Look.read).lineSpacing(3).foregroundStyle(Look.ink).focused($typing).onSubmit { desk.send(); typing = true }
+                TextField("", text: $desk.draft, axis: .vertical).lineLimit(1...6).accessibilityLabel("Answer or ask anything")
+                    .textFieldStyle(.plain).font(Look.read).lineSpacing(3).foregroundStyle(Look.ink)
+                    .background(alignment: .topLeading) {  // the system's own placeholder is too faint to read
+                        if desk.draft.isEmpty { Text(dictation.phase == .listening ? "Listening… your words appear here" : dictation.phase == .writing ? "Writing it down…" : "Answer or ask anything").font(Look.read).foregroundStyle(Look.muted).allowsHitTesting(false).accessibilityHidden(true) }
+                    }.focused($typing).onSubmit { desk.send(); typing = true }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.top, 2)
                 HStack(spacing: 8) {
                     Menu {
@@ -557,11 +617,11 @@ struct DeskView: View {
                             .buttonStyle(.plain).help("Let Hailback decide").accessibilityLabel("Let Hailback decide")
                     }
                     Spacer(minLength: 0)
-                    Button { voice.tap() } label: {
-                        Image(systemName: voice.phase == .listening && voice.atDesk ? "mic.fill" : "mic").font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(voice.phase == .listening && voice.atDesk ? Look.bad : talkingHere ? Look.news : Look.prose).frame(width: 28, height: 28).contentShape(Rectangle())
-                    }.buttonStyle(.plain).disabled(!voiceOn)
-                        .help(!voiceOn ? "Turn on “Talk to Hailback” in Settings first" : voice.talking ? "End the conversation" : "Talk: answer, or ask for anything (⌥`)").accessibilityLabel(voice.talking ? "End the conversation" : "Talk")
+                    let hears = dictation.phase == .listening || (voice.phase == .listening && voice.atDesk), ends = voice.talking ? "End the conversation" : hears ? "Stop listening" : "Speak: your words go in the box, and Enter sends them"
+                    Button { desk.dictate(); typing = true } label: {
+                        Image(systemName: hears ? "mic.fill" : "mic").font(.system(size: 14, weight: .medium))
+                            .foregroundStyle(hears ? Look.bad : talkingHere ? Look.news : Look.prose).frame(width: 28, height: 28).contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(dictation.phase == .writing).help(ends).accessibilityLabel(ends)
                     if desk.busy { ProgressView().controlSize(.small).frame(width: 28, height: 28) }
                     else {
                         Button { desk.send(); typing = true } label: {
@@ -574,12 +634,13 @@ struct DeskView: View {
             .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Look.lifted))
             .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(typing ? Look.muted : Look.edge))
             HStack(spacing: 5) {
-                Text(status).lineLimit(1).help(desk.thread.news.working.map(\.title).joined(separator: ", "))
+                Text(!dictation.trouble.isEmpty ? dictation.trouble : dictation.phase == .listening ? "Listening. Nothing is sent until you press Enter" : status).lineLimit(2).help(desk.thread.news.working.map(\.title).joined(separator: ", "))
                 Spacer(minLength: 8)
                 Text("Send"); Keycap("⏎"); Text("Close").padding(.leading, 6); Keycap("esc")
             }.font(Look.caption).foregroundStyle(Look.muted).padding(.horizontal, 6).padding(.top, 2)
         }.padding(.horizontal, 12).padding(.bottom, 10).padding(.top, 4)
         .onChange(of: desk.target) { _, _ in typing = true }
+        .onChange(of: voice.phase) { _, p in if p == .listening { dictation.cancel() } }  // one microphone at a time
     }
     private var status: String {
         let n = desk.thread.waiting.count, w = desk.thread.news.working.count
@@ -648,6 +709,11 @@ private struct DeskMessage: View {
                     }.disabled(!desk.ready)
                 }.frame(maxWidth: .infinity, alignment: .leading).deskLifted(Look.needsDot)
             } else { VStack(alignment: .leading, spacing: 6) { prose(q); closed } }
+        case .doing(let t):
+            VStack(alignment: .leading, spacing: 10) {
+                prose(t)
+                if e.over.isEmpty { Button("Cancel") { desk.halt() }.buttonStyle(DeskButton()) } else { Text(e.over).font(Look.label).foregroundStyle(Look.muted) }
+            }
         case .waits(let c): if e.waiting { chat(c).deskLifted(c.kind == "stuck" ? Look.quiet : Look.needsDot) } else { chat(c) }
         case .finished(let c): chat(c)
         }

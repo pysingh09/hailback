@@ -38,6 +38,20 @@ import Foundation
         ok(m.entries.count == 1 && DeskThread.aloud(m.toRead(talking: false)) == "Done.", "then it is")
         m.wasRead(1); ok(m.toRead(talking: false) == nil && m.focus == nil && m.about(5)?.id == 1, "once; and what you say next is about it")
 
+        // the microphone in the box writes; it never sends, and your own typing wins
+        var sp = SpokenDraft("")
+        ok(sp.with("fix the", box: "") == "fix the" && sp.with(" fix the header ", box: "fix the") == "fix the header", "spoken words replace the earlier guess of the same words")
+        ok(sp.with("fix the header now", box: "fix the footer") == nil, "what you corrected by hand stays")
+        sp = SpokenDraft("fix the header"); ok(sp.with("and the footer", box: "fix the header") == "fix the header and the footer", "speaking again adds to the draft")
+        ok(sp.with("", box: "fix the header and the footer") == "fix the header and the footer", "nothing heard changes nothing")
+
+        // the server stops listing it before its summary came: no spinner for ever
+        var o = DeskThread(); o.update(news([card("w", summary: "making")], [card("s", "result", summary: "making")]), now: 1)
+        ok(o.orphans.isEmpty, "a summary that's on its way is waited for")
+        o.update(news([], []), now: 2); ok(o.orphans.count == 2, "one that can't come any more is noticed, waiting or finished")
+        for e in o.orphans { o.fill(e.id, "Its own words") }
+        ok(o.orphans.isEmpty && o.entries.allSatisfy { $0.card?.say == "Its own words" && $0.card?.summary != "making" }, "and shows the chat's own words")
+
         // aloud, one at a time
         var v = DeskThread(); v.update(news([card("a", since: 1), card("b", since: 2)]), now: 0)
         v.wasRead(v.toRead(talking: true)!.id); ok(v.about(1)?.card?.sid == "a" && v.toRead(talking: true) == nil && v.toRead(talking: false)?.card?.sid == "b", "in a conversation the next waits for your answer")
@@ -67,6 +81,12 @@ import Foundation
         t2.update(news([card("a", "approval", print: "p2"), card("b")]), now: 2)
         ok(refused(t2.route("yes", to: nil, meant: [2, 3], replied: nil, asking: nil)) && t2.route("yes", to: "b", meant: [2, 3], replied: nil, asking: nil) == .entry(t2.entries[2]), "two wait: only when you say which")
         ok(t2.route("what is docs doing", to: nil, meant: [2, 3], replied: nil, asking: nil) == .free && t2.route("hi", to: "z", meant: [], replied: nil, asking: nil) == .free, "anything else is no answer")
+
+        // what happens with what Hailback made of your words
+        func nx(_ confirm: String = "", trust: Bool = true, wait: Double? = 0, path: String = "api/voice/send", sid: String = "b") -> DeskThread.Next { t2.next(confirm: confirm, trust: trust, wait: wait, say: "Sending.", text: "", path: path, sid: sid) }
+        ok(nx() == .now && nx(wait: nil) == .now && nx(wait: 1.5) == .soon(3) && nx(wait: 14) == .soon(5), "clear: at once; a guess: a few seconds to stop it")
+        ok(nx("Send it to b? It pays.") == .ask("Send it to b? It pays.") && nx(trust: false) == .ask("Sending. Go ahead?"), "real doubt asks, and so does everything without voice_trust")
+        ok({ if case .refuse = nx(path: "api/voice/answer", sid: "zz") { return true }; return false }(), "never a permission you can't see")
 
         for (t, w) in [("yes", true), ("Yes pls", true), ("go ahead.", true), ("OK", true), ("no", false), ("Don’t", false)] as [(String, Bool)] { ok(DeskThread.yesNo(t) == w, "\(t) is \(w)") }
         for t in ["yes but check it first", "yes?", "okay what does it do", "", "not yet", "yes no", "approve everything", "now"] { ok(DeskThread.yesNo(t) == nil, "\(t) isn't a plain yes or no") }

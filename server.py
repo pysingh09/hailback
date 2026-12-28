@@ -1104,6 +1104,7 @@ def voice_decide(heard, open_sid, asked, open_mic=False, tasks=(), earlier=(), s
     t0 = time.time()
     d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission,
                         folders=[f["path"] for f in trusted_folders()[:30]], open_mic=open_mic, about=_voice_about[0] if t0 - _voice_about[1] < 180 else None, tasks=tasks, earlier=earlier, said=said)
+    d["trust"] = bool(CONFIG.get("voice_trust"))  # the Desk asks only what `confirm` asks
     if not d.get("ignored"):
         i = voicectl._named_chat(heard, ss)
         sid = ss[i]["session_id"] if i is not None else _voice_about[0] if t0 - _voice_about[1] < 180 else None
@@ -1118,7 +1119,8 @@ def desk_decide(card, heard, asked, **k):
     def find(sid):
         invalidate_sessions()
         return _session_of(sid)
-    return desk.on_card(card, find, voicectl.view, voicectl.title, lambda said: voice_decide(heard, "", asked, said=said, **k), _desk_request)
+    return desk.on_card(card, find, voicectl.view, voicectl.title, lambda said: voice_decide(heard, "", asked, said=said, **k), _desk_request,
+                        trust=bool(CONFIG.get("voice_trust")))
 
 
 def voice_end(sid, seen):
