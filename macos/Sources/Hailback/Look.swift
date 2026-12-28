@@ -32,6 +32,17 @@ enum Look {
     static let action = dyn(0xFFFFFF, 0x1A1A1A)      // the one main button
     static let onAction = dyn(0x000000, 0xFFFFFF)
 
+    // Conversations (the Desk): text you read, and layers you can tell apart. See DESIGN.md, "Reading text".
+    static let prose = dyn(0xCDCDCD, 0x2E2E33)     // running text; `ink` is for names, questions and what you're agreeing to
+    static let page = dyn(0x07080A, 0xF4F4F6)      // under the conversation
+    static let lifted = dyn(0x1B1C1E, 0xFFFFFF)    // something that waits for you
+    static let bubble = dyn(0x2B2E33, 0xE2E5EB)    // your words, and quiet buttons on `lifted`
+    static let edge = dyn(0x3A3D42, 0xCFCFD6)      // the border of anything lifted
+    static let read = Font.system(size: 15), strong = Font.system(size: 15, weight: .semibold)
+    static let label = Font.system(size: 13), labelStrong = Font.system(size: 13, weight: .semibold), caption = Font.system(size: 12)
+    static let code = Font.system(size: 13, design: .monospaced)
+    static let leading: CGFloat = 4.5              // added between lines of `read`: about 1.5 in all
+
     static let small: CGFloat = 4, row: CGFloat = 6, box: CGFloat = 10
 
     static func state(_ s: Session, unseen: Bool) -> Color {

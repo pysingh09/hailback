@@ -26,6 +26,20 @@ enum DeskText {
 
 /// The conversation on the Desk, from the moment you open it: what your chats bring you and what you answer, oldest first.
 /// No views here: tools/desk_check tests it.
+/// Your voice in the Desk's box: words are written after what's there, and nothing is sent. What you type wins.
+struct SpokenDraft {
+    let base: String
+    private(set) var shown: String
+    init(_ draft: String) { base = draft; shown = draft }
+    /// The box with these words in it, or nil when you changed it yourself meanwhile: then it's yours, and listening ends.
+    mutating func with(_ words: String, box: String) -> String? {
+        guard box == shown else { return nil }
+        let w = words.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !w.isEmpty { shown = base + (base.isEmpty || base.last?.isWhitespace == true ? "" : " ") + w }
+        return shown
+    }
+}
+
 struct DeskThread {
     struct Entry: Identifiable, Equatable {
         enum What: Equatable {
@@ -33,6 +47,8 @@ struct DeskThread {
             case finished(DeskCard)
             case me(String, to: String)   // to: the chat's name, or empty
             case hailback(String)         // Hailback's own answer
+            case note(String)             // why nothing was sent
+            case doing(String)            // about to happen by itself, while `over` is empty: you can stop it
             case confirm(String)          // Hailback asks before it does something
         }
         enum Sent: Equatable { case going, gone, failed(String) }
@@ -84,6 +100,17 @@ struct DeskThread {
         for w in new.sorted(by: { since($0) < since($1) }) { add(w, now: now) }
         if let f = focus, entry(f)?.waiting != true { focus = nil }
     }
+    /// Still waiting for a summary that can't come any more: the server no longer lists that answer (it was opened, answered
+    /// or marked as seen meanwhile). They get the chat's own words instead, or they would say "Reading…" for ever.
+    var orphans: [Entry] {
+        let live = Set((news.cards + news.finished).map(Self.stamp))
+        return entries.filter { $0.card?.summary == "making" && !live.contains(Self.stamp($0.card!)) }
+    }
+    mutating func fill(_ id: Int, _ say: String) {
+        guard let i = entries.firstIndex(where: { $0.id == id }), let c = entries[i].card, c.summary == "making" else { return }
+        let n = DeskCard(sid: c.sid, title: c.title, view: c.view, print: c.print, kind: c.kind, say: say, ask: c.ask, yes: c.yes, summary: "none", since: c.since, request: c.request)
+        if case .waits = entries[i].what { entries[i].what = .waits(n) } else { entries[i].what = .finished(n) }
+    }
     @discardableResult mutating func add(_ w: Entry.What, sent: Entry.Sent = .gone, now: Double) -> Int {
         last += 1; moved = now
         entries.append(Entry(id: last, at: now, what: w, sent: sent))
@@ -100,6 +127,8 @@ struct DeskThread {
         if case .waits(let c) = entries[i].what { answered[c.sid] = Self.stamp(c) }
         if focus == id { focus = nil }
     }
+    /// How something that was already closed turned out.
+    mutating func end(_ id: Int, _ how: String) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].over = how } }
     /// What was said about a chat's request, if that is still the one waiting.
     mutating func done(sid: String) { if let e = waiting.last(where: { $0.card?.sid == sid }) { done(e.id, "Answered") } }
 
@@ -178,6 +207,23 @@ struct DeskThread {
         guard let e, e.waiting, let c = e.card else { return false }
         if let all = c.request?.choices, !all.isEmpty { return choice(t, in: all) != nil }
         return yesNo(t) != nil
+    }
+    /// What to do with what Hailback made of your words. It asks only in real doubt, which the server says with `confirm`.
+    enum Next: Equatable { case ask(String), now, soon(Double), refuse(String) }
+    func next(confirm: String, trust: Bool, wait: Double?, say: String, text: String, path: String, sid: String?, print: String = "") -> Next {
+        let presses = Self.presses.contains(path)
+        if presses, !shows(sid, print) {
+            return .refuse("That permission isn't on the Desk, so nothing was done. Open the chat to answer it.")  // you can't see what it would run
+        }
+        if !confirm.isEmpty { return .ask(confirm) }
+        guard trust else { return .ask((text.isEmpty ? "" : "“\(text)”: ") + say.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) + ". Go ahead?") }
+        guard let wait, wait > 0 else { return .now }
+        return .soon(presses ? max(3, wait) : min(5, max(3, wait)))  // a permission keeps all the time the server gives you to stop it
+    }
+    static let presses: Set<String> = ["api/voice/answer", "api/key", "api/screen-choose"]  // these answer a permission or a choice
+    /// Is exactly this request in view, all of it? The same chat may be asking something else by now.
+    func shows(_ sid: String?, _ print: String) -> Bool {
+        !print.isEmpty && waiting.contains { $0.card?.sid == sid && $0.card?.print == print && $0.card?.request?.whole == true }
     }
     enum Route: Equatable { case confirm(Bool), entry(Entry), free, refuse(String) }
     /// What typed words answer. Never a guess: a yes counts only for something that was there when you began to type (`meant`),

@@ -413,8 +413,8 @@ final class VoiceControl: ObservableObject {
 
     private func carryOut(_ said: [String: Any], _ me: Int) {
         var d = said
-        // no card was there when you spoke, so nothing on the Desk shows what it's about: it always asks first
-        if atDesk, deskCard == nil, d["post"] is [String: Any], d["do"] as? String != "run", (d["confirm"] as? String ?? "").isEmpty {
+        // no card was there when you spoke, so nothing on the Desk shows what it's about: it asks first, unless your word is enough (voice_trust)
+        if atDesk, deskCard == nil, d["trust"] as? Bool != true, d["post"] is [String: Any], d["do"] as? String != "run", (d["confirm"] as? String ?? "").isEmpty {
             let words = d["text"] as? String ?? "", what = (d["say"] as? String ?? "").trimmingCharacters(in: CharacterSet(charactersIn: ". "))
             d["confirm"] = (what.isEmpty ? "I would do that" : what) + (words.isEmpty ? "" : ": “\(words)”") + ". Go ahead?"; d["wait"] = nil
         }
@@ -608,7 +608,7 @@ final class VoiceControl: ObservableObject {
     private func show(_ sid: String) { store?.selected = sid; NSApp.activate(ignoringOtherApps: true) }
     private func name(_ sid: String?) -> String { store?.sessions.first { $0.id == sid }?.title ?? "the chat" }
     /// Names the recogniser can't know: your chats and their folders.
-    private func hints() -> [String] {
+    func hints() -> [String] {
         ["Hailback", "terminate", "except", "end all finished chats", "what needs me"] + Array(Set((store?.sessions ?? []).flatMap { [$0.title, ($0.folder as NSString).lastPathComponent] })).filter { $0.count > 2 }
     }
 }
