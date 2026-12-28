@@ -254,11 +254,25 @@ def cards(ss, note, ask_for, view, title, now):
 PRESSES = ("api/voice/answer", "api/key", "api/screen-choose")  # what answers a permission or a choice
 
 
-def on_card(card, find, view, title, decide, ask_for, trust=False, whole=False):
+def _targets(d, post):
+    """Every chat this would touch; None when that can't be told, so it asks."""
+    body = post.get("body") or {}
+    if post.get("path") == "api/new":
+        return set()
+    if post.get("path") == "api/voice/end-many":
+        ids = [c.get("sid") for c in body.get("chats") or [] if isinstance(c, dict)]
+        return set(ids) if ids and all(ids) else None
+    if post.get("path") == "api/voice/main":
+        return None  # it goes to whichever chat is the main one by then
+    return {i for i in (d.get("sid"), body.get("sid")) if i} or None
+
+
+def on_card(card, find, view, title, decide, ask_for, trust=False, words=0):
     """What you said while a card was in front of you, decided for that card. decide(said) is voicectl.decide.
     If the chat isn't as the card showed it, before or after deciding, nothing goes. For another chat it asks first, unless
-    `trust` (voice_trust) lets your word be enough. whole: what you said is a sentence of its own, so it's still worth
-    working out when the card is out of date."""
+    `trust` (voice_trust) lets your word be enough. words: how many you said. With a card that's out of date, one or
+    two can only have been for it and do nothing; three or four are worked out but always ask; a sentence asks only when it touches
+    the chat that moved on."""
     sid = card.get("sid") if isinstance(card.get("sid"), str) else ""
 
     def same():
@@ -266,17 +280,20 @@ def on_card(card, find, view, title, decide, ask_for, trust=False, whole=False):
         return bool(s) and view(s) == card.get("view") and (s.get("pending_print") or "") == (card.get("print") or "")
     changed = {"do": "none", "sid": sid or None, "say": "That chat has moved on, so I didn't send anything.", "confirm": "", "post": None, "changed": True}
     if not same():
-        if not whole:
-            return changed  # "yes" or "the second one" was for what the card said
-        d = decide([])  # a whole sentence stands by itself
+        if words < 3:
+            return changed  # "yes" or "second one" was for what the card said
+        d = decide([])  # more than that can stand by itself
         post = d.get("post") or {}
         if post.get("path") in PRESSES:
             return changed
-        to = d.get("sid") or (post.get("body") or {}).get("sid")
-        if post and to == sid and not d.get("confirm"):  # for the chat that has moved on: you may not have seen its last answer
-            d.pop("wait", None)
-            d["confirm"] = f"{title(find(sid) or {'session_id': sid})} has said something new since. Send it anyway?"
-        return {**d, "moved": True} if trust or not post or d.get("confirm") else changed
+        if post and not d.get("confirm"):
+            hit = _targets(d, post)
+            if hit is None or sid in hit or words < 5 or not trust:  # you may not have seen that chat's last answer, or it may be about the card after all
+                d.pop("wait", None)
+                name = title(find(sid) or {"session_id": sid})
+                go = "Send it anyway?" if post.get("path") == "api/voice/send" else "Go ahead?"
+                d["confirm"] = f"{name} has said something new since. {go}" if hit and sid in hit else f"{(d.get('say') or 'I would do that').rstrip('. ')}" + (f": “{d['text']}”" if d.get("text") else "") + ". Go ahead?"
+        return {**d, "moved": True}
     d = decide([{"sid": sid, "text": str(card.get("say") or "")}])
     if not same():
         return changed

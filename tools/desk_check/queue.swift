@@ -45,12 +45,10 @@ import Foundation
         sp = SpokenDraft("fix the header"); ok(sp.with("and the footer", box: "fix the header") == "fix the header and the footer", "speaking again adds to the draft")
         ok(sp.with("", box: "fix the header and the footer") == "fix the header and the footer", "nothing heard changes nothing")
 
-        // what you say next is about the last finished answer, but not once that chat has gone on
-        var g = DeskThread(); g.update(news([], [card("w", "result")]), now: 1); let was = g.about(5)?.id
-        g.update(DeskNews(chats: [DeskChat(sid: "w", title: "w", view: "v")]), now: 6); let still = g.about(9)?.id
+        // what you say next is about the last finished answer; an old one still goes along, so the server can refuse a stray "yes"
+        var g = DeskThread(); g.update(news([], [card("w", "result")]), now: 1)
         g.update(DeskNews(chats: [DeskChat(sid: "w", title: "w", view: "newer")]), now: 10)
-        ok(was == 1 && still == 1 && g.about(14) == nil, "an old answer isn't what you mean once its chat has moved on")
-
+        ok(g.about(14)?.card?.view == "v", "the server is told which answer you saw, also when its chat has moved on")
         var cp = DeskThread(); cp.add(.me("fix it", to: "docs"), now: 1); cp.add(.hailback("Two are working."), now: 1); cp.add(.finished(card("w", "result", say: "Fixed.")), now: 1)
         ok(cp.text(of: [1, 3]) == "You, to docs: fix it\n\nw: Fixed." && cp.text(of: []) == "", "selected messages are copied in order, with who said what")
 

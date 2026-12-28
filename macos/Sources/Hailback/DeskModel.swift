@@ -163,9 +163,8 @@ struct DeskThread {
         guard ready(now) else { return nil }  // it only just came: your words were for the one before
         if let f = entry(focus), f.waiting { return f }
         if !waiting.isEmpty { return only.flatMap { later.contains($0.id) ? nil : $0 } }
-        guard let e = entries.last(where: { if case .finished = $0.what { return true }; return false }), let c = e.card else { return nil }
-        // an answer from a while ago isn't what you mean once that chat has gone on
-        return news.finished.contains { Self.stamp($0) == Self.stamp(c) } || news.chats.contains { $0.sid == c.sid && $0.view == c.view } ? e : nil
+        // also when that chat has gone on since: the server is told what you saw, and decides what can still be done with your words
+        return entries.last { if case .finished = $0.what { return true }; return false }
     }
     mutating func putOff() { if let f = focus ?? only?.id { later.insert(f) }; focus = nil }
     mutating func again() { if let id = focus ?? entries.last(where: { $0.card != nil && $0.read && $0.over.isEmpty })?.id, let i = entries.firstIndex(where: { $0.id == id }) { entries[i].read = false } }
