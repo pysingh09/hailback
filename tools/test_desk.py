@@ -234,13 +234,13 @@ print("desk cards: ok")
 now = {A: chat(A, "needs_you"), B: chat(B, "needs_you")}
 calls = []
 whole_now = [True]
-def on(d, card=None, during=None, trust=False):
+def on(d, card=None, during=None, trust=False, words=0):
     def decide(said):
         calls.append(said)
         if during:
             during()
         return dict(d)
-    return desk.on_card(card if card is not None else {"sid": A, "view": view(now[A]), "print": "", "say": "Send it?"}, now.get, view, title, decide, lambda s: {"whole": whole_now[0]}, trust)
+    return desk.on_card(card if card is not None else {"sid": A, "view": view(now[A]), "print": "", "say": "Send it?"}, now.get, view, title, decide, lambda s: {"whole": whole_now[0]}, trust, words)
 send = lambda sid, **k: {"do": "send", "sid": sid, "say": "Sending.", "confirm": "", "text": "yes", "post": {"path": "api/voice/send", "body": {"sid": sid, "text": "yes", "view": "x"}}, "wait": 1.0, **k}
 r = on(send(A)); assert r["post"] and not r["confirm"] and calls[-1] == [{"sid": A, "text": "Send it?"}]
 r = on(send(B)); assert r["confirm"] == "Send “yes” to b?" and "wait" not in r and r["post"]      # another chat: ask first
@@ -274,4 +274,20 @@ assert on(send(B, confirm="Send “yes” to b? It pays."), trust=True)["confirm
 assert on({**yes, "sid": B, "post": {"path": path, "body": {"sid": B}}}, trust=True)["post"] is None
 whole_now[0] = False; assert on(yes, trust=True)["post"] is None; whole_now[0] = True
 assert on(send(A), {"sid": A, "view": "old", "print": ""}, trust=True)["changed"]
+# a card that's out of date: one or two words do nothing; three or four always ask; a sentence asks only when it touches the chat that moved on
+old = {"sid": A, "view": "old", "print": ""}
+n0 = len(calls); assert on(send(B), old, trust=True, words=1)["changed"] and on(send(B), old, trust=True, words=2)["changed"] and len(calls) == n0
+r = on(send(B), old, trust=True, words=4); assert r["confirm"].endswith("Go ahead?") and "wait" not in r and r["moved"]
+r = on(send(B), old, trust=True, words=9); assert r["post"] and r["moved"] and not r["confirm"] and calls[-1] == []
+r = on(send(A), old, trust=True, words=9); assert "said something new" in r["confirm"] and "wait" not in r and r["post"]
+r = on({**send(B), "sid": None}, old, trust=True, words=9); assert not r["confirm"]                    # its target is in the post
+many = lambda *ids: {"do": "end", "sid": None, "say": "Ending them.", "confirm": "", "wait": 3.0, "post": {"path": "api/voice/end-many", "body": {"chats": [{"sid": i, "view": "x"} for i in ids]}}}
+assert "said something new" in on(many(B, A), old, trust=True, words=9)["confirm"] and not on(many(B), old, trust=True, words=9)["confirm"]
+assert on(many(), old, trust=True, words=9)["confirm"]                                               # can't tell: ask
+main = {"do": "main", "sid": None, "say": "Passing it on.", "confirm": "", "wait": 3.0, "post": {"path": "api/voice/main", "body": {"text": "tidy up"}}}
+r = on(main, old, trust=True, words=9); assert r["confirm"] and "wait" not in r
+new = {"do": "new", "sid": None, "say": "Starting it.", "confirm": "", "wait": 3.0, "post": {"path": "api/new", "body": {"prompt": "x"}}}
+assert not on(new, old, trust=True, words=9)["confirm"] and on(new, old, words=9)["confirm"]            # without voice_trust it always asks
+assert on({**yes, "sid": A}, old, trust=True, words=9)["changed"]                                    # never a permission
+assert on({"do": "answer", "sid": None, "say": "Two are working.", "confirm": "", "post": None}, old, words=9)["say"] == "Two are working."
 print("desk answers: ok")

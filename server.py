@@ -1262,7 +1262,7 @@ def desk_decide(card, heard, asked, **k):
         invalidate_sessions()
         return _session_of(sid)
     return desk.on_card(card, find, voicectl.view, voicectl.title, lambda said: voice_decide(heard, "", asked, said=said, **k), _desk_request,
-                        trust=bool(CONFIG.get("voice_trust")))
+                        trust=bool(CONFIG.get("voice_trust")), words=0 if asked else len(heard.split()))
 
 
 def voice_end(sid, seen):

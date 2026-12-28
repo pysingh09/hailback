@@ -129,6 +129,18 @@ struct DeskThread {
         if case .waits(let c) = entries[i].what { answered[c.sid] = Self.stamp(c) }
         if focus == id { focus = nil }
     }
+    /// These messages as plain text, in order, each with who said it.
+    func text(of ids: Set<Int>) -> String {
+        entries.filter { ids.contains($0.id) }.map { e in
+            switch e.what {
+            case .me(let t, let to): return (to.isEmpty ? "You: " : "You, to \(to): ") + t
+            case .hailback(let t), .note(let t), .doing(let t), .confirm(let t): return "Hailback: " + t
+            case .waits(let c), .finished(let c):
+                let parts = [c.say, c.yes.isEmpty ? c.ask : c.yes, c.request?.text ?? ""] + (c.request?.choices ?? []).map { "- " + $0.label }
+                return "\(c.title): " + parts.filter { !$0.isEmpty }.joined(separator: "\n")
+            }
+        }.joined(separator: "\n\n")
+    }
     /// How something that was already closed turned out.
     mutating func end(_ id: Int, _ how: String) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].over = how } }
     /// What was said about a chat's request, if that is still the one waiting.
@@ -151,6 +163,7 @@ struct DeskThread {
         guard ready(now) else { return nil }  // it only just came: your words were for the one before
         if let f = entry(focus), f.waiting { return f }
         if !waiting.isEmpty { return only.flatMap { later.contains($0.id) ? nil : $0 } }
+        // also when that chat has gone on since: the server is told what you saw, and decides what can still be done with your words
         return entries.last { if case .finished = $0.what { return true }; return false }
     }
     mutating func putOff() { if let f = focus ?? only?.id { later.insert(f) }; focus = nil }

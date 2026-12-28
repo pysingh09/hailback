@@ -79,6 +79,8 @@ Taken from the reference's type scale and surface ladder, sized for a Mac panel.
 - Answered or outdated messages stay, without buttons, with a `muted` line saying how they ended.
 - The box at the bottom has a 16 corner: words on top, under them **To**, the microphone and a round Send. Under it how many wait and work.
 - A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**. Text that isn't a summary says so.
+- **Live** is a quiet capsule beside the microphone. While it's on, a call bar stands above the box: whose turn it is, mute, and **End** (red). Each exchange stays as messages.
+- Selected messages have the news colour over them at 18%; **Copy** and ⌘C stand in the bottom line.
 - One main button per message. The microphone in the box is red while it's open. In a conversation the avatar here is the speaker, and there is no voice panel.
 - After something comes in, buttons wait 0.6 seconds, so a click meant for what was there before does nothing.
 

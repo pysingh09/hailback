@@ -157,7 +157,8 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         }
         if part == nil || part == 5 {
             var front = true, card: [String: Any]? = ["sid": "a", "view": "v1", "print": "", "kind": "question"], own: [String] = [], done: [String?] = [], went = 0
-            v.desk = .init(front: { front }, card: { card }, own: { own.append($0); return $0 == "later" ? "Okay, later." : nil }, done: { done.append($2) }, later: { went += 1 })
+            var said: [String] = []
+            v.desk = .init(front: { front }, card: { card }, own: { own.append($0); return $0 == "later" ? "Okay, later." : nil }, done: { done.append($2) }, later: { went += 1 }, round: { said.append($0 + " > " + $1) })
             func sent(_ i: Int) -> [String: Any]? { api.asked.count > i ? api.asked[i]["card"] as? [String: Any] : nil }
             fresh(["tell it to go"]); api.answers["tell it to go"] = ["do": "send", "say": "Sending.", "wait": 0.0, "post": ["path": "api/voice/send", "body": ["sid": "a", "text": "x"]]]
             await tap(); await until { !done.isEmpty }
@@ -182,6 +183,8 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
             check(api.did.isEmpty && v.message.contains("has changed"), "not when the card changed after it asked")
             card = shown; fresh(["approve", ""]); await tap(); await until { v.canAnswer }; v.click(yes: true); await until { api.did.count == 1 }
             check(api.did == ["api/voice/answer"], "a click on Yes approves the card in view")
+            card = ["sid": "a", "view": "v1", "print": "", "kind": "question"]; fresh(["who works"]); said = []; api.answers["who works"] = ["do": "answer", "say": "Two do."]; await tap(); await until { v.message == "Two do." }; let early = said; v.dismiss()
+            check(early.isEmpty && said == ["who works > Two do."], "an answer stays among the Desk's messages when the conversation ends, once: \(said)")
             card = nil; fresh(["later"]); await tap(); await until { v.message == "Okay, later." }
             check(api.asked.isEmpty && own.last == "later", "\"later\" is for the Desk, and costs no request")
             fresh(["what next"]); api.answers["what next"] = ["do": "next"]; await tap(); await until { went == 1 }

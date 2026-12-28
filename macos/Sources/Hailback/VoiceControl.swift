@@ -9,7 +9,7 @@ import SwiftUI
 final class VoiceControl: ObservableObject {
     static let shared = VoiceControl()
     enum Phase: Equatable { case idle, listening, thinking, question, sending, note }
-    @Published private(set) var phase = Phase.idle { didSet { face() } }
+    @Published private(set) var phase = Phase.idle { didSet { if phase == .idle, oldValue != .idle { leaveRound() }; face() } }
     @Published private(set) var heard = ""
     @Published private(set) var message = ""
     /// The rounds before this one, oldest first, so you see the conversation you're in. Opening the panel again starts an empty one; old ones are in the voice history.
@@ -26,6 +26,7 @@ final class VoiceControl: ObservableObject {
         var own: (String) -> String?                 // "later", "got it": the Desk does those itself, and says this
         var done: (_ heard: String, _ said: String, _ sid: String?) -> Void
         var later: () -> Void
+        var round: (_ heard: String, _ said: String) -> Void = { _, _ in }  // an exchange is over: it stays as messages
     }
     var desk: DeskLink?
     @Published private(set) var atDesk = false
@@ -398,7 +399,7 @@ final class VoiceControl: ObservableObject {
             }
             guard me == turn else { return }
             if d["ignored"] as? Bool == true {  // other people, or a TV: as if it wasn't said
-                if let b = before { rounds = b.rounds; heard = b.heard; message = b.message; answer = b.answer } else { heard = "" }
+                if let b = before { rounds = b.rounds; heard = b.heard; message = b.message; answer = b.answer; onDesk = atDesk && !b.heard.isEmpty } else { heard = "" }
                 pending = was; halted = wasHalted; strikes += 1
                 if strikes < 3, talking { listen(free: true) } else { rest() }
                 return
@@ -471,6 +472,7 @@ final class VoiceControl: ObservableObject {
     private func run(_ d: [String: Any], _ me: Int) async {
         guard let p = d["post"] as? [String: Any], let path = p["path"] as? String, var body = p["body"] as? [String: Any] else { note("Nothing to do"); return }
         doing += 1; defer { doing -= 1; next() }
+        let words = heard  // you may be saying something else by the time it's done
         if path == "api/voice/end-many" { note("Ending them…") }
         if path.hasPrefix("api/voice/") { body["keep"] = Self.keep }
         let r = try? await HailbackAPI.shared.post(path, body)
@@ -483,7 +485,7 @@ final class VoiceControl: ObservableObject {
             if path == "api/voice/send", let sid = body["sid"] as? String { give(sid, body["text"] as? String ?? "", queued: r?["queued"] as? Bool == true) }
             if path == "api/new", let tty = r?["tty"] as? String, !(body["prompt"] as? String ?? "").isEmpty { give("tty:" + tty, body["prompt"] as? String ?? "", startsIn: 40) }  // it has to start first
         }
-        if atDesk, r?["ok"] as? Bool == true { desk?.done(heard, d["say"] as? String ?? "Done.", body["sid"] as? String) }
+        if atDesk, r?["ok"] as? Bool == true { desk?.done(words, d["say"] as? String ?? "Done.", body["sid"] as? String); if me == turn { onDesk = true } }
         guard me == turn else { return }
         if let said = r?["said"] as? String { say(said) }
         else if r?["ok"] as? Bool == true {
@@ -566,12 +568,19 @@ final class VoiceControl: ObservableObject {
         case .idle: AvatarPanel.shared.talk = speaking ? .talk : nil
         }
     }
-    private func startEmpty() { rounds = []; heard = ""; message = ""; answer = "" }
+    private func startEmpty() { rounds = []; heard = ""; message = ""; answer = ""; onDesk = false }
+    /// This exchange is among the Desk's messages already.
+    @Published private(set) var onDesk = false
+    private func leaveRound() {
+        guard atDesk, !onDesk, !heard.isEmpty, !message.isEmpty || !answer.isEmpty else { return }
+        onDesk = true; desk?.round(heard, answer.isEmpty ? message : answer)
+    }
     private func keepRound() {
+        leaveRound()
         if Date().timeIntervalSince(lastTalk) > 180 { rounds = [] }
         let it = answer.isEmpty || answer == message ? message : message.isEmpty ? answer : "\(answer)\n\(message)"
         if !heard.isEmpty || !it.isEmpty, Date().timeIntervalSince(lastTalk) <= 180 { rounds = (rounds + [Round(me: heard, it: it)]).suffix(4) }
-        heard = ""; message = ""; answer = ""; lastTalk = Date()
+        heard = ""; message = ""; answer = ""; onDesk = false; lastTalk = Date()
     }
     /// The main chat, or one this conversation waits for, finished: its spoken line joins the conversation. While you're talking it waits for its turn (false).
     func mainSaid(_ text: String, from sid: String? = nil) -> Bool { mainSaid(text, [sid].compactMap { $0 }.map { ($0, text, Date()) }) }
