@@ -51,15 +51,22 @@ import Foundation
         var t2 = DeskThread(); t2.update(news([card("a", "approval", print: "p1")]), now: 0)
         let first = t2.entries[0], seen: Set<Int> = [first.id]
         func refused(_ r: DeskThread.Route) -> Bool { if case .refuse = r { return true }; return false }
-        ok(t2.route("yes", to: nil, meant: seen, replied: nil, asking: false) == .entry(first), "a yes for the only one")
-        ok(refused(t2.route("yes", to: nil, meant: seen, replied: nil, asking: true)), "never for a chat while Hailback's own question is open")
-        ok(DeskThread().route("yes", to: nil, meant: [], replied: nil, asking: true) == .confirm(true) && DeskThread().route("no", to: nil, meant: [], replied: nil, asking: true) == .confirm(false), "with nothing else waiting it answers that question")
-        ok(refused(t2.route("yes", to: nil, meant: [], replied: nil, asking: false)) && refused(t2.route("yes", to: "a", meant: [], replied: nil, asking: false)), "not for one that came while you typed, also when you picked the chat")
+        ok(t2.route("yes", to: nil, meant: seen, replied: nil, asking: nil) == .entry(first), "a yes for the only one")
+        ok(refused(t2.route("yes", to: nil, meant: seen.union([9]), replied: nil, asking: 9)), "never for a chat while Hailback's own question is open")
+        ok(DeskThread().route("yes", to: nil, meant: [9], replied: nil, asking: 9) == .confirm(true) && DeskThread().route("no", to: nil, meant: [9], replied: nil, asking: 9) == .confirm(false), "with nothing else waiting it answers that question")
+        ok(refused(t2.route("yes", to: nil, meant: [], replied: nil, asking: nil)) && refused(t2.route("yes", to: "a", meant: [], replied: nil, asking: nil)), "not for one that came while you typed, also when you picked the chat")
         t2.update(news([card("a", "approval", print: "p2")]), now: 1)
-        ok(refused(t2.route("yes", to: "a", meant: [2], replied: first.id, asking: false)) && t2.route("yes", to: "a", meant: [2], replied: 2, asking: false) == .entry(t2.entries[1]), "Reply is for that message, not the chat's next one")
+        ok(refused(t2.route("yes", to: "a", meant: [2], replied: first.id, asking: nil)) && t2.route("yes", to: "a", meant: [2], replied: 2, asking: nil) == .entry(t2.entries[1]), "Reply is for that message, not the chat's next one")
+        ok(refused(DeskThread().route("yes", to: nil, meant: [], replied: nil, asking: 9)), "nor for a question Hailback asked while you typed")
+        var t3 = DeskThread(); t3.update(news([card("a", "approval")], [card("d", "result", since: 1)]), now: 0); let ids = t3.entries.map(\.id)
+        let wasA = t3.entries.first { $0.card?.sid == "a" }!.id, doneD = t3.entries.first { $0.card?.sid == "d" }!.id
+        t3.update(news([card("d", "approval", view: "v2")], [card("d", "result", since: 1)]), now: 1)
+        ok(refused(t3.route("yes", to: "a", meant: Set(ids), replied: wasA, asking: nil)), "Reply on one that's no longer waiting sends nothing")
+        ok(refused(t3.route("yes", to: "d", meant: Set(t3.entries.map(\.id)), replied: doneD, asking: nil)), "Reply on finished work can't answer what that chat asks next")
+        t3.update(news([], [card("d", "result", since: 1)]), now: 2); ok(t3.route("go on", to: "d", meant: [], replied: doneD, asking: nil) == .free, "but it's a follow-up while nothing else is asked")
         t2.update(news([card("a", "approval", print: "p2"), card("b")]), now: 2)
-        ok(refused(t2.route("yes", to: nil, meant: [2, 3], replied: nil, asking: false)) && t2.route("yes", to: "b", meant: [2, 3], replied: nil, asking: false) == .entry(t2.entries[2]), "two wait: only when you say which")
-        ok(t2.route("what is docs doing", to: nil, meant: [2, 3], replied: nil, asking: false) == .free && t2.route("hi", to: "z", meant: [], replied: nil, asking: false) == .free, "anything else is no answer")
+        ok(refused(t2.route("yes", to: nil, meant: [2, 3], replied: nil, asking: nil)) && t2.route("yes", to: "b", meant: [2, 3], replied: nil, asking: nil) == .entry(t2.entries[2]), "two wait: only when you say which")
+        ok(t2.route("what is docs doing", to: nil, meant: [2, 3], replied: nil, asking: nil) == .free && t2.route("hi", to: "z", meant: [], replied: nil, asking: nil) == .free, "anything else is no answer")
 
         for (t, w) in [("yes", true), ("Yes pls", true), ("go ahead.", true), ("OK", true), ("no", false), ("Don’t", false)] as [(String, Bool)] { ok(DeskThread.yesNo(t) == w, "\(t) is \(w)") }
         for t in ["yes but check it first", "yes?", "okay what does it do", "", "not yet", "yes no", "approve everything", "now"] { ok(DeskThread.yesNo(t) == nil, "\(t) isn't a plain yes or no") }

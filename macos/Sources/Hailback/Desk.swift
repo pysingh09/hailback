@@ -17,7 +17,7 @@ final class Desk: ObservableObject {
     @Published private(set) var whole: [Int: String] = [:]                   // everything a chat said, when you asked for it
     @Published var target = Target.anyone { didSet { replied = nil } }  // Hailback decides, until you pick a chat
     @Published private(set) var avatar = AvatarState()
-    @Published var draft = "" { didSet { if oldValue.isEmpty != draft.isEmpty { meant = draft.isEmpty ? [] : Set(thread.waiting.map(\.id)) } } }
+    @Published var draft = "" { didSet { if oldValue.isEmpty != draft.isEmpty { meant = draft.isEmpty ? [] : Set(thread.waiting.map(\.id) + [asking?.id].compactMap { $0 }) } } }
     private var meant: Set<Int> = []              // what was waiting when you began to type: only those can be answered by it
     private var replied: Int?                     // the message you pressed Reply on
     private(set) var panel: NSPanel?
@@ -291,7 +291,7 @@ final class Desk: ObservableObject {
     private func live(_ e: DeskThread.Entry) -> DeskCard? { guard let n = thread.entry(e.id), n.waiting, n.card?.view == e.card?.view, n.card?.print == e.card?.print else { return nil }; return n.card }
     func later() { DeskUse.note("later", thread.about(now)?.card?.kind); thread.putOff() }
     /// The next words you type go to that chat.
-    func reply(_ e: DeskThread.Entry) { guard let c = e.card else { return }; target = .chat(c.sid); replied = e.waiting ? e.id : nil }
+    func reply(_ e: DeskThread.Entry) { guard let c = e.card else { return }; target = .chat(c.sid); replied = e.id }
     func openChat(_ c: DeskCard) { DeskUse.note("opened", c.kind); openChat(c.sid) }
     private func openChat(_ sid: String) {
         close()  // it would cover the chat
@@ -312,7 +312,7 @@ final class Desk: ObservableObject {
         guard !text.isEmpty, !busy else { return }
         var named: String?  // you picked the chat, or began with its name
         if case .chat(let sid) = to, target != .anyone || DeskThread.addressed(draft, chats) != nil { named = sid }
-        switch thread.route(text, to: named, meant: meant, replied: replied, asking: asking != nil) {
+        switch thread.route(text, to: named, meant: meant, replied: replied, asking: asking?.id) {
         case .refuse(let why): refuse(text, why)
         case .confirm(let yes): guard ready else { return }; draft = ""; goAhead(yes)
         case .entry(let e):
