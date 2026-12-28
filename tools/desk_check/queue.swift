@@ -45,6 +45,15 @@ import Foundation
         sp = SpokenDraft("fix the header"); ok(sp.with("and the footer", box: "fix the header") == "fix the header and the footer", "speaking again adds to the draft")
         ok(sp.with("", box: "fix the header and the footer") == "fix the header and the footer", "nothing heard changes nothing")
 
+        // what you say next is about the last finished answer, but not once that chat has gone on
+        var g = DeskThread(); g.update(news([], [card("w", "result")]), now: 1); let was = g.about(5)?.id
+        g.update(DeskNews(chats: [DeskChat(sid: "w", title: "w", view: "v")]), now: 6); let still = g.about(9)?.id
+        g.update(DeskNews(chats: [DeskChat(sid: "w", title: "w", view: "newer")]), now: 10)
+        ok(was == 1 && still == 1 && g.about(14) == nil, "an old answer isn't what you mean once its chat has moved on")
+
+        var cp = DeskThread(); cp.add(.me("fix it", to: "docs"), now: 1); cp.add(.hailback("Two are working."), now: 1); cp.add(.finished(card("w", "result", say: "Fixed.")), now: 1)
+        ok(cp.text(of: [1, 3]) == "You, to docs: fix it\n\nw: Fixed." && cp.text(of: []) == "", "selected messages are copied in order, with who said what")
+
         // finished, and its summary turns out to be a question: the same message changes, no second one beside a spinner
         var one = DeskThread(); one.update(news([], [card("w", "result", summary: "making")]), now: 1)
         one.update(news([card("w", "question")], []), now: 5)

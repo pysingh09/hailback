@@ -97,7 +97,8 @@ the card itself and it stays where you leave it (double-click its title: back be
   it isn't sure or a mistake would be serious.
 - **Speak into the box:** the microphone there writes your words into the draft as you talk. Correct them, or press it again to
   add more; only Enter sends. It stops by itself after 8 quiet seconds.
-- **Talk live** with **⌥\`** while the Desk is on screen, or the avatar's Talk button: a pause sends what you said; the conversation stays in the Desk. New
+- **Select several messages** by dragging over them (or Shift-click), then ⌘C. **Start a chat** by asking: "start a new chat in shop and fix the header".
+- **Talk live** with the **Live** button, **⌥\`** while the Desk is on screen, or the avatar's Talk button: a pause sends what you said; the conversation stays in the Desk. New
   messages are read out one at a time, without the chat's name (a command never is). "Later" goes to the next one; a permission
   needs "approve", or a click on Yes. With voice off, they are read only while replies are read aloud (⇧⌘L).
 - An answer counts only for the message you saw: if that chat has moved on, nothing is sent and its new message comes in.

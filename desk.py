@@ -254,10 +254,11 @@ def cards(ss, note, ask_for, view, title, now):
 PRESSES = ("api/voice/answer", "api/key", "api/screen-choose")  # what answers a permission or a choice
 
 
-def on_card(card, find, view, title, decide, ask_for, trust=False):
+def on_card(card, find, view, title, decide, ask_for, trust=False, whole=False):
     """What you said while a card was in front of you, decided for that card. decide(said) is voicectl.decide.
     If the chat isn't as the card showed it, before or after deciding, nothing goes. For another chat it asks first, unless
-    `trust` (voice_trust) lets your word be enough."""
+    `trust` (voice_trust) lets your word be enough. whole: what you said is a sentence of its own, so it's still worth
+    working out when the card is out of date."""
     sid = card.get("sid") if isinstance(card.get("sid"), str) else ""
 
     def same():
@@ -265,7 +266,17 @@ def on_card(card, find, view, title, decide, ask_for, trust=False):
         return bool(s) and view(s) == card.get("view") and (s.get("pending_print") or "") == (card.get("print") or "")
     changed = {"do": "none", "sid": sid or None, "say": "That chat has moved on, so I didn't send anything.", "confirm": "", "post": None, "changed": True}
     if not same():
-        return changed
+        if not whole:
+            return changed  # "yes" or "the second one" was for what the card said
+        d = decide([])  # a whole sentence stands by itself
+        post = d.get("post") or {}
+        if post.get("path") in PRESSES:
+            return changed
+        to = d.get("sid") or (post.get("body") or {}).get("sid")
+        if post and to == sid and not d.get("confirm"):  # for the chat that has moved on: you may not have seen its last answer
+            d.pop("wait", None)
+            d["confirm"] = f"{title(find(sid) or {'session_id': sid})} has said something new since. Send it anyway?"
+        return {**d, "moved": True} if trust or not post or d.get("confirm") else changed
     d = decide([{"sid": sid, "text": str(card.get("say") or "")}])
     if not same():
         return changed
