@@ -21,10 +21,11 @@ final class VoiceControl: ObservableObject {
 
     /// The Desk's part in a conversation that is held there: your words belong to its card, and it shows the conversation itself.
     struct DeskLink {
+        struct Job { let task: String?, sid: String?, tty: String? }  // your words gave a chat something to do; task: its name, "" when it's no new one
         var front: () -> Bool
         var card: () -> [String: Any]?               // sid, view, print, say, kind of the card you see
         var own: (String) -> String?                 // "later", "got it": the Desk does those itself, and says this
-        var done: (_ heard: String, _ said: String, _ sid: String?) -> Void
+        var done: (_ heard: String, _ said: String, _ sid: String?, _ job: Job?) -> Void
         var later: () -> Void
         var round: (_ heard: String, _ said: String) -> Void = { _, _ in }  // an exchange is over: it stays as messages
     }
@@ -490,7 +491,10 @@ final class VoiceControl: ObservableObject {
             if path == "api/voice/send", let sid = body["sid"] as? String { give(sid, body["text"] as? String ?? "", queued: r?["queued"] as? Bool == true) }
             if path == "api/new", let tty = r?["tty"] as? String, !(body["prompt"] as? String ?? "").isEmpty { give("tty:" + tty, body["prompt"] as? String ?? "", startsIn: 40) }  // it has to start first
         }
-        if atDesk, r?["ok"] as? Bool == true { desk?.done(words, d["say"] as? String ?? "Done.", body["sid"] as? String); if me == turn { onDesk = true } }
+        if atDesk, r?["ok"] as? Bool == true { 
+            let sid = path == "api/voice/main" ? r?["sid"] as? String : body["sid"] as? String, gives = ["api/voice/send", "api/voice/main", "api/new"].contains(path)
+            desk?.done(words, d["say"] as? String ?? "Done.", body["sid"] as? String, gives ? .init(task: d["task"] as? String, sid: sid, tty: sid == nil ? r?["tty"] as? String : nil) : nil)
+            if me == turn { onDesk = true } }
         guard me == turn else { return }
         if let said = r?["said"] as? String { say(said) }
         else if r?["ok"] as? Bool == true {

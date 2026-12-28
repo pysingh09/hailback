@@ -14,7 +14,7 @@ final class Desk: ObservableObject {
     @Published private(set) var loaded = false
     @Published private(set) var trouble = ""      // the server doesn't answer, or is too old
     @Published private(set) var busy = false
-    @Published private(set) var asking: (id: Int, decision: [String: Any])?  // what a typed message would do
+    @Published private(set) var asking: (id: Int, me: Int, decision: [String: Any])?  // what a typed message would do
     @Published private(set) var whole: [Int: String] = [:]                   // everything a chat said, when you asked for it
     @Published var target = Target.anyone { didSet { replied = nil } }  // Hailback decides, until you pick a chat
     @Published private(set) var avatar = AvatarState()
@@ -24,6 +24,8 @@ final class Desk: ObservableObject {
     private(set) var panel: NSPanel?
     @Published private(set) var corner = Alignment.bottomTrailing  // where the card sits in its see-through window: next to the avatar
     @Published private(set) var ownAvatar = false                  // the floating one is off, so the card has one
+    @Published private(set) var inside: Int?      // the task whose thread you're in: what you type goes to its chat
+    @Published var only: DeskThread.Status?       // the list shows just these tasks
     private weak var store: Store?
     private var mind = AvatarMind(), timer: Timer?, asked = 0.0, loading = false, opened = 0.0
 
@@ -40,7 +42,7 @@ final class Desk: ObservableObject {
         if let z = UserDefaults.standard.array(forKey: Prefs.deskSize) as? [Double], z.count == 2 { chosen = DeskSize(width: z[0], height: z[1]) }
         spot = (UserDefaults.standard.array(forKey: Prefs.deskSpot) as? [Double]).flatMap(DeskSpot.init(saved:))
         VoiceControl.shared.desk = .init(front: { Desk.inFront }, card: { [weak self] in self?.spokenCard }, own: { [weak self] in self?.own($0) },
-                                         done: { [weak self] in self?.spoken($0, $1, $2) }, later: { [weak self] in self?.later() },
+                                         done: { [weak self] in self?.spoken($0, $1, $2, $3) }, later: { [weak self] in self?.later() },
                                          round: { [weak self] in guard let self else { return }; self.add(.me($0, to: "")); self.add(.hailback($1)) })
     }
     func toggle() { if panel?.isVisible == true { close() } else { open() } }
@@ -55,10 +57,15 @@ final class Desk: ObservableObject {
     }
     /// The keyboard goes back to the app you were in.
     /// Whatever was still being worked out is dropped with it (`round`): nothing happens after you closed the Desk.
-    func close() { halt(); round += 1; asking = nil; busy = false; seen(all: true); pause(); panel?.orderOut(nil) }
-    /// An empty page: what was said before is gone.
+    func close() { halt(); inside = nil; only = nil; round += 1; asking = nil; busy = false; seen(all: true); pause(); panel?.orderOut(nil) }
+    private var recalled = false, saved: [DeskThread.Kept] = []
+    private func keep() { let k = thread.kept; if k != saved { saved = k; UserDefaults.standard.set(try? JSONEncoder().encode(k), forKey: Prefs.deskTasks) } }
+    /// An empty page: what was said before is gone, but for tasks that aren't done.
     private func fresh() {
-        select.clear(); thread = DeskThread(); rescuing = []; marked = []; loaded = false; asking = nil; if going != nil { going = nil; busy = false }; whole = [:]; target = .anyone; draft = ""; trouble = ""; round += 1; opened = now; asked = 0
+        select.clear(); inside = nil; only = nil; rescuing = []; marked = []
+        if !recalled, let d = UserDefaults.standard.data(forKey: Prefs.deskTasks), let k = try? JSONDecoder().decode([DeskThread.Kept].self, from: d) { thread = DeskThread(kept: k) }
+        recalled = true; thread = DeskThread(from: thread)
+        loaded = false; asking = nil; if going != nil { going = nil; busy = false }; whole = [:]; target = .anyone; draft = ""; trouble = ""; round += 1; opened = now; asked = 0
     }
     private var round = 0  // which opening this is: an answer that comes back after you closed it isn't shown in the next
     private var marked: Set<Int> = []
@@ -174,7 +181,8 @@ final class Desk: ObservableObject {
             do {
                 var n = try await HailbackAPI.shared.desk()
                 guard mine == round else { asked = 0; return }  // closed and opened again meanwhile
-                if !loaded { thread = DeskThread(finished: n.finished, opened: opened) }
+                if !loaded { thread = DeskThread(finished: n.finished, opened: opened, from: thread) }
+                for e in thread.entries { if let tty = e.job?.tty, let s = store?.sessions.first(where: { $0.tty == tty }) { thread.found(e.id, sid: s.id) } }
                 // one "seen" for the whole app: a finished chat you've opened isn't news here
                 if let s = store { n.finished.removeAll { c in s.sessions.contains { $0.id == c.sid && !s.finishedUnseen($0) } } }
                 if n != thread.news || !loaded {
@@ -184,11 +192,24 @@ final class Desk: ObservableObject {
                     if (thread.entries.last?.id ?? 0) > had { wake() }
                 }
                 for e in thread.orphans { rescue(e) }
+                for e in thread.quiet(now) { wrapUp(e) }
+                keep()
                 loaded = true; readAloud(); if !trouble.isEmpty { trouble = "" }
             } catch {
                 guard mine == round else { return }
                 trouble = (error as NSError).code == 404 ? "The Hailback server is older than this app: update it to use the Desk." : "Hailback's server didn't answer."
             }
+        }
+    }
+    /// A task whose chat stopped without news here: its last words, or that it's gone.
+    private func wrapUp(_ e: DeskThread.Entry) {
+        guard let sid = e.job?.sid, thread.news.chats.contains(where: { $0.sid == sid }) else { thread.over(e.id, .note("Its chat has ended."), now: now); wake(); return }
+        guard rescuing.insert(-e.id).inserted else { return }
+        let mine = round
+        Task {
+            let t = (try? await HailbackAPI.shared.lastReply(sid)).map { Speaker.brief(Speaker.withoutVoiceLine($0)) } ?? ""
+            rescuing.remove(-e.id)
+            if mine == round, thread.quiet(now).contains(where: { $0.id == e.id }) { thread.over(e.id, .hailback(t.isEmpty ? "It stopped. Open the chat to see how it went." : t), now: now); wake(); keep() }
         }
     }
     private var rescuing: Set<Int> = []
@@ -202,7 +223,22 @@ final class Desk: ObservableObject {
     }
     /// The buttons come alive a moment after something came in.
     private func wake() { Task { try? await Task.sleep(for: .seconds(DeskThread.settle + 0.05)); objectWillChange.send() } }
-    @discardableResult private func add(_ w: DeskThread.Entry.What, sent: DeskThread.Entry.Sent = .gone) -> Int { defer { wake() }; return thread.add(w, sent: sent, now: now) }
+    @discardableResult private func add(_ w: DeskThread.Entry.What, sent: DeskThread.Entry.Sent = .gone, root: Int? = nil) -> Int { defer { wake() }; return thread.add(w, sent: sent, root: root, now: now) }
+
+    // MARK: tasks
+
+    func enter(_ id: Int?) { select.clear(); dictation.cancel(); inside = id; replied = nil; target = .anyone }
+    func mark(_ id: Int, done: Bool) { thread.mark(id, done: done, now: now); keep() }
+    func openChat(task e: DeskThread.Entry) { if let sid = e.job?.sid { openChat(sid) } }
+    /// Your words reached a chat. A new piece of work starts a thread; anything else goes into the one that chat has.
+    /// `task`: its name, "" when Hailback says it isn't one, nil when nobody looked.
+    private func filed(_ id: Int, _ text: String, task: String?, sid: String?, tty: String?, parts: [Int]) {
+        let under = thread.entry(id)?.root ?? inside.flatMap { thread.entry($0)?.job?.sid == sid && sid != nil ? $0 : nil }
+        if let under { thread.follow([id] + parts, under, now: now) }
+        else if let name = task ?? DeskThread.work(text), !name.isEmpty || tty != nil { thread.begin(id, name.isEmpty ? text : name, sid: sid, tty: tty, parts: parts, now: now) }
+        else if let home = thread.home(sid) { thread.follow([id] + parts, home, now: now) }
+        keep()
+    }
 
     // MARK: voice
 
@@ -239,7 +275,9 @@ final class Desk: ObservableObject {
         return true
     }
 
-    private var spokenCard: [String: Any]? { Self.about(thread.about(now)) }
+    private var spokenCard: [String: Any]? { Self.about(aboutNow) }
+    /// In a thread your words are about its chat.
+    private var aboutNow: DeskThread.Entry? { inside.flatMap { thread.thread($0).last { $0.card != nil } } ?? thread.about(now) }
     private static func about(_ e: DeskThread.Entry?) -> [String: Any]? {
         guard let c = e?.card else { return nil }
         return ["sid": c.sid, "view": c.view, "print": c.print, "say": [c.say, c.yes.isEmpty ? c.ask : c.yes].joined(separator: " "), "kind": c.kind]
@@ -262,9 +300,11 @@ final class Desk: ObservableObject {
         }
     }
     /// Something you said was carried out.
-    private func spoken(_ me: String, _ it: String, _ sid: String?) {
+    private func spoken(_ me: String, _ it: String, _ sid: String?, _ job: VoiceControl.DeskLink.Job?) {
+        let was = thread.waiting.last { $0.card?.sid == sid }?.root
         if let sid, thread.waiting.contains(where: { $0.card?.sid == sid }) { DeskUse.note("answered", thread.waiting.last { $0.card?.sid == sid }?.card?.kind); thread.done(sid: sid) }
-        add(.me(me, to: "")); if !it.isEmpty { add(.hailback(it)) }
+        let id = add(.me(me, to: job?.sid.map { name(.chat($0)) } ?? ""), root: was), said = it.isEmpty ? [] : [add(.hailback(it), root: was)]
+        if let job { filed(id, me, task: job.task, sid: job.sid, tty: job.tty, parts: said) }
         asked = now - 1
     }
 
@@ -276,21 +316,22 @@ final class Desk: ObservableObject {
     /// Where typed words go, and what is left of them: shown before you send.
     var address: (target: Target, text: String) {
         let t = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let inside, let j = thread.entry(inside)?.job { return (j.sid.map(Target.chat) ?? .anyone, t) }
         if let a = DeskThread.addressed(t, chats) { return (.chat(a.sid), a.text) }
         if target != .anyone { return (target, t) }
         if asking == nil, let e = thread.only, let c = e.card, DeskThread.answers(t, e) { return (.chat(c.sid), t) }
         return (.anyone, t)
     }
-    func name(_ t: Target) -> String {
-        guard case .chat(let sid) = t else { return "Hailback decides" }
+    func name(_ t: Target, or nobody: String = "Hailback decides") -> String {
+        guard case .chat(let sid) = t else { return nobody }
         return chat(sid)?.title ?? (thread.news.cards + thread.news.finished).first { $0.sid == sid }?.title ?? "that chat"
     }
 
     /// Your words show at once; what became of them follows under them.
-    private func run(_ me: String, to: String, _ e: DeskThread.Entry?, how: String = "Answered", bubble: Int? = nil, typed: Bool = false, _ work: @escaping () async -> String?) {
+    private func run(_ me: String, to: String, _ e: DeskThread.Entry?, how: String = "Answered", bubble: Int? = nil, typed: Bool = false, root: Int? = nil, _ work: @escaping () async -> String?) {
         guard !busy else { return }
         busy = true
-        let id = bubble ?? add(.me(me, to: to), sent: .going), mine = round
+        let id = bubble ?? add(.me(me, to: to), sent: .going, root: root ?? e?.root), mine = round
         if bubble != nil { thread.sent(id, .going); thread.went(id, to: to) }
         let was = (target, replied)
         if typed { draft = ""; target = .anyone }
@@ -301,13 +342,18 @@ final class Desk: ObservableObject {
             if let wrong { thread.sent(id, .failed(wrong)); if typed, draft.isEmpty { restore(me, was) }; load(); return }
             thread.sent(id, .gone)
             if let e { DeskUse.note("answered", e.card?.kind); thread.done(e.id, how) }
+            if let r = thread.entry(id)?.root { thread.follow([], r, now: now); keep() }
             store?.refresh(); asked = now - 1  // look again in a second
         }
     }
     /// Words that didn't go are back in the box, for the same chat. They can't answer anything that waits until you type again.
     private func restore(_ text: String, _ to: (Target, Int?)) { draft = text; target = to.0; replied = to.1; meant = [] }
-    private static func post(_ path: String, _ body: [String: Any]) async -> String? {
-        guard let r = try? await HailbackAPI.shared.post(path, body) else { return "Hailback's server didn't answer, so I can't tell if it went. Open the chat and check." }
+    private static func post(_ path: String, _ body: [String: Any]) async -> String? { await call(path, body).wrong }
+    private static func call(_ path: String, _ body: [String: Any]) async -> (wrong: String?, sid: String?, tty: String?) {
+        guard let r = try? await HailbackAPI.shared.post(path, body) else { return ("Hailback's server didn't answer, so I can't tell if it went. Open the chat and check.", nil, nil) }
+        return (wrong(r), r["sid"] as? String, r["tty"] as? String)
+    }
+    private static func wrong(_ r: [String: Any]) -> String? {
         if r["ok"] as? Bool == true { return nil }
         let e = r["error"] as? String ?? "It didn't work."
         return e == "changed" ? "That chat has moved on, so nothing was sent." : e.prefix(1).uppercased() + e.dropFirst() + (e.hasSuffix(".") ? "" : ".")
@@ -339,7 +385,7 @@ final class Desk: ObservableObject {
     private func live(_ e: DeskThread.Entry) -> DeskCard? { guard let n = thread.entry(e.id), n.waiting, n.card?.view == e.card?.view, n.card?.print == e.card?.print else { return nil }; return n.card }
     func later() { DeskUse.note("later", thread.about(now)?.card?.kind); thread.putOff() }
     /// The next words you type go to that chat.
-    func reply(_ e: DeskThread.Entry) { guard let c = e.card else { return }; target = .chat(c.sid); replied = e.id }
+    func reply(_ e: DeskThread.Entry) { guard let c = e.card else { return }; if let r = e.root { if inside != r { enter(r) }; replied = e.id; return }; target = .chat(c.sid); replied = e.id }
     func openChat(_ c: DeskCard) { DeskUse.note("opened", c.kind); openChat(c.sid) }
     private func openChat(_ sid: String) {
         close()  // it would cover the chat
@@ -360,7 +406,8 @@ final class Desk: ObservableObject {
         guard !text.isEmpty, !busy else { return }
         dictation.cancel()  // exactly what you see is sent, no later words
         var named: String?  // you picked the chat, or began with its name
-        if case .chat(let sid) = to, target != .anyone || DeskThread.addressed(draft, chats) != nil { named = sid }
+        if let inside, thread.entry(inside)?.job?.sid == nil { refuse(text, "That chat is still starting. Try again in a moment."); return }
+        if case .chat(let sid) = to, inside != nil || target != .anyone || DeskThread.addressed(draft, chats) != nil { named = sid }
         switch thread.route(text, to: named, meant: meant, replied: replied, asking: asking?.id) {
         case .refuse(let why): refuse(text, why)
         case .confirm(let yes): guard ready else { return }; draft = ""; goAhead(yes)
@@ -371,12 +418,17 @@ final class Desk: ObservableObject {
         case .free:
             guard let sid = named else { decide(text); return }
             guard let view = chat(sid)?.view else { refuse(text, "That chat is asking for an approval, or has ended."); return }
-            run(text, to: name(to), nil, typed: true) { await Self.post("api/voice/send", ["sid": sid, "text": text, "view": view]) }
+            let id = add(.me(text, to: name(to)), sent: .going, root: inside)
+            run(text, to: name(to), nil, bubble: id, typed: true) { [weak self] in
+                let wrong = await Self.post("api/voice/send", ["sid": sid, "text": text, "view": view])
+                if wrong == nil { self?.filed(id, text, task: nil, sid: sid, tty: nil, parts: []) }
+                return wrong
+            }
         }
     }
     /// Nothing was sent, and why. More than a yes or no stays in the box.
     private func refuse(_ text: String, _ why: String) {
-        add(.me(text, to: "")); add(.note(why)); replied = nil
+        add(.me(text, to: ""), root: inside); add(.note(why), root: inside); replied = nil
         if DeskThread.yesNo(text) != nil { draft = "" }
     }
     private func answer(_ e: DeskThread.Entry, _ c: DeskCard, _ text: String) {
@@ -409,7 +461,11 @@ final class Desk: ObservableObject {
                 if d["moved"] == nil, let sid = card?["sid"] as? String, d["sid"] as? String == sid {
                     if card?["kind"] as? String == "approval" { add(.note("It needs a clear yes or no first. Nothing was sent.")); return }
                     if p["path"] as? String == "api/voice/send", let view = card?["view"] as? String {
-                        run(text, to: name(.chat(sid)), e, bubble: id) { await Self.post("api/voice/send", ["sid": sid, "text": text, "view": view]) }
+                        run(text, to: name(.chat(sid)), e, bubble: id) { [weak self] in
+                            let wrong = await Self.post("api/voice/send", ["sid": sid, "text": text, "view": view])
+                            if wrong == nil { self?.filed(id, text, task: e?.waiting == true && e?.root != nil ? "" : d["task"] as? String, sid: sid, tty: nil, parts: []) }
+                            return wrong
+                        }
                         return
                     }
                 }
@@ -417,8 +473,8 @@ final class Desk: ObservableObject {
                 let sid = body["sid"] as? String ?? d["sid"] as? String, sends = path == "api/voice/send"
                 switch thread.next(confirm: confirm, trust: d["trust"] as? Bool == true, wait: d["wait"] as? Double, say: say, text: d["text"] as? String ?? "", path: path, sid: sid, print: d["shown"] as? String ?? "") {
                 case .refuse(let why): add(.note(why))
-                case .ask(let q): asking = (add(.confirm(q)), d)
-                case .now: act(text, id, path, body, sid, then: sends ? "" : say)
+                case .ask(let q): asking = (add(.confirm(q)), id, d)
+                case .now: act(text, id, path, body, sid, then: sends ? "" : say, task: d["task"] as? String)
                 case .soon(let wait):
                     let words = d["text"] as? String ?? "", g = add(.doing(say + (words.isEmpty || words == text ? "" : "\n“\(words)”")))
                     going = g; busy = true
@@ -426,7 +482,7 @@ final class Desk: ObservableObject {
                     guard mine == round, going == g else { return }  // you stopped it, or closed the Desk
                     going = nil; busy = false
                     guard !DeskThread.presses.contains(path) || thread.shows(sid, d["shown"] as? String ?? "") else { thread.done(g, "It asks something else now. Nothing was done."); return }
-                    thread.done(g, "Doing it…"); act(text, id, path, body, sid, then: "", part: g)
+                    thread.done(g, "Doing it…"); act(text, id, path, body, sid, then: "", part: g, task: d["task"] as? String)
                 }
                 return
             }
@@ -437,15 +493,18 @@ final class Desk: ObservableObject {
     @Published private(set) var going: Int?  // what is about to happen
     func halt() { guard let g = going else { return }; going = nil; busy = false; thread.done(g, "Cancelled. Nothing was done.") }
     /// Carries it out; the line under your words says where they went, or why not.
-    private func act(_ text: String, _ id: Int, _ path: String, _ body: [String: Any], _ sid: String?, then: String, part: Int? = nil) {
+    private func act(_ text: String, _ id: Int, _ path: String, _ body: [String: Any], _ sid: String?, then: String, part: Int? = nil, task: String?) {
         let e = path == "api/voice/send" ? thread.waiting.last { $0.card?.sid == sid } : nil
         run(text, to: path == "api/voice/send" ? sid.map { name(.chat($0)) } ?? "" : "", e, bubble: id) { [weak self] in
-            let wrong = await Self.post(path, body)
+            let (wrong, at, tty) = await Self.call(path, body)
             if let part { self?.thread.end(part, wrong == nil ? "Done" : "Didn't work") }
-            if wrong == nil, !then.isEmpty { self?.add(.hailback(then)) }
+            var parts = part.map { [$0] } ?? []
+            if wrong == nil, !then.isEmpty, let said = self?.add(.hailback(then)) { parts.append(said) }
+            if wrong == nil, Self.gives.contains(path) { let sid = path == "api/voice/send" ? sid : at; self?.filed(id, text, task: task, sid: sid, tty: sid == nil ? tty : nil, parts: parts) }
             return wrong
         }
     }
+    private static let gives: Set<String> = ["api/voice/send", "api/voice/main", "api/new"]  // these give a chat something to do
     func goAhead(_ yes: Bool) {
         guard ready, let a = asking else { return }
         asking = nil
@@ -453,7 +512,15 @@ final class Desk: ObservableObject {
         guard yes, let p = a.decision["post"] as? [String: Any], let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { return }
         guard !DeskThread.presses.contains(path) || thread.shows(body["sid"] as? String, a.decision["shown"] as? String ?? "") else { add(.note("It asks something else now. Nothing was done.")); return }
         let to = path == "api/voice/send" ? body["sid"] as? String : nil
-        run("Yes", to: to.map { name(.chat($0)) } ?? "", nil) { await Self.post(path, body) }
+        let y = add(.me("Yes", to: ""), sent: .going)
+        run("Yes", to: to.map { name(.chat($0)) } ?? "", nil, bubble: y) { [weak self] in
+            let (wrong, at, tty) = await Self.call(path, body)
+            if wrong == nil, Self.gives.contains(path), let self, case .me(let text, _)? = self.thread.entry(a.me)?.what {
+                let sid = to ?? at
+                self.filed(a.me, text, task: a.decision["task"] as? String, sid: sid, tty: sid == nil ? tty : nil, parts: [a.id, y])
+            }
+            return wrong
+        }
     }
 }
 
@@ -481,7 +548,7 @@ private final class DeskPanel: NSPanel {
     override var canBecomeKey: Bool { true }
     override func cancelOperation(_ sender: Any?) {  // Esc: the microphone first, then the Desk
         if Desk.shared.dictation.phase != .idle { Desk.shared.dictation.cancel() }
-        else if !Desk.shared.select.picked.isEmpty { Desk.shared.select.clear() } else { Desk.shared.close() }
+        else if !Desk.shared.select.picked.isEmpty { Desk.shared.select.clear() } else if Desk.shared.inside != nil { Desk.shared.enter(nil) } else { Desk.shared.close() }
     }
     override func performKeyEquivalent(with e: NSEvent) -> Bool {
         if e.modifierFlags.intersection(.deviceIndependentFlagsMask) == .command, e.charactersIgnoringModifiers == "c", Desk.shared.copyPicked() { return true }
@@ -512,8 +579,15 @@ struct DeskView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Desk").font(Look.labelStrong).foregroundStyle(Look.ink).frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
-                    .overlay(DeskHandle(does: .move))
+                if let t = task {
+                    Button { desk.enter(nil) } label: { HStack(spacing: 6) { Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold)); Text("Thread").font(Look.labelStrong) }.foregroundStyle(Look.ink).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).help("Back to everything (Esc)").accessibilityLabel("Back to everything")
+                    Text(desk.name(t.job?.sid.map { .chat($0) } ?? .anyone, or: "Starting…")).font(Look.label).foregroundStyle(Look.muted).lineLimit(1).frame(maxWidth: .infinity, minHeight: 20, alignment: .leading).overlay(DeskHandle(does: .move))
+                } else {
+                    Text("Desk").font(Look.labelStrong).foregroundStyle(Look.ink)
+                    Color.clear.frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20).overlay(DeskHandle(does: .move))
+                    ForEach(DeskThread.Status.allCases, id: \.self) { s in if let n = desk.thread.counts[s] { chip(s, n) } }
+                }
                 Button { desk.close() } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Look.muted).frame(width: 22, height: 20).contentShape(Rectangle()) }
                     .buttonStyle(.plain).help("Close and clear (Esc)").accessibilityLabel("Close")
             }.padding(.leading, 18).padding(.trailing, 10).padding(.vertical, 9)
@@ -535,6 +609,21 @@ struct DeskView: View {
         .onAppear { typing = true }
     }
 
+    /// The task whose thread is open.
+    private var task: DeskThread.Entry? { desk.thread.entry(desk.inside) }
+    private var listed: [DeskThread.Entry] {
+        if let t = task { return [t] + desk.thread.thread(t.id) }
+        return desk.thread.timeline.filter { e in desk.only.map { desk.thread.status(e.id) == $0 } ?? true }
+    }
+    /// How many tasks stand like that; a click shows only those.
+    private func chip(_ s: DeskThread.Status, _ n: Int) -> some View {
+        let on = desk.only == s
+        return Button { desk.only = on ? nil : s } label: {
+            HStack(spacing: 4) { Circle().fill(s.dot).frame(width: 6, height: 6); Text("\(n) \(s == .needs && n == 1 ? "needs you" : s.word)").font(Look.caption).foregroundStyle(on ? Look.ink : Look.muted) }
+                .padding(.horizontal, 7).frame(height: 20).background(on ? Look.bubble : .clear, in: Capsule()).contentShape(Capsule())
+        }.buttonStyle(.plain).fixedSize().help(on ? "Show everything" : "Show only these tasks")
+    }
+
     /// In a conversation it listens, thinks and speaks; otherwise it shows how your chats are doing.
     private var face: AvatarState {
         var s = desk.avatar
@@ -552,8 +641,12 @@ struct DeskView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 20) {
                     if desk.thread.entries.isEmpty, !talkingHere { empty }
-                    ForEach(desk.thread.entries) { e in
-                        DeskMessage(desk: desk, e: e)
+                    else if listed.isEmpty { Text("No tasks like that now.").font(Look.label).foregroundStyle(Look.muted).frame(maxWidth: .infinity) }
+                    ForEach(listed) { e in
+                        VStack(alignment: .leading, spacing: 20) {
+                            DeskMessage(desk: desk, e: e, inside: task != nil)
+                            if e.id == task?.id { replies }
+                        }
                             .background(DeskRow(id: e.id, select: select))
                             .overlay { if select.picked.contains(e.id) { RoundedRectangle(cornerRadius: Look.box, style: .continuous).fill(Look.newsDot.opacity(0.18)).padding(-7).allowsHitTesting(false) } }
                             .accessibilityAddTraits(select.picked.contains(e.id) ? .isSelected : []).id(e.id)
@@ -563,7 +656,7 @@ struct DeskView: View {
                     Color.clear.frame(height: 1).id("end")
                 }
                 .padding(.horizontal, 18).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
-                .animation(still ? nil : .easeOut(duration: 0.22), value: desk.thread.entries.count)
+                .animation(still ? nil : .easeOut(duration: 0.22), value: listed.count)
                 .background(DeskHandle(does: .move))  // the scroll view keeps clicks from the one behind the card
                 .onGeometryChange(for: Double.self) { $0.size.height } action: { tall = $0 }
                 .background(DeskScrolled { away = $0 > 60 })
@@ -571,6 +664,7 @@ struct DeskView: View {
             .scrollBounceBehavior(.basedOnSize).defaultScrollAnchor(.bottom)
             .frame(height: desk.chosen.height > 0 ? nil : min(max(tall, 120), room))
             .overlay(alignment: .bottom) { if away { jump(reader) } }
+            .onChange(of: desk.inside) { _, _ in down(reader); typing = true }
             .onChange(of: desk.thread.entries.last?.id) { _, _ in
                 // it follows, unless you're reading further up; your own words always show
                 var mine = false
@@ -580,6 +674,13 @@ struct DeskView: View {
             .onChange(of: tall) { _, _ in if !away { down(reader) } }  // a summary came in, or buttons went
             .onChange(of: voice.heard) { _, _ in if talkingHere { down(reader) } }
             .onChange(of: voice.phase) { _, _ in if talkingHere { down(reader) } }
+        }
+    }
+    private var replies: some View {
+        let n = desk.thread.thread(desk.inside ?? 0).count
+        return HStack(spacing: 10) {
+            Text(n == 0 ? "No updates yet" : n == 1 ? "1 update" : "\(n) updates").font(Look.caption).foregroundStyle(Look.muted).fixedSize()
+            Rectangle().fill(Look.hairline).frame(height: 1)
         }
     }
     private func down(_ r: ScrollViewProxy) {
@@ -640,18 +741,19 @@ struct DeskView: View {
                 TextField("", text: $desk.draft, axis: .vertical).lineLimit(1...6).accessibilityLabel("Answer or ask anything")
                     .textFieldStyle(.plain).font(Look.read).lineSpacing(3).foregroundStyle(Look.ink)
                     .background(alignment: .topLeading) {  // the system's own placeholder is too faint to read
-                        if desk.draft.isEmpty { Text(dictation.phase == .listening ? "Listening… your words appear here" : dictation.phase == .writing ? "Writing it down…" : "Answer or ask anything").font(Look.read).foregroundStyle(Look.muted).allowsHitTesting(false).accessibilityHidden(true) }
+                        if desk.draft.isEmpty { Text(dictation.phase == .listening ? "Listening… your words appear here" : dictation.phase == .writing ? "Writing it down…" : task != nil ? "Reply in this thread" : "Answer or ask anything").font(Look.read).foregroundStyle(Look.muted).allowsHitTesting(false).accessibilityHidden(true) }
                     }.focused($typing).onSubmit { desk.send(); typing = true }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.top, 2)
                 HStack(spacing: 8) {
-                    Menu {
+                    if task != nil { Text("To: \(desk.name(to, or: "a chat that is starting"))").font(Look.label).foregroundStyle(Look.muted).lineLimit(1) }
+                    else { Menu {
                         Button("Hailback decides") { desk.target = .anyone }
                         Divider()
                         ForEach(desk.chats, id: \.sid) { c in Button(c.title) { desk.target = .chat(c.sid) } }
                     } label: { Text("To: \(desk.name(to))").font(Look.label).lineLimit(1) }
                         .menuStyle(.borderlessButton).fixedSize()
-                        .help("Where your words go. Start with a chat's name and a colon to send it there: docs: fix the header")
-                    if desk.target != .anyone {
+                        .help("Where your words go. Start with a chat's name and a colon to send it there: docs: fix the header") }
+                    if desk.target != .anyone, task == nil {
                         Button { desk.target = .anyone } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Look.muted).frame(width: 18, height: 18).contentShape(Rectangle()) }
                             .buttonStyle(.plain).help("Let Hailback decide").accessibilityLabel("Let Hailback decide")
                     }
@@ -685,7 +787,7 @@ struct DeskView: View {
                     Button { desk.copyPicked() } label: { HStack(spacing: 5) { Text("Copy \(select.picked.count)").foregroundStyle(Look.ink); Keycap("⌘C") }.contentShape(Rectangle()) }.buttonStyle(.plain).padding(.trailing, 6)
                         .accessibilityLabel("Copy \(select.picked.count) messages")
                 }
-                Text("Send"); Keycap("⏎"); Text("Close").padding(.leading, 6); Keycap("esc")
+                Text("Send"); Keycap("⏎"); Text(task != nil ? "Back" : "Close").padding(.leading, 6); Keycap("esc")
             }.font(Look.caption).foregroundStyle(Look.muted).padding(.horizontal, 6).padding(.top, 2)
         }.padding(.horizontal, 12).padding(.bottom, 10).padding(.top, 4)
         .onChange(of: desk.target) { _, _ in typing = true }
@@ -722,15 +824,38 @@ struct DeskView: View {
     }
 }
 
-/// What you said: on the right, in a bubble.
+/// What you said, under your name like everyone else's.
 private struct DeskBubble: View {
     let text: String
-    var faint = false
+    var faint = false, at: Double?, to = ""
     var body: some View {
-        Text(text).font(Look.read).lineSpacing(3).foregroundStyle(faint ? Look.muted : Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14).padding(.vertical, 9).background(Look.bubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 56)
+        VStack(alignment: .leading, spacing: 6) {
+            DeskWho(name: "You", at: at, to: to)
+            Text(text).font(Look.read).lineSpacing(3).foregroundStyle(faint ? Look.muted : Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }.frame(maxWidth: .infinity, alignment: .leading)
     }
+}
+/// Who says it: initial, name, when.
+private struct DeskWho: View {
+    let name: String
+    var at: Double?, to = "", tag: (String, Color)?
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(name.prefix(1).uppercased()).font(.system(size: 12, weight: .semibold)).foregroundStyle(name == "You" ? Look.onAction : Look.ink).frame(width: 24, height: 24)
+                .background(name == "You" ? Look.action : Look.bubble, in: RoundedRectangle(cornerRadius: 6, style: .continuous)).accessibilityHidden(true)
+            Text(name).font(Look.strong).foregroundStyle(Look.ink)
+            if let tag { Tag(text: tag.0, color: tag.1) }
+            if !to.isEmpty { Text("to \(to)").font(Look.caption).foregroundStyle(Look.muted) }
+            Spacer(minLength: 8)
+            if let at { Text(Date(timeIntervalSince1970: at), style: .time).font(Look.caption).foregroundStyle(Look.muted) }
+        }.lineLimit(1)
+    }
+}
+private extension DeskThread.Status {
+    var word: String { switch self { case .needs: "need you"; case .stuck: "stuck?"; case .working: "in progress"; case .queued: "queued"; case .done: "done" } }
+    var name: String { switch self { case .needs: "Needs you"; case .stuck: "May be stuck"; case .working: "In progress"; case .queued: "Queued"; case .done: "Done" } }
+    var dot: Color { switch self { case .needs: Look.needsDot; case .stuck, .queued: Look.quiet; case .working: Look.newsDot; case .done: Look.worksDot } }
+    var ink: Color { switch self { case .needs: Look.needs; case .stuck, .queued: Look.muted; case .working: Look.news; case .done: Look.works } }
 }
 /// A command or an edit, whole: sunk into the message it belongs to.
 private struct DeskCode: View {
@@ -757,19 +882,66 @@ private struct DeskButton: ButtonStyle {
 private struct DeskMessage: View {
     @ObservedObject var desk: Desk
     let e: DeskThread.Entry
+    var inside = false  // in its thread: everything is there already
 
     var body: some View {
+        if let j = e.job, let s = desk.thread.status(e.id) { job(j, s) } else { message }
+    }
+    /// A task: your words, how it stands, its latest news, and the way into its thread.
+    private func job(_ j: DeskThread.Job, _ s: DeskThread.Status) -> some View {
+        let all = desk.thread.thread(e.id), ask = all.last(where: \.waiting)
+        return VStack(alignment: .leading, spacing: 10) {
+            message
+            HStack(spacing: 8) {
+                Menu {
+                    if s == .done { Button("Mark as in progress") { desk.mark(e.id, done: false) } } else { Button("Mark as done") { desk.mark(e.id, done: true) } }
+                    if j.sid != nil { Button("Open chat") { desk.openChat(task: e) } }
+                } label: {
+                    HStack(spacing: 5) {
+                        if s == .done { Image(systemName: "checkmark").font(.system(size: 9.5, weight: .bold)) } else { Circle().fill(s.dot).frame(width: 7, height: 7) }
+                        Text(s.name).font(.system(size: 12, weight: .semibold))
+                        Image(systemName: "chevron.down").font(.system(size: 8, weight: .bold)).opacity(0.7)
+                    }.foregroundStyle(s.ink).padding(.horizontal, 9).frame(height: 22).background(s.ink.opacity(0.14), in: Capsule()).contentShape(Capsule())
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Change how it stands").accessibilityLabel("Status: \(s.name)")
+                Text(j.title).font(Look.label).foregroundStyle(Look.muted).lineLimit(1)
+            }
+            if !inside {
+                if let ask { DeskMessage(desk: desk, e: ask) } else if let l = latest(all) { Text(DeskText.marks(l)).font(Look.label).lineSpacing(3).foregroundStyle(Look.prose).lineLimit(3).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(Look.edge).frame(width: 2) } }
+                Button { desk.enter(e.id) } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 11, weight: .medium))
+                        Text(all.isEmpty ? "Reply in thread" : all.count == 1 ? "1 update" : "\(all.count) updates").font(Look.labelStrong)
+                        if let l = all.last { (Text("last at ") + Text(Date(timeIntervalSince1970: l.at), style: .time)).font(Look.caption).foregroundStyle(Look.muted) }
+                        Spacer(minLength: 0)
+                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Look.muted)
+                    }.foregroundStyle(Look.news).padding(.vertical, 3).contentShape(Rectangle())
+                }.buttonStyle(.plain).help("Open its thread").accessibilityLabel("Open the thread: \(j.title)")
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+    private func latest(_ all: [DeskThread.Entry]) -> String? {
+        for x in all.reversed() {
+            switch x.what {
+            case .waits(let c), .finished(let c): return c.summary == "making" ? "Reading what it said…" : [c.say, c.ask].filter { !$0.isEmpty }.joined(separator: " ")
+            case .hailback(let t), .note(let t): return t
+            case .me(let t, _): return "You: " + t
+            default: continue
+            }
+        }
+        return nil
+    }
+    @ViewBuilder private var message: some View {
         switch e.what {
         case .me(let t, let to):
-            VStack(alignment: .trailing, spacing: 5) {
-                DeskBubble(text: t)
+            VStack(alignment: .leading, spacing: 5) {
+                DeskBubble(text: t, at: e.at, to: e.sent == .gone && !inside ? to : "")
                 switch e.sent {
                 case .going: Text("Sending…").font(Look.caption).foregroundStyle(Look.muted)
-                case .gone: if !to.isEmpty { Text("to \(to)").font(Look.caption).foregroundStyle(Look.muted).lineLimit(1) }
-                case .failed(let why): Text(why).font(Look.label).foregroundStyle(Look.bad).multilineTextAlignment(.trailing).padding(.leading, 56)
+                case .gone: EmptyView()
+                case .failed(let why): Text(why).font(Look.label).foregroundStyle(Look.bad)
                 }
-            }.frame(maxWidth: .infinity, alignment: .trailing)
-        case .hailback(let t): prose(t)
+            }
+        case .hailback(let t): VStack(alignment: .leading, spacing: 6) { DeskWho(name: "Hailback", at: e.at); prose(t) }
         case .note(let t):
             Label { Text(t).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "info.circle") }
                 .font(Look.label).lineSpacing(3).foregroundStyle(Look.muted).textSelection(.enabled)
@@ -799,14 +971,7 @@ private struct DeskMessage: View {
 
     private func chat(_ c: DeskCard) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text(c.title.prefix(1).uppercased()).font(.system(size: 12, weight: .semibold)).foregroundStyle(Look.ink).frame(width: 24, height: 24)
-                    .background(Look.bubble, in: RoundedRectangle(cornerRadius: 6, style: .continuous)).accessibilityHidden(true)
-                Text(c.title).font(Look.strong).foregroundStyle(Look.ink)
-                if let t = tag(c) { Tag(text: t.0, color: t.1) }
-                Spacer(minLength: 8)
-                Text(Date(timeIntervalSince1970: e.at), style: .time).font(Look.caption).foregroundStyle(Look.muted)
-            }.lineLimit(1)
+            DeskWho(name: c.title, at: e.at, tag: tag(c))
             if c.kind == "approval" { request(c) } else { DeskSays(c: c) }
             if e.waiting { buttons(c) } else if !e.over.isEmpty { closed }
             links(c)

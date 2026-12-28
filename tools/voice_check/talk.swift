@@ -158,7 +158,7 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         if part == nil || part == 5 {
             var front = true, card: [String: Any]? = ["sid": "a", "view": "v1", "print": "", "kind": "question"], own: [String] = [], done: [String?] = [], went = 0
             var said: [String] = []
-            v.desk = .init(front: { front }, card: { card }, own: { own.append($0); return $0 == "later" ? "Okay, later." : nil }, done: { done.append($2) }, later: { went += 1 }, round: { said.append($0 + " > " + $1) })
+            v.desk = .init(front: { front }, card: { card }, own: { own.append($0); return $0 == "later" ? "Okay, later." : nil }, done: { h, s, sid, job in done.append(sid) }, later: { went += 1 }, round: { said.append($0 + " > " + $1) })
             func sent(_ i: Int) -> [String: Any]? { api.asked.count > i ? api.asked[i]["card"] as? [String: Any] : nil }
             fresh(["tell it to go"]); api.answers["tell it to go"] = ["do": "send", "say": "Sending.", "wait": 0.0, "post": ["path": "api/voice/send", "body": ["sid": "a", "text": "x"]]]
             await tap(); await until { !done.isEmpty }

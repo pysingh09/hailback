@@ -1177,7 +1177,10 @@ def _desk_request(s):
 
 
 def desk_cards():
-    return desk.cards(sessions(), _desk_note, _desk_request, voicectl.view, voicectl.title, time.time())
+    d = desk.cards(sessions(), _desk_note, _desk_request, voicectl.view, voicectl.title, time.time())
+    with _state_lock:
+        d["queued"] = {sid: len(q) for sid, q in (load_state().get("queue") or {}).items() if q}  # said to a chat, not yet given to it
+    return d
 
 
 def _voice_recent(s):
@@ -1389,9 +1392,9 @@ def voice_main(text):
         return {"ok": False, "error": "the main chat is waiting for your approval first"}
     if s.get("state") == "working":
         res = queue_action(s["session_id"], "add", text)
-        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True}
+        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True, "sid": s["session_id"]}
     res = send_text(s.get("tty") or "", text)
-    return {"ok": res == "ok", "error": None if res == "ok" else res}
+    return {"ok": res == "ok", "error": None if res == "ok" else res, "sid": s["session_id"]}
 
 
 VOICE_HISTORY = os.path.expanduser("~/.config/hailback/voice-history.jsonl")
