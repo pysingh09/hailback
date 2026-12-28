@@ -44,6 +44,8 @@ POSTs need the header `X-Dash: 1` (and a same-origin `Origin`), as the app sends
 - 2026-12-24 (found in QA): the iPhone terminal kept its old colours when the phone switched light / dark with a chat open. Check: open a chat, switch the phone's appearance; the terminal follows.
 - Installing the Mac app, 2026-12-28: `macos/build-app.sh --install` stops with a reason, and leaves the installed app alone, when run from a branch, from an out-of-date `main`, with uncommitted changes, or when the installed app came from a branch that still exists (a build from `main` had removed Desk and the avatar).
 - Mac app, 2026-12-27: scroll up in a long chat: more than 500 lines are there, and after a reconnect the history isn't shown twice.
+- Desk as a chat, 2026-12-28: open it: empty, except what still waits; what finished before isn't there. New things come in at the bottom, your answers show on the right with the chat's name under them. Close and open: the old messages are gone. With two chats waiting, a typed "yes" is refused; after **Reply** it goes to that one. A "yes" typed while Hailback asks "Go ahead?" never answers a chat. Scroll up while something comes in: it stays where you read, with an arrow down.
+- Read aloud, 2026-12-28: the chat's name isn't said before its reply, nor by the Desk or for an approval.
 
 ## Known gaps (not bugs fixed)
 
