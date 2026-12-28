@@ -375,6 +375,9 @@ def decide(heard, open_sid, ss, asked, ask_claude, recent=lambda s: [], trust=Fa
         first = str((halted["post"].get("body") or {}).get("text") or "") if halted and halted.get("do") == "main" and d.get("fix") is True else ""
         words = plain_message(f"{first} (Correction: {heard})" if first else heard)  # it can use files and every chat: with nobody at the key you have time to stop it
         out = {**_say("main", "Passing it to the main chat." if open_mic else "Passed to the main chat"), "post": {"path": "api/voice/main", "body": {"text": words}}}
+        if first:  # Claude took it for a correction. Your own words decide: anything like a no asks, and you always see all of it, with time to stop it
+            no = re.search(UNSURE, _plain(heard)) or re.search(r"\b(no|not|dont|don t|stop|cancel|never|forget|leave|wait|nothing|skip|drop)\b", _plain(heard))
+            return {**out, "text": words, "confirm": f"Pass this to the main chat: “{words}”?"} if no or not trust else {**out, "say": "Passing it to the main chat, corrected.", "text": words, "wait": 5.0}
         return {**out, "confirm": f"Pass this to the main chat: “{words}”?"} if not trust else {**out, "wait": 3.0} if open_mic else out
     if do in ("answer", "ask", "none"):
         text = text or "I didn't get that."

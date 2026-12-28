@@ -689,8 +689,10 @@ assert _o["do"] == "open" and _o["say"] == "It asks about the footer." and _o["s
 _main = {"do": "main", "sid": None, "say": "Passing it to the main chat.", "confirm": "Passing it to the main chat.", "halted": True, "post": {"path": "api/voice/main", "body": {"text": "The hearing hotel is down"}}}
 _seen = []
 def _h(answer, words="Hearing portal, not hotel", asked=_main): return v.decide(words, None, [shop], asked, None or (lambda p: _seen.append(p) or answer), trust=True, open_mic=True)
-_r = _h('{"do":"main","fix":true}')
-assert _r["post"]["body"]["text"] == "The hearing hotel is down (Correction: Hearing portal, not hotel)" and _r["wait"] == 3.0 and "NOT done" in _seen[-1]
+_r = _h('{"do":"main","fix":true}', "I meant the hearing portal")
+assert _r["post"]["body"]["text"] == "The hearing hotel is down (Correction: I meant the hearing portal)" == _r["text"] and _r["wait"] == 5.0 and not _r["confirm"] and "NOT done" in _seen[-1]
+for _w in ("Hearing portal, not hotel", "no, don't send that", "stop", "cancel it", "never mind", "forget it", "don't"):   # Claude's word for it isn't enough: it asks, with all of it
+    _r = _h('{"do":"main","fix":true}', _w); assert "The hearing hotel is down" in _r["confirm"] and "wait" not in _r, _w
 assert _h('{"do":"main"}', "ask main for the weather")["post"]["body"]["text"] == "ask main for the weather"     # something else: the stopped words don't go along
 _r = _h('{"do":"answer","text":"Got it, that is the name I passed on."}'); assert "hasn't been done" in _r["say"] and not _r["post"]
 assert "NOT done" not in (_h('{"do":"answer","text":"Two."}', asked={k: x for k, x in _main.items() if k != "halted"}), _seen[-1])[1]
