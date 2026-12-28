@@ -20,7 +20,7 @@ server.EVENTS_FILE = os.path.join(HOME, "events.json")
 server._log = lambda line: None
 server._menu_on_screen = lambda x: False
 SID = "12345678-1234-1234-1234-123456789abc"
-TTY = "/dev/ttys990"
+TTY = "win:990" if os.name == "nt" else "/dev/ttys990"  # the shape the server accepts on this system
 CHAT = {"session_id": SID, "state": "done", "tty": TTY, "agent": "shell"}
 server._session_of = lambda sid, max_age=1.0: CHAT if sid == SID else None
 server.sessions = lambda max_age=1.0: [CHAT]
