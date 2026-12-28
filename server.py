@@ -1177,7 +1177,10 @@ def _desk_request(s):
 
 
 def desk_cards():
-    return desk.cards(sessions(), _desk_note, _desk_request, voicectl.view, voicectl.title, time.time())
+    d = desk.cards(sessions(), _desk_note, _desk_request, voicectl.view, voicectl.title, time.time())
+    with _state_lock:
+        d["queued"] = {sid: len(q) for sid, q in (load_state().get("queue") or {}).items() if q}  # said to a chat, not yet given to it
+    return d
 
 
 def _voice_recent(s):
@@ -1254,6 +1257,27 @@ def voice_decide(heard, open_sid, asked, open_mic=False, tasks=(), earlier=(), s
     # what was decided and how long it took, never the words
     _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
     return d
+
+
+_whisper_used = 0.0
+
+
+def _warm_whisper():
+    """The first request after a while takes seconds (its model is read back into memory): done while you still speak."""
+    global _whisper_used
+    if time.time() - _whisper_used < 60:
+        return
+    _whisper_used = time.time()
+    import struct
+    import urllib.request
+    n = 16000
+    wav = b"RIFF" + struct.pack("<I", 36 + 2 * n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16) + b"data" + struct.pack("<I", 2 * n) + bytes(2 * n)
+    form = b'--w\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\n' + wav + b"\r\n--w--\r\n"
+    try:
+        urllib.request.urlopen(urllib.request.Request(CONFIG.get("whisper_url", "http://127.0.0.1:8178/inference"), form,
+                                                      {"Content-Type": "multipart/form-data; boundary=w"}), timeout=30).read()
+    except Exception:
+        pass  # not installed: the live words are used
 
 
 def desk_decide(card, heard, asked, **k):
@@ -1368,9 +1392,9 @@ def voice_main(text):
         return {"ok": False, "error": "the main chat is waiting for your approval first"}
     if s.get("state") == "working":
         res = queue_action(s["session_id"], "add", text)
-        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True}
+        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True, "sid": s["session_id"]}
     res = send_text(s.get("tty") or "", text)
-    return {"ok": res == "ok", "error": None if res == "ok" else res}
+    return {"ok": res == "ok", "error": None if res == "ok" else res, "sid": s["session_id"]}
 
 
 VOICE_HISTORY = os.path.expanduser("~/.config/hailback/voice-history.jsonl")
@@ -4550,7 +4574,7 @@ class H(BaseHTTPRequestHandler):
         return self._send(200, json.dumps({"ok": True, "path": path, "size": n}))
 
     # words Whisper should spell right; add your own project/client names in the config file ("voice_vocabulary")
-    VOCAB = ", ".join(["Claude", "Claude Code", "Cloudflare", "Vercel", "Supabase", "Slack", "GitHub", "PWA"]
+    VOCAB = ", ".join(["Hailback", "Desk", "Claude", "Claude Code", "Cloudflare", "Vercel", "Netlify", "Supabase", "Slack", "GitHub", "PWA"]
                       + CONFIG.get("voice_vocabulary", [])) + "."
 
     def _transcribe(self):
@@ -4640,7 +4664,9 @@ class H(BaseHTTPRequestHandler):
             if not self._local():  # the key is on this computer's keyboard
                 return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
             if self.path == "/api/voice/warm":
-                VOICE.warm()
+                __import__("threading").Thread(target=_warm_whisper, daemon=True).start()
+                if body.get("only") != "speech":
+                    VOICE.warm()
                 return self._send(200, json.dumps({"ok": True}))
             keep = body.get("keep") is True
             if self.path == "/api/voice/clear-history":

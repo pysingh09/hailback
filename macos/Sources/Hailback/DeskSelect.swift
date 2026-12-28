@@ -48,7 +48,10 @@ final class DeskSelect: ObservableObject {
         return e.locationInWindow.y < v.convert(v.bounds, to: nil).minY
     }
     private func pick(_ a: Int, _ b: Int) {
-        let ids = Set(rows.filter { $0.value.view?.window != nil }.keys.filter { min(a, b)...max(a, b) ~= $0 })
+        // between the two on the screen: a task moves to where its last news is, so the numbers aren't in order
+        func y(_ id: Int) -> CGFloat? { rows[id]?.view.flatMap { $0.window == nil ? nil : $0.convert($0.bounds, to: nil).midY } }
+        guard let from = y(a), let to = y(b) else { return }
+        let ids = Set(rows.keys.filter { id in y(id).map { min(from, to)...max(from, to) ~= $0 } == true })
         if ids != picked { picked = ids }
     }
     private func row(at p: NSPoint, nearest: Bool) -> Int? {

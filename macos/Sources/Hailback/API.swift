@@ -17,6 +17,7 @@ struct Session: Decodable, Identifiable, Hashable {
     let pinned: Bool?
     let archived: Bool?
     let starting: Bool?
+    var started: Double? = nil  // when its program was started
     let pending_tool: PendingTool?
     let pending_print: String?  // which request is open: sent back with an answer, so it can't land on another one
     let entrypoint: String?

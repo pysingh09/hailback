@@ -95,6 +95,64 @@ import Foundation
         ok(refused(t2.route("yes", to: nil, meant: [2, 3], replied: nil, asking: nil)) && t2.route("yes", to: "b", meant: [2, 3], replied: nil, asking: nil) == .entry(t2.entries[2]), "two wait: only when you say which")
         ok(t2.route("what is docs doing", to: nil, meant: [2, 3], replied: nil, asking: nil) == .free && t2.route("hi", to: "z", meant: [], replied: nil, asking: nil) == .free, "anything else is no answer")
 
+        // tasks: your words start a thread; what that chat brings goes into it
+        do {
+        func work(_ w: [String] = [], _ c: [DeskCard] = [], _ f: [DeskCard] = [], q: [String: Int]? = nil) -> DeskNews { DeskNews(cards: c, finished: f, working: w.map { DeskChat(sid: $0, title: $0, view: "v") }, chats: [], queued: q) }
+        var t = DeskThread(); let a1 = t.add(.me("fix the header", to: "docs"), now: 10); t.begin(a1, "Fix the header", sid: "docs", now: 10)
+        t.update(work(["docs"]), now: 11); ok(t.status(a1) == .working && t.timeline.count == 1, "a task is in progress")
+        t.update(work([], [], [card("docs", "result", view: "old", since: 5)]), now: 12); ok(t.status(a1) == .working && t.timeline.count == 2, "an answer from before it isn't its answer")
+        t.update(work([], [card("docs", "approval", print: "p", since: 14)]), now: 14)
+        ok(t.status(a1) == .needs && t.thread(a1).count == 1 && t.timeline.last?.id == a1 && t.only?.root == a1, "its question goes into its thread, and it comes to the end of the list")
+        t.done(t.thread(a1)[0].id, "You said yes", now: 15); ok(t.status(a1) == .working, "answered: in progress again")
+        t.update(work([], [], [card("docs", "result", view: "n", since: 20, summary: "making")]), now: 20); ok(t.status(a1) == .done && t.thread(a1).count == 2, "finished: done")
+        t.update(work([], [card("docs", "question", view: "n", since: 20)]), now: 21); ok(t.status(a1) == .needs && t.thread(a1).count == 2, "its summary says it asks something: needs you")
+        let f1 = t.add(.me("the blue one", to: "docs"), root: a1, now: 22); t.done(sid: "docs"); t.follow([f1], a1, now: 22); ok(t.status(a1) == .working && t.timeline.filter { $0.job != nil }.count == 1, "what you add stays in the thread")
+        // two for one chat, the second still queued
+        let b1 = t.add(.me("and the footer", to: "docs"), now: 30); t.begin(b1, "Footer", sid: "docs", now: 30)
+        t.update(work(["docs"], q: ["docs": 1]), now: 31); ok(t.status(b1) == .queued && t.status(a1) == .working, "a queued one says so")
+        t.update(work([], [], [card("docs", "result", view: "x", since: 33)], q: ["docs": 1]), now: 33); ok(t.status(a1) == .done && t.status(b1) == .queued, "the first answer is for the first")
+        t.update(work(["docs"]), now: 34); t.update(work([], [], [card("docs", "result", view: "y", since: 40)]), now: 40); ok(t.status(b1) == .done && t.thread(b1).count == 1, "the next for the second")
+        var u = DeskThread(); for (i, n) in ["one", "two"].enumerated() { let k = u.add(.me(n, to: "d"), now: Double(i)); u.begin(k, n, sid: "d", now: Double(i)) }
+        u.update(work([], [], [card("d", "result", since: 9)]), now: 9); ok(u.status(1) == .done && u.status(2) == .done && u.thread(2).count == 1 && u.thread(1).count == 1, "both given, one answer: both done, the first says where")
+        // the first asks for a permission while the second is queued: your yes doesn't put it behind that one
+        var y = DeskThread(); for i in 1...2 { let k = y.add(.me("job \(i)", to: "d"), now: Double(i)); y.begin(k, "Job \(i)", sid: "d", now: Double(i)) }
+        y.update(work([], [card("d", "approval", print: "p", since: 3)], q: ["d": 1]), now: 3); ok(y.status(1) == .needs && y.status(2) == .queued, "the first asks, the second waits")
+        let yes = y.add(.me("Yes", to: "d"), root: 1, now: 4); y.done(y.thread(1)[0].id, "You said yes", now: 4); y.follow([], 1, now: 4)
+        y.update(work(["d"], q: ["d": 1]), now: 5); ok(y.status(1) == .working && y.status(2) == .queued && y.entry(yes)?.words == false, "answered: the first goes on, the second still waits")
+        let more = y.add(.me("in blue", to: "d"), root: 1, now: 6); y.follow([more], 1, now: 6)
+        y.update(work([], [], [card("d", "result", view: "r1", since: 8)], q: ["d": 2]), now: 8)
+        ok(y.thread(1).last?.card != nil && y.status(1) == .queued && y.status(2) == .queued, "its answer is in its thread, and what you added is still to come")
+        y.update(work([], [], [card("d", "result", view: "r2", since: 12)], q: ["d": 1]), now: 12); ok(y.status(2) == .done && y.status(1) == .queued, "then the second")
+        y.update(work([], [], [card("d", "result", view: "r3", since: 15)]), now: 15); ok(y.status(1) == .done && y.thread(1).filter { $0.card?.kind == "result" }.count == 2, "then what you added")
+        // in a thread your voice is only for what's in it, and not for what only just came
+        var v = DeskThread(); let v1 = v.add(.me("job", to: "d"), now: 1); v.begin(v1, "Job", sid: "d", now: 1)
+        v.update(work(["d"], [card("other", "approval", print: "p", since: 2)]), now: 2)
+        ok(v.about(5)?.card?.sid == "other" && v.about(5, inside: v1) == nil && v.toRead(talking: true, inside: v1) == nil, "another chat's permission isn't what a yes in this thread is for")
+        v.update(work([], [card("other", "approval", print: "p", since: 2), card("d", "approval", print: "q", since: 6)]), now: 6)
+        ok(v.about(6.2, inside: v1) == nil && v.about(7, inside: v1)?.card?.sid == "d", "its own is, a moment after it came")
+        let nj = DeskThread.Job(title: "n", sid: nil, tty: "t1", asked: 100)
+        ok(nj.isIt(tty: "t1", started: 101, now: 110) && !nj.isIt(tty: "t1", started: 40, now: 110) && !nj.isIt(tty: "t1", started: 500, now: 505) && !nj.isIt(tty: "t1", started: nil, now: 110) && !nj.isIt(tty: "t2", started: 101, now: 110), "a new chat is only the one that began just after you asked")
+        // by hand, across openings, and a chat that brings nothing
+        t.mark(b1, done: false, now: 50); ok(t.status(b1) == .working, "you can say it isn't done"); t.mark(b1, done: true, now: 51); ok(t.status(b1) == .done, "or that it is")
+        var o = DeskThread(); let o1 = o.add(.me("build it", to: "d"), now: 1); o.begin(o1, "Build", sid: "d", now: 1); o.add(.hailback("hi"), now: 1)
+        var n2 = DeskThread(finished: [card("d", "result", since: 5), card("e", "result", since: 5)], opened: 9, from: o); n2.update(work([], [], [card("d", "result", since: 5), card("e", "result", since: 5)]), now: 9)
+        ok(n2.timeline.count == 1 && n2.status(o1) == .done, "opened again: only tasks not done are kept, with what came of them meanwhile")
+        ok(DeskThread(from: n2).entries.isEmpty && DeskThread(kept: o.kept).status(1) == .working, "a done one is gone next time; one that isn't outlives a restart")
+        o.update(work(["d"]), now: 60); ok(o.quiet(60).isEmpty, "busy isn't quiet"); o.update(work(), now: 61); ok(o.quiet(61).map(\.id) == [o1], "answered elsewhere: noticed")
+        ok(DeskThread.work("yes do it") == nil && DeskThread.work("fix the header on pricing") != nil, "a word or three isn't work")
+
+        }
+
+        // heard twice: Whisper's words, unless they can't be the same sentence
+        let hv = HeardTwice.better
+        ok(hv("ask the hell back chat about netify", "Ask the Hailback chat about Netlify.") == "Ask the Hailback chat about Netlify.", "Whisper's words are used")
+        ok(hv("yes", "Yes, thank you for watching.") == "yes" && !HeardTwice.worthIt("stop it") && hv("send it to docs", nil) == "send it to docs", "not for one or two words, nor without an answer")
+        ok(hv("fix the header now", "Thank you.") == "fix the header now" && hv("open the shop", "Open the shop and then tell me everything about all of the others too") == "open the shop", "nor when it's much shorter or longer")
+        ok(hv("no don't send that one", "Now do send that one.") == "no don't send that one", "a no that was heard is never lost")
+        for (l, w) in [("end all of them except the docs chat", "End all of them and the docs chat."), ("deploy it but only after the tests", "Deploy it after the tests."), ("no do not send it now", "No, do send it now."),
+                       ("dont delete the old folder", "Delete the old folder."), ("the shop chat can proceed", "Approve the shop chat, yes.")] { ok(hv(l, w) == l, "kept as heard: \(l)") }
+        ok(hv("don't send it to netify", "Do not send it to Netlify.") == "Do not send it to Netlify." && hv("i can't open the hell back app", "I cannot open the Hailback app.") == "I cannot open the Hailback app.", "another spelling of the same no is fine")
+
         // what happens with what Hailback made of your words
         func nx(_ confirm: String = "", trust: Bool = true, wait: Double? = 0, path: String = "api/voice/send", sid: String = "b") -> DeskThread.Next { t2.next(confirm: confirm, trust: trust, wait: wait, say: "Sending.", text: "", path: path, sid: sid) }
         ok(nx() == .now && nx(wait: nil) == .now && nx(wait: 1.5) == .soon(3) && nx(wait: 14) == .soon(5), "clear: at once; a guess: a few seconds to stop it")

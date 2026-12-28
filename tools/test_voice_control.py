@@ -685,6 +685,14 @@ assert v.meant("end", "No worries, for now we can exit and close this chat") and
 _o = v.decide("open the shop and see what is pending", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"It asks about the footer."}')
 assert _o["do"] == "open" and _o["say"] == "It asks about the footer." and _o["sid"] == A
 
+# work gets a name, an answer doesn't; your yes to a question keeps it
+_t = lambda a, asked=None, heard="tell storefront to fix the header": v.decide(heard, None, [shop], asked, lambda p: json.dumps({"do": "send", "chat": "c1", "text": "fix the header", **a}), trust=True)
+assert _t({"task": "Fix the header"})["task"] == "Fix the header" and _t({})["task"] == "" and _t({"task": 5})["task"] == ""
+assert "task" not in v.decide("open it", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"","task":"x"}')
+_q = {**_t({"task": "Fix the header"}), "confirm": "Send it?"}
+assert v.decide("yes", None, [shop], _q, None)["task"] == "Fix the header"
+print("tasks: ok")
+
 # you spoke before it went: it knows that, passes on the words with the correction, and never says it was done
 _main = {"do": "main", "sid": None, "say": "Passing it to the main chat.", "confirm": "Passing it to the main chat.", "halted": True, "post": {"path": "api/voice/main", "body": {"text": "The hearing hotel is down"}}}
 _seen = []

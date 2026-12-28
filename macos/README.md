@@ -98,6 +98,7 @@ the card itself and it stays where you leave it (double-click its title: back be
 - **Speak into the box:** the microphone there writes your words into the draft as you talk. Correct them, or press it again to
   add more; only Enter sends. It stops by itself after 8 quiet seconds.
 - **Select several messages** by dragging over them (or Shift-click), then ⌘C. **Start a chat** by asking: "start a new chat in shop and fix the header".
+- **Tasks and threads.** Work you give a chat, typed or live, becomes a task with a status: in progress, queued, needs you, may be stuck, done. What its chat brings goes into its thread; open it to read on or reply there (Esc goes back). Click the status to mark it done or not; click a count in the top bar to see only those. Tasks that aren't done are still there when you open the Desk again.
 - **Talk live** with the **Live** button, **⌥\`** while the Desk is on screen, or the avatar's Talk button: a pause sends what you said; the conversation stays in the Desk. New
   messages are read out one at a time, without the chat's name (a command never is). "Later" goes to the next one; a permission
   needs "approve", or a click on Yes. With voice off, they are read only while replies are read aloud (⇧⌘L).

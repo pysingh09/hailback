@@ -10,6 +10,7 @@ enum Prefs {
     static let hotkeyOn = "hotkeyOn"
     static let menuBar = "showMenuBar"
     static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
+    static let deskTasks = "deskTasks"          // what you asked for on the Desk that isn't done yet
     static let desk = "desk"                    // the Desk window; off until you turn it on
     static let voiceControl = "voiceControl"    // hold ⌥` to talk; off until you turn it on
     static let voiceTalk = "voiceTalk"          // the microphone opens again after each answer
