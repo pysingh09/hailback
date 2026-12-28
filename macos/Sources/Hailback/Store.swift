@@ -6,7 +6,9 @@ import UserNotifications
 @MainActor
 final class Store: ObservableObject {
     @Published var sessions: [Session] = []
-    @Published var selected: String?
+    @Published var selected: String? { didSet { if selected != nil { deskOpen = false } } }
+    @Published var deskOpen = false     // the Desk's tab is the open one; no chat is, then
+    func openDesk() { guard UserDefaults.standard.bool(forKey: Prefs.desk) else { return }; selected = nil; deskOpen = true }
     @Published var error: String?
     @Published var status = ""
     @Published var showSearch = false   // search across chats (⌘F)
@@ -111,10 +113,11 @@ final class Store: ObservableObject {
         else { status = waitingQueue.isEmpty ? "Nothing is waiting on you" : "This is the only chat waiting on you" }
     }
 
-    /// ⇧⌘] / ⇧⌘[: the next or previous tab, wrapping around.
+    /// ⇧⌘] / ⇧⌘[: the next or previous tab, wrapping around; the Desk's is the first.
     func selectTab(_ step: Int) {
         let t = tabs
         guard !t.isEmpty else { return }
+        if UserDefaults.standard.bool(forKey: Prefs.desk), selected == (step > 0 ? t.last : t.first)?.id { openDesk(); return }
         let i = t.firstIndex { $0.id == selected } ?? (step > 0 ? -1 : 0)
         selected = t[((i + step) % t.count + t.count) % t.count].id
     }
@@ -226,7 +229,7 @@ final class Store: ObservableObject {
             VoiceControl.shared.look()  // no redraw when nothing changed
                 if error != nil { error = nil }
                 trackWaiting()
-                if first && selected == nil && starting == nil {  // just opened: show the chat at the top of the list
+                if first && selected == nil && starting == nil && !deskOpen {  // just opened: show the chat at the top of the list
                     selected = (needsYou + working + idle).first?.id
                 }
                 notifyNew()
@@ -292,6 +295,7 @@ final class Store: ObservableObject {
         c.title = s.title
         c.subtitle = s.folder
         c.body = body
+        c.threadIdentifier = s.id  // Notification Center stacks one chat's together
         c.sound = quiet || sound.isEmpty ? nil : UNNotificationSound(named: UNNotificationSoundName(sound))
         c.interruptionLevel = quiet ? .passive : .active
         c.userInfo = ["sid": s.id, "tty": s.tty ?? "", "print": s.pending_print ?? ""]

@@ -139,6 +139,22 @@ import Foundation
         ok(n2.timeline.count == 1 && n2.status(o1) == .done, "opened again: only tasks not done are kept, with what came of them meanwhile")
         ok(DeskThread(from: n2).entries.isEmpty && DeskThread(kept: o.kept).status(1) == .working, "a done one is gone next time; one that isn't outlives a restart")
         o.update(work(["d"]), now: 60); ok(o.quiet(60).isEmpty, "busy isn't quiet"); o.update(work(), now: 61); ok(o.quiet(61).map(\.id) == [o1], "answered elsewhere: noticed")
+        // one place for each chat: news never starts another thread
+        var h = DeskThread(); h.update(work([], [card("d", "approval", print: "p1", since: 1), card("e", "question", since: 2)]), now: 2)
+        h.update(work([], [card("d", "approval", print: "p2", since: 3), card("e", "question", since: 2)]), now: 3)
+        h.update(work([], [card("e", "question", since: 2)], [card("d", "result", view: "r", since: 5)]), now: 5)
+        ok(h.timeline.map(\.chat) == ["e", "d"] && h.thread(1).count == 2 && h.newest(1)?.card?.view == "r" && h.status(1) == nil, "three from one chat without a task: one row, its newest shown, no status")
+        ok(h.about(9, inside: 1)?.card?.sid == "d" && h.about(9, inside: 2)?.id == 2 && h.toRead(talking: true, inside: 2)?.id == 2, "in its thread, the first message counts too")
+        let h1 = h.add(.me("now fix the footer too", to: "d"), root: 1, now: 10); h.follow([h1], 1, now: 10); h.promote(1, "Fix the footer", by: h1, sid: "d", now: 10)
+        h.update(work(["d"], [card("e", "question", since: 2)]), now: 11); ok(h.status(1) == .working && h.timeline.count == 2, "answered with work: that thread is the task")
+        h.update(work([], [card("e", "question", since: 2)], [card("d", "result", view: "r2", since: 15)]), now: 15); ok(h.status(1) == .done && h.thread(1).last?.card?.view == "r2" && h.timeline.count == 2, "and its result comes there")
+        h.mark(1, done: true, now: 16); h.update(work([], [], [card("d", "result", view: "r3", since: 17)]), now: 17); ok(h.status(1) == .done && h.thread(1).last?.card?.view == "r3", "more after you marked it done: same thread, still done")
+        h.update(work([], [card("d", "approval", print: "p9", since: 18)]), now: 18); ok(h.status(1) == .needs && h.timeline.count == 2, "it asks after all: same thread, needs you")
+        ok(h.kept.map(\.text) == ["now fix the footer too"] && DeskThread(from: h).entries.contains { $0.id == h1 }, "such a task is kept as well, by your words")
+        var g = DeskThread(); let g1 = g.add(.me("how far is it?", to: "d"), now: 1); g.talk(g1, "d"); ok(g.home("d") == g1, "a question isn't a task")
+        g.update(work([], [], [card("d", "result", since: 4)]), now: 4); ok(g.timeline.count == 1 && g.thread(g1).count == 1 && g.status(g1) == nil, "but its answer comes under it")
+        var m = DeskThread(); for i in 1...260 { m.update(work([], [], [card("d", "result", view: "\(i)", since: Double(i))]), now: Double(i)) }
+        ok(m.timeline.count == 1 && m.entries.count == DeskThread.most && m.newest(1)?.card?.view == "260", "a long one loses its oldest, never the row")
         ok(DeskThread.work("yes do it") == nil && DeskThread.work("fix the header on pricing") != nil, "a word or three isn't work")
 
         }
