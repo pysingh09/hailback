@@ -173,6 +173,13 @@ Later that day: the card can be moved and resized, and typed words go through "H
 instead of straight to the card's chat. A plain yes, no or named choice still goes to the card without Claude. Words for the
 card's chat are sent as typed, words for another chat ask first, and a permission still takes only a clear yes or no.
 
+## Change after more use (2026-12-28)
+
+The owner found one card at a time flat, and asked for a chat like ChatGPT's: everything new comes in as a message, answers stay
+visible, and it starts empty each time it opens. This replaces "One card", "Later", "Got it" and "Above the card" in this document.
+What still waits when you open it is brought in, because hiding an open permission would be worse than showing it. With more than
+one chat waiting, a typed yes needs **Reply** or a button. Chats' names are no longer read aloud (the owner's request).
+
 ## Testing
 - `tools/test_desk.py` (made-up chats, fake Claude): order, grouping, Later, stuck, a card whose chat changed before a click, typed
   and spoken yes, a reply that mentions another chat's name, a failed summary, a very long answer, chat text that gives orders.

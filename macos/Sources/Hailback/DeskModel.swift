@@ -179,6 +179,22 @@ struct DeskThread {
         if let all = c.request?.choices, !all.isEmpty { return choice(t, in: all) != nil }
         return yesNo(t) != nil
     }
+    enum Route: Equatable { case confirm(Bool), entry(Entry), free, refuse(String) }
+    /// What typed words answer. Never a guess: a yes counts only for something that was there when you began to type (`meant`),
+    /// and after Reply only for the very message you pressed it on (`replied`).
+    func route(_ t: String, to sid: String?, meant: Set<Int>, replied: Int?, asking: Bool) -> Route {
+        func check(_ e: Entry) -> Route {
+            if let replied, replied != e.id { return .refuse("That chat has moved on since you pressed Reply. Nothing was sent.") }
+            return meant.contains(e.id) ? .entry(e) : .refuse("This came in while you were typing, so nothing was sent. Answer again if you mean it.")
+        }
+        if let sid { return waiting.last { $0.card?.sid == sid }.map(check) ?? .free }
+        if let yes = Self.yesNo(t) {
+            if asking { return waiting.isEmpty ? .confirm(yes) : .refuse("I asked you something, and a chat is waiting too. Use the buttons, so it's clear which one you mean.") }
+            if waiting.count > 1 { return .refuse("More than one chat is waiting. Use the buttons, or press Reply under the one you mean.") }
+        }
+        if !asking, let e = only, Self.answers(t, e) { return check(e) }
+        return .free
+    }
     /// "docs: fix the header" is for the docs chat: its name, or whole words of it that no other chat has.
     static func addressed(_ t: String, _ chats: [DeskChat]) -> (sid: String, text: String)? {
         guard let colon = t.firstIndex(of: ":") else { return nil }

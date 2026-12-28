@@ -84,22 +84,23 @@ Hailback doesn't come forward. Open it with the avatar's tray button, the menu b
 the same button closes it and the keyboard goes back to your app. Drag the avatar and it follows, or drag
 the card itself and it stays where you leave it (double-click its title: back beside the avatar). Drag its free edges or corner to change its size (remembered); double-click there for the usual size.
 
-- **One card at a time**: an approval, a question, a chat that may be stuck, or everything that finished. A card never changes
-  under your hand; what comes after it is in the line at the bottom. **Later** puts it at the back.
+- **It works like a chat.** Approvals, questions, chats that may be stuck and finished work come in as messages, and your answers
+  stay between them. **Each time you open it, it starts empty**: only what still waits for you is brought in. Closing it clears it.
 - **Finished chats** show what came out in a sentence or two, written by Claude (Sonnet, on your plan, once per answer, and only
-  while the Desk is open). **Show what it said** has the full answer.
+  while the Desk is open). **Show all it said** has the full answer.
 - **Approvals are never summed up**: the card shows the exact command or file edit. If it can't show all of it, it offers
   **Open Chat** instead of Yes.
-- **Type** to answer the card. Enter only sends your words; a permission needs a clear yes or no. Start with a chat's name
-  (`docs: fix the header`) or use the **To** menu for another chat. **Hailback decides** is the default: a plain yes, no or
-  choice goes to the card at once, other words for that chat go there as you typed them, and for any other chat it asks first.
-- **Talk** with the microphone in the box, or **⌥\`** while the Desk is on screen: your words go with the card you see, and the
-  conversation stays in the Desk. New cards are read out (a command never is). "Later" and "got it" work too; a permission
-  needs "approve", or a click on Yes. With voice off, cards are read only while replies are read aloud (⇧⌘L).
-- An answer counts only for the card you saw: if that chat has moved on, nothing is sent and the new card is shown.
-- `~/.config/hailback/desk-use.jsonl` counts cards shown, answered and opened (time and kind only, on this Mac).
+- **Type** to answer or ask. Enter only sends your words; a permission needs a clear yes or no. Press **Reply** under a message,
+  use the **To** menu, or start with a chat's name (`docs: fix the header`) to choose the chat. Otherwise **Hailback decides**: a
+  plain yes, no or choice goes to the one chat that's waiting; with more than one waiting it asks which; for other words it
+  works out the chat and asks first.
+- **Talk** with the microphone in the box, or **⌥\`** while the Desk is on screen; the conversation stays in the Desk. New
+  messages are read out one at a time, without the chat's name (a command never is). "Later" goes to the next one; a permission
+  needs "approve", or a click on Yes. With voice off, they are read only while replies are read aloud (⇧⌘L).
+- An answer counts only for the message you saw: if that chat has moved on, nothing is sent and its new message comes in.
+- `~/.config/hailback/desk-use.jsonl` counts messages shown, answered and opened (time and kind only, on this Mac).
 
-`tools/test_desk_mac.sh` checks the card order and what typed words mean.
+`tools/test_desk_mac.sh` checks the conversation and what typed words mean.
 
 ## Avatar
 

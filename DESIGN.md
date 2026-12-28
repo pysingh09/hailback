@@ -57,11 +57,14 @@ Use the names, not raw colours in views.
 - Voice History is a plain list split by hairlines, with its buttons in a bar at the bottom.
 
 ## Desk
-- A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app; never a window of its own. One card, one box to type in at the bottom. Avatar off: it's drawn on the card. Never a list of chats or a chat history.
-- A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**.
-- One main button per card. Text that isn't a summary says so. The last exchange is one `muted` line above the card.
-- The microphone in the box is red while it's open. In a conversation the avatar here is the speaker, and there is no voice panel.
-- Buttons of a new card wait 0.6 seconds, so a click meant for the card before does nothing.
+- A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app; never a window of its own. Avatar off: it's drawn on the card.
+- It works like a chat app: newest at the bottom, it follows along unless you scrolled up (then a round arrow button brings you back). It starts empty each time it opens; only what still waits for you is carried in.
+- What a chat brings is plain text on the left under its name, state dot and time. Your words are on the right in a `raised` bubble (18 corner) with where they went under it. A failure is said there, in `bad`.
+- Answered or outdated messages stay, without buttons, with a `muted` line saying how they ended.
+- The box at the bottom has a 20 corner: words on top, under them **To**, the microphone and a round Send. Under it how many wait and work.
+- A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**. Text that isn't a summary says so.
+- One main button per message. The microphone in the box is red while it's open. In a conversation the avatar here is the speaker, and there is no voice panel.
+- After something comes in, buttons wait 0.6 seconds, so a click meant for what was there before does nothing.
 
 ## Avatar
 A small friendly face, never a glowing-eyed orb: round dark eyes with a catch-light, soft cheeks, a small mouth, gentle lids.
