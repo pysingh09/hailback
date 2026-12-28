@@ -124,6 +124,14 @@ import Foundation
         ok(y.thread(1).last?.card != nil && y.status(1) == .queued && y.status(2) == .queued, "its answer is in its thread, and what you added is still to come")
         y.update(work([], [], [card("d", "result", view: "r2", since: 12)], q: ["d": 1]), now: 12); ok(y.status(2) == .done && y.status(1) == .queued, "then the second")
         y.update(work([], [], [card("d", "result", view: "r3", since: 15)]), now: 15); ok(y.status(1) == .done && y.thread(1).filter { $0.card?.kind == "result" }.count == 2, "then what you added")
+        // in a thread your voice is only for what's in it, and not for what only just came
+        var v = DeskThread(); let v1 = v.add(.me("job", to: "d"), now: 1); v.begin(v1, "Job", sid: "d", now: 1)
+        v.update(work(["d"], [card("other", "approval", print: "p", since: 2)]), now: 2)
+        ok(v.about(5)?.card?.sid == "other" && v.about(5, inside: v1) == nil && v.toRead(talking: true, inside: v1) == nil, "another chat's permission isn't what a yes in this thread is for")
+        v.update(work([], [card("other", "approval", print: "p", since: 2), card("d", "approval", print: "q", since: 6)]), now: 6)
+        ok(v.about(6.2, inside: v1) == nil && v.about(7, inside: v1)?.card?.sid == "d", "its own is, a moment after it came")
+        let nj = DeskThread.Job(title: "n", sid: nil, tty: "t1", asked: 100)
+        ok(nj.isIt(tty: "t1", started: 101, now: 110) && !nj.isIt(tty: "t1", started: 40, now: 110) && !nj.isIt(tty: "t1", started: 500, now: 505) && !nj.isIt(tty: "t1", started: nil, now: 110) && !nj.isIt(tty: "t2", started: 101, now: 110), "a new chat is only the one that began just after you asked")
         // by hand, across openings, and a chat that brings nothing
         t.mark(b1, done: false, now: 50); ok(t.status(b1) == .working, "you can say it isn't done"); t.mark(b1, done: true, now: 51); ok(t.status(b1) == .done, "or that it is")
         var o = DeskThread(); let o1 = o.add(.me("build it", to: "d"), now: 1); o.begin(o1, "Build", sid: "d", now: 1); o.add(.hailback("hi"), now: 1)

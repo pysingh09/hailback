@@ -27,6 +27,7 @@ final class VoiceControl: ObservableObject {
         var own: (String) -> String?                 // "later", "got it": the Desk does those itself, and says this
         var done: (_ heard: String, _ said: String, _ sid: String?, _ job: Job?) -> Void
         var later: () -> Void
+        var open: () -> String? = { nil }            // in a thread: its chat ("" while that starts). A permission of another chat can't be answered there
         var round: (_ heard: String, _ said: String) -> Void = { _, _ in }  // an exchange is over: it stays as messages
     }
     var desk: DeskLink?
@@ -398,7 +399,7 @@ final class VoiceControl: ObservableObject {
                                        "said": reads.filter { Date().timeIntervalSince($0.at) < 300 }.map { ["sid": $0.sid, "text": String($0.text.suffix(500))] },
                                        "earlier": rounds.map { ["me": String($0.me.prefix(300)), "it": String($0.it.prefix(300))] }]
             if let asked { body["asked"] = asked }
-            if atDesk { body["open"] = ""; if let c = deskCard { body["card"] = c } }
+            if atDesk { body["open"] = desk?.open() ?? ""; if let c = deskCard { body["card"] = c } }
             guard let d = try? await HailbackAPI.shared.post("api/voice/decide", body) else {
                 if me == turn { talking = false; say("Hailback's server didn't answer. Nothing was done.") }
                 return
@@ -479,6 +480,7 @@ final class VoiceControl: ObservableObject {
         guard let p = d["post"] as? [String: Any], let path = p["path"] as? String, var body = p["body"] as? [String: Any] else { note("Nothing to do"); return }
         doing += 1; defer { doing -= 1; next() }
         let words = heard  // you may be saying something else by the time it's done
+        if atDesk, Self.risky.contains(path), let here = desk?.open(), here != body["sid"] as? String { outcome("cancelled"); if me == turn { say("That permission is for another chat, not this thread. I did nothing.") }; return }
         if path == "api/voice/end-many" { note("Ending them…") }
         if path.hasPrefix("api/voice/") { body["keep"] = Self.keep }
         let r = try? await HailbackAPI.shared.post(path, body)

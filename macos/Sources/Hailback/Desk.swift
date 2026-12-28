@@ -43,6 +43,7 @@ final class Desk: ObservableObject {
         spot = (UserDefaults.standard.array(forKey: Prefs.deskSpot) as? [Double]).flatMap(DeskSpot.init(saved:))
         VoiceControl.shared.desk = .init(front: { Desk.inFront }, card: { [weak self] in self?.spokenCard }, own: { [weak self] in self?.own($0) },
                                          done: { [weak self] in self?.spoken($0, $1, $2, $3) }, later: { [weak self] in self?.later() },
+                                         open: { [weak self] in guard let self, let i = self.inside else { return nil }; return self.thread.entry(i)?.job?.sid ?? "" },
                                          round: { [weak self] in guard let self else { return }; self.add(.me($0, to: "")); self.add(.hailback($1)) })
     }
     func toggle() { if panel?.isVisible == true { close() } else { open() } }
@@ -182,7 +183,7 @@ final class Desk: ObservableObject {
                 var n = try await HailbackAPI.shared.desk()
                 guard mine == round else { asked = 0; return }  // closed and opened again meanwhile
                 if !loaded { thread = DeskThread(finished: n.finished, opened: opened, from: thread) }
-                for e in thread.entries { if let tty = e.job?.tty, let s = store?.sessions.first(where: { $0.tty == tty }) { thread.found(e.id, sid: s.id) } }
+                for e in thread.entries { if let j = e.job, j.tty != nil, let s = store?.sessions.first(where: { $0.isClaude && $0.starting != true && j.isIt(tty: $0.tty, started: $0.started, now: now) }) { thread.found(e.id, sid: s.id) } }
                 // one "seen" for the whole app: a finished chat you've opened isn't news here
                 if let s = store { n.finished.removeAll { c in s.sessions.contains { $0.id == c.sid && !s.finishedUnseen($0) } } }
                 if n != thread.news || !loaded {
@@ -277,7 +278,7 @@ final class Desk: ObservableObject {
 
     private var spokenCard: [String: Any]? { Self.about(aboutNow) }
     /// In a thread your words are about its chat.
-    private var aboutNow: DeskThread.Entry? { inside.flatMap { thread.thread($0).last { $0.card != nil } } ?? thread.about(now) }
+    private var aboutNow: DeskThread.Entry? { thread.about(now, inside: inside) }
     private static func about(_ e: DeskThread.Entry?) -> [String: Any]? {
         guard let c = e?.card else { return nil }
         return ["sid": c.sid, "view": c.view, "print": c.print, "say": [c.say, c.yes.isEmpty ? c.ask : c.yes].joined(separator: " "), "kind": c.kind]
@@ -286,13 +287,13 @@ final class Desk: ObservableObject {
     private func readAloud() {
         let v = VoiceControl.shared, talk = v.atDesk && v.talking
         guard Desk.inFront, talk || UserDefaults.standard.bool(forKey: Prefs.autoRead), !Prefs.inQuietHours() || talk else { return }
-        guard dictation.phase == .idle, let e = thread.toRead(talking: talk), !talk || v.canHear else { return }  // you're speaking, or it waits for your yes: after that
+        guard dictation.phase == .idle, let e = thread.toRead(talking: talk, inside: talk ? inside : nil), !talk || v.canHear else { return }  // you're speaking, or it waits for your yes: after that
         thread.wasRead(e.id)
         let t = DeskThread.aloud(e)
         if talk { if v.mainSaid(t, from: e.card?.sid) { Speaker.shared.enqueue(t, id: "voice") } } else { Speaker.shared.enqueue(t, id: "desk") }
     }
     private func own(_ t: String) -> String? {
-        switch DeskThread.own(t, thread.about(now)) {
+        switch DeskThread.own(t, aboutNow) {
         case .later?: later(); return "Okay, later."
         case .gotIt?: return "Okay."
         case .again?: thread.again(); return "Okay."
@@ -383,7 +384,7 @@ final class Desk: ObservableObject {
     }
     /// The message as it is now, if it still waits: what you clicked must be what you saw.
     private func live(_ e: DeskThread.Entry) -> DeskCard? { guard let n = thread.entry(e.id), n.waiting, n.card?.view == e.card?.view, n.card?.print == e.card?.print else { return nil }; return n.card }
-    func later() { DeskUse.note("later", thread.about(now)?.card?.kind); thread.putOff() }
+    func later() { let e = aboutNow; DeskUse.note("later", e?.card?.kind); thread.putOff(inside == nil ? nil : e?.id) }
     /// The next words you type go to that chat.
     func reply(_ e: DeskThread.Entry) { guard let c = e.card else { return }; if let r = e.root { if inside != r { enter(r) }; replied = e.id; return }; target = .chat(c.sid); replied = e.id }
     func openChat(_ c: DeskCard) { DeskUse.note("opened", c.kind); openChat(c.sid) }

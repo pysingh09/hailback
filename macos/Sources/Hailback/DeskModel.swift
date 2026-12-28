@@ -94,6 +94,8 @@ struct DeskThread {
         var asked: Double                              // when you gave it, or took it up again after it was done
         var touched = 0.0                              // when you last did something about it
         var open = true, marked = false                // marked: you said it's done
+        /// Is this the chat that was started for it? Another one may use the same terminal later: it must have begun just after you asked.
+        func isIt(tty t: String?, started: Double?, now: Double) -> Bool { open && sid == nil && tty != nil && t == tty && now - asked < 180 && (started ?? 0) >= asked - 5 && (started ?? 0) < asked + 60 }
     }
     enum Status: CaseIterable { case needs, stuck, working, queued, done }
     static let settle = 0.6  // seconds after something comes in before buttons work: the click was meant for what was there before
@@ -211,7 +213,7 @@ struct DeskThread {
     }
     struct Kept: Codable, Equatable { let text: String, to: String, job: Job }
     /// The tasks that aren't done, for when the app starts again.
-    var kept: [Kept] { entries.compactMap { e in guard let j = e.job, status(e.id) != .done, case .me(let t, let to) = e.what else { return nil }; return Kept(text: t, to: to, job: j) } }
+    var kept: [Kept] { entries.compactMap { e in guard let j = e.job, j.sid != nil, status(e.id) != .done, case .me(let t, let to) = e.what else { return nil }; return Kept(text: t, to: to, job: j) } }
     init(kept: [Kept]) { for k in kept { add(.me(k.text, to: k.to), now: k.job.asked); entries[entries.count - 1].job = k.job; entries[entries.count - 1].words = true } }
 
     mutating func update(_ n: DeskNews, now: Double) {
@@ -297,23 +299,31 @@ struct DeskThread {
 
     /// What is read out next. In a conversation one that waits for you is talked about until you answer it or say later,
     /// so your "yes" can't be for another. A summary that isn't there yet is waited for.
-    func toRead(talking: Bool) -> Entry? {
+    /// `inside`: only what's in that thread, the rest isn't on the screen.
+    func toRead(talking: Bool, inside: Int? = nil) -> Entry? {
         if talking, let f = entry(focus), f.waiting, f.read { return nil }
-        return entries.first { e in !e.read && e.card != nil && e.over.isEmpty && e.card?.summary != "making" }
+        return entries.first { e in (inside == nil || e.root == inside) && !e.read && e.card != nil && e.over.isEmpty && e.card?.summary != "making" }
     }
     mutating func wasRead(_ id: Int) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[i].read = true; focus = entries[i].waiting ? id : nil
     }
     /// What spoken words are about: the one read out, or the only one there is.
-    func about(_ now: Double) -> Entry? {
+    /// In a thread only ever a card that's in it.
+    func about(_ now: Double, inside: Int? = nil) -> Entry? {
         guard ready(now) else { return nil }  // it only just came: your words were for the one before
+        if let inside {
+            let here = thread(inside)
+            if let f = entry(focus), f.waiting, f.root == inside { return f }
+            let w = here.filter(\.waiting)
+            return w.isEmpty ? here.last { $0.card != nil } : w.count == 1 && !later.contains(w[0].id) ? w[0] : nil
+        }
         if let f = entry(focus), f.waiting { return f }
         if !waiting.isEmpty { return only.flatMap { later.contains($0.id) ? nil : $0 } }
         // also when that chat has gone on since: the server is told what you saw, and decides what can still be done with your words
         return entries.last { if case .finished = $0.what { return true }; return false }
     }
-    mutating func putOff() { if let f = focus ?? only?.id { later.insert(f) }; focus = nil }
+    mutating func putOff(_ id: Int? = nil) { if let f = id ?? focus ?? only?.id { later.insert(f) }; focus = nil }
     mutating func again() { if let id = focus ?? entries.last(where: { $0.card != nil && $0.read && $0.over.isEmpty })?.id, let i = entries.firstIndex(where: { $0.id == id }) { entries[i].read = false } }
 
     // MARK: what is said

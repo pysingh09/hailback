@@ -157,8 +157,8 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         }
         if part == nil || part == 5 {
             var front = true, card: [String: Any]? = ["sid": "a", "view": "v1", "print": "", "kind": "question"], own: [String] = [], done: [String?] = [], went = 0
-            var said: [String] = []
-            v.desk = .init(front: { front }, card: { card }, own: { own.append($0); return $0 == "later" ? "Okay, later." : nil }, done: { h, s, sid, job in done.append(sid) }, later: { went += 1 }, round: { said.append($0 + " > " + $1) })
+            var said: [String] = [], thread: String?
+            v.desk = .init(front: { front }, card: { card }, own: { own.append($0); return $0 == "later" ? "Okay, later." : nil }, done: { h, s, sid, job in done.append(sid) }, later: { went += 1 }, open: { thread }, round: { said.append($0 + " > " + $1) })
             func sent(_ i: Int) -> [String: Any]? { api.asked.count > i ? api.asked[i]["card"] as? [String: Any] : nil }
             fresh(["tell it to go"]); api.answers["tell it to go"] = ["do": "send", "say": "Sending.", "wait": 0.0, "post": ["path": "api/voice/send", "body": ["sid": "a", "text": "x"]]]
             await tap(); await until { !done.isEmpty }
@@ -170,6 +170,9 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
             api.answers["approve"] = ["do": "approve", "confirm": "Run ls?", "sid": "z", "post": ["path": "api/voice/answer", "body": ["sid": "z"]]]
             fresh(["approve", ""]); await tap(); await until { v.message.contains("isn't on the Desk") }
             check(!v.canAnswer && api.did.isEmpty, "a permission that isn't on the card can't be approved")
+            let usual = api.answers["approve"]; thread = "a"; card = nil; api.answers["approve"] = ["do": "approve", "confirm": "", "say": "Allowing.", "trust": true, "wait": 0.0, "sid": "z", "post": ["path": "api/voice/answer", "body": ["sid": "z"]]]
+            fresh(["approve", ""]); await tap(); await until { !api.asked.isEmpty && (v.message.contains("another chat") || v.message.contains("isn't on the Desk") || !api.did.isEmpty) }
+            check(api.did.isEmpty && api.asked.first?["open"] as? String == "a", "in a thread another chat's permission is never answered: \(v.message)"); thread = nil; api.answers["approve"] = usual
             card = nil; fresh(["one two three four"]); await tap(); await until { v.spoke }; card = ["sid": "b", "view": "v9", "print": "", "kind": "approval"]; await until { !api.asked.isEmpty }
             check(!api.asked.isEmpty && sent(0) == nil, "nothing was there when you began: a card that comes later isn't what you meant")
             card = nil; fresh(["tell it to go", ""]); await tap(); await until { v.canAnswer }
