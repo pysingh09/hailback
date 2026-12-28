@@ -85,6 +85,8 @@ struct DeskThread {
             if let i = entries.lastIndex(where: { if case .waits(let o) = $0.what { return Self.stamp(o) == Self.stamp(c) }; return false }) {
                 if entries[i].what != .waits(c) { entries[i].what = .waits(c) }  // its summary came
                 if !entries[i].over.isEmpty { entries[i].over = ""; moved = now }
+            } else if let i = entries.lastIndex(where: { if case .finished(let o) = $0.what { return Self.stamp(o) == Self.stamp(c) }; return false }) {
+                entries[i].what = .waits(c); entries[i].over = ""; entries[i].read = false; moved = now  // listed as finished until its summary said it asks something
             } else { new.append(.waits(c)) }
         }
         let live = Set(n.cards.map(Self.stamp))
