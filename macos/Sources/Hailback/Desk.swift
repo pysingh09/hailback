@@ -537,6 +537,11 @@ final class Desk: ObservableObject {
                 case .ask(let q): asking = (add(.confirm(q)), id, d)
                 case .now: act(text, id, path, body, sid, then: sends ? "" : say, task: d["task"] as? String, into: d["thread"] as? Int)
                 case .soon(let wait):
+                    guard docked || floating else {  // you went to another tab meanwhile: you couldn't see it, nor stop it
+                        thread.sent(id, .failed("Not sent: you left the Desk before I could show you what I'd do. Your words are back in the box; press Enter to send them."))
+                        if draft.isEmpty { restore(text, (.anyone, nil)) }
+                        return
+                    }
                     let words = d["text"] as? String ?? "", g = add(.doing(say + (words.isEmpty || words == text ? "" : "\n“\(words)”")))
                     going = g; busy = true
                     try? await Task.sleep(for: .seconds(wait))
