@@ -210,14 +210,20 @@ struct DeskThread {
     }
     /// What to do with what Hailback made of your words. It asks only in real doubt, which the server says with `confirm`.
     enum Next: Equatable { case ask(String), now, soon(Double), refuse(String) }
-    func next(confirm: String, trust: Bool, wait: Double?, say: String, text: String, path: String, sid: String?) -> Next {
-        if ["api/voice/answer", "api/key", "api/screen-choose"].contains(path), !waiting.contains(where: { $0.card?.sid == sid && $0.card?.request?.whole == true }) {
+    func next(confirm: String, trust: Bool, wait: Double?, say: String, text: String, path: String, sid: String?, print: String = "") -> Next {
+        let presses = Self.presses.contains(path)
+        if presses, !shows(sid, print) {
             return .refuse("That permission isn't on the Desk, so nothing was done. Open the chat to answer it.")  // you can't see what it would run
         }
         if !confirm.isEmpty { return .ask(confirm) }
         guard trust else { return .ask((text.isEmpty ? "" : "“\(text)”: ") + say.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) + ". Go ahead?") }
         guard let wait, wait > 0 else { return .now }
-        return .soon(min(5, max(3, wait)))
+        return .soon(presses ? max(3, wait) : min(5, max(3, wait)))  // a permission keeps all the time the server gives you to stop it
+    }
+    static let presses: Set<String> = ["api/voice/answer", "api/key", "api/screen-choose"]  // these answer a permission or a choice
+    /// Is exactly this request in view, all of it? The same chat may be asking something else by now.
+    func shows(_ sid: String?, _ print: String) -> Bool {
+        !print.isEmpty && waiting.contains { $0.card?.sid == sid && $0.card?.print == print && $0.card?.request?.whole == true }
     }
     enum Route: Equatable { case confirm(Bool), entry(Entry), free, refuse(String) }
     /// What typed words answer. Never a guess: a yes counts only for something that was there when you began to type (`meant`),

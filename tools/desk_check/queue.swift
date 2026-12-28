@@ -87,6 +87,11 @@ import Foundation
         ok(nx() == .now && nx(wait: nil) == .now && nx(wait: 1.5) == .soon(3) && nx(wait: 14) == .soon(5), "clear: at once; a guess: a few seconds to stop it")
         ok(nx("Send it to b? It pays.") == .ask("Send it to b? It pays.") && nx(trust: false) == .ask("Sending. Go ahead?"), "real doubt asks, and so does everything without voice_trust")
         ok({ if case .refuse = nx(path: "api/voice/answer", sid: "zz") { return true }; return false }(), "never a permission you can't see")
+        var pr = DeskThread(); let rq = DeskCard(sid: "p", title: "p", view: "v", print: "p1", kind: "approval", say: "", ask: "", yes: "", summary: "ready", since: 0, request: .init(text: "ls", whole: true, choices: []))
+        pr.update(news([rq]), now: 1)
+        func px(_ print: String, _ wait: Double) -> DeskThread.Next { pr.next(confirm: "", trust: true, wait: wait, say: "Allowing.", text: "", path: "api/voice/answer", sid: "p", print: print) }
+        ok(px("p1", 12) == .soon(12), "a permission in view goes ahead, with all the time to stop it")
+        ok({ if case .refuse = px("p2", 12) { return true }; return false }() && !pr.shows("p", "") && !pr.shows("p", "p2"), "not another request of the same chat")
 
         for (t, w) in [("yes", true), ("Yes pls", true), ("go ahead.", true), ("OK", true), ("no", false), ("Don’t", false)] as [(String, Bool)] { ok(DeskThread.yesNo(t) == w, "\(t) is \(w)") }
         for t in ["yes but check it first", "yes?", "okay what does it do", "", "not yet", "yes no", "approve everything", "now"] { ok(DeskThread.yesNo(t) == nil, "\(t) isn't a plain yes or no") }

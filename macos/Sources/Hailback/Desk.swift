@@ -52,7 +52,8 @@ final class Desk: ObservableObject {
         start()
     }
     /// The keyboard goes back to the app you were in.
-    func close() { halt(); seen(all: true); pause(); panel?.orderOut(nil) }
+    /// Whatever was still being worked out is dropped with it (`round`): nothing happens after you closed the Desk.
+    func close() { halt(); round += 1; asking = nil; busy = false; seen(all: true); pause(); panel?.orderOut(nil) }
     /// An empty page: what was said before is gone.
     private func fresh() {
         thread = DeskThread(); rescuing = []; marked = []; loaded = false; asking = nil; if going != nil { going = nil; busy = false }; whole = [:]; target = .anyone; draft = ""; trouble = ""; round += 1; opened = now; asked = 0
@@ -391,7 +392,7 @@ final class Desk: ObservableObject {
                 }
                 guard let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { add(.note("I couldn't do that. Nothing was sent.")); return }
                 let sid = body["sid"] as? String ?? d["sid"] as? String, sends = path == "api/voice/send"
-                switch thread.next(confirm: confirm, trust: d["trust"] as? Bool == true, wait: d["wait"] as? Double, say: say, text: d["text"] as? String ?? "", path: path, sid: sid) {
+                switch thread.next(confirm: confirm, trust: d["trust"] as? Bool == true, wait: d["wait"] as? Double, say: say, text: d["text"] as? String ?? "", path: path, sid: sid, print: d["shown"] as? String ?? "") {
                 case .refuse(let why): add(.note(why))
                 case .ask(let q): asking = (add(.confirm(q)), d)
                 case .now: act(text, id, path, body, sid, then: sends ? "" : say)
@@ -401,6 +402,7 @@ final class Desk: ObservableObject {
                     try? await Task.sleep(for: .seconds(wait))
                     guard mine == round, going == g else { return }  // you stopped it, or closed the Desk
                     going = nil; busy = false
+                    guard !DeskThread.presses.contains(path) || thread.shows(sid, d["shown"] as? String ?? "") else { thread.done(g, "It asks something else now. Nothing was done."); return }
                     thread.done(g, "Doing it…"); act(text, id, path, body, sid, then: "", part: g)
                 }
                 return
@@ -426,6 +428,7 @@ final class Desk: ObservableObject {
         asking = nil
         thread.done(a.id, yes ? "You said yes" : "You said no")
         guard yes, let p = a.decision["post"] as? [String: Any], let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { return }
+        guard !DeskThread.presses.contains(path) || thread.shows(body["sid"] as? String, a.decision["shown"] as? String ?? "") else { add(.note("It asks something else now. Nothing was done.")); return }
         let to = path == "api/voice/send" ? body["sid"] as? String : nil
         run("Yes", to: to.map { name(.chat($0)) } ?? "", nil) { await Self.post(path, body) }
     }
