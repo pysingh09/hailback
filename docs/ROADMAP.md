@@ -12,7 +12,7 @@ voice adds those modules.
 
 | Module | What it does | Options (config) | Needs | Default |
 |---|---|---|---|---|
-| **core** | Finds sessions (`~/.claude/sessions`, transcripts) and works out their state (working / needs you / needs approval / idle). Provides the REST API and the web UI (chats, board, reader, session info) | none | Python 3.10+ stdlib only | on |
+| **core** | Finds sessions (`~/.claude/sessions`, transcripts) and works out their state (working / needs you / needs approval / idle). Provides the REST API and the web UI (chats, board, reader, session info) | none | Python 3.9+ stdlib only | on |
 | **terminal adapter** | Talks to the terminal app: list tabs, type text, press a menu key, focus, open, close | `terminal: macos-terminal` (today) · `iterm2` · `tmux` · `none` (read-only) | the terminal app | auto-detect |
 | **access** | How the UI is reached | `local` (127.0.0.1) · `lan` (key cookie) · `cloudflare` (Tunnel + Access JWT) · `tailscale` (serve + identity headers) | depends on mode | `local` |
 | **notifications** | Tells you when a chat needs you while you're away | providers `webpush` · `ntfy` · `none`, plus rules (away time, quiet hours, mute) | webpush: HTTPS + `cryptography` | `none` |

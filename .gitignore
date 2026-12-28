@@ -10,3 +10,5 @@ config.json
 *.pem
 *.aud
 .env
+# iPhone simulator builds
+ios/build-sim/

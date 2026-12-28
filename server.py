@@ -11,7 +11,7 @@ Data sources (read-only, nothing is written to any session):
 Run:  python3 server.py [port]     then open http://127.0.0.1:7788
 Stdlib only. Binds to 127.0.0.1.
 """
-import glob, json, os, re, secrets, signal, subprocess, sys, time
+import glob, json, os, re, secrets, signal, subprocess, sys, tempfile, threading, time
 from hashlib import sha256
 from ssl import SSLSocket
 import desk
@@ -32,6 +32,47 @@ PROJ_DIR = f"{HOME}/.claude/projects"
 ESC_DIR = f"{HOME}/.claude/escalations"
 ARGS = [a for a in sys.argv[1:] if not a.startswith("--")]
 TOKEN_FILE = f"{HOME}/.claude/dashboard-token"
+
+
+def write_private(path, data):
+    """Replace `path` with `data` (bytes) so it's never half-written or readable by other users: a private (0600)
+    temp file in the same folder, flushed to disk, then renamed over the old file in one step. Each writer gets
+    its own temp file, so two writers can't mix their bytes."""
+    folder = os.path.dirname(path) or "."
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=os.path.basename(path) + ".", suffix=".tmp", dir=folder)  # mode 0600
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.write(data)
+            f.flush()
+            os.fsync(f.fileno())
+        for attempt in range(20):
+            try:
+                os.replace(tmp, path)
+                break
+            except PermissionError:  # Windows: a reader has the file open for a moment; try again shortly
+                if os.name != "nt" or attempt == 19:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
+
+
+def write_private_json(path, obj, indent=None):
+    write_private(path, json.dumps(obj, indent=indent).encode("utf-8"))
+
+
+def make_private(path):
+    """Owner-only permissions on a file written before Hailback kept them private. No-op if it isn't there."""
+    try:
+        if os.name != "nt" and os.stat(path).st_mode & 0o077:
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
 
 
 def load_token():
@@ -190,6 +231,19 @@ def windows_action(name):
     return wrap
 
 
+# Typing into a tab, one sender at a time: the queue worker, a reply from the app, "Send now" and an answer from
+# a "needs your Mac" button can otherwise type into the same tab at once and mix their keystrokes. Re-entrant,
+# because send_text types its Enter with _type_in_tab.
+TYPING_ACTIONS = {"send_text", "_type_in_tab"}
+_tty_locks = {}
+_tty_locks_lock = threading.Lock()
+
+
+def tty_lock(tty):
+    with _tty_locks_lock:
+        return _tty_locks.setdefault(tty, threading.RLock())
+
+
 def terminal_action(fallback):
     """Mark a function as a terminal-backend action; without a backend it returns fallback() instead."""
     def wrap(fn):
@@ -198,6 +252,12 @@ def terminal_action(fallback):
 
         @functools.wraps(fn)
         def inner(*a, **k):
+            if fn.__name__ in TYPING_ACTIONS and a and isinstance(a[0], str):
+                with tty_lock(a[0]):
+                    return dispatch(*a, **k)
+            return dispatch(*a, **k)
+
+        def dispatch(*a, **k):
             name = fn.__name__
             if name in TMUX_ACTIONS and _tmux_target(a):  # a tmux pane, on any system: tmux drives it
                 return TMUX_ACTIONS[name](*a, **k)
@@ -757,8 +817,13 @@ def classify(raw, pending, reply):
         return "needs_you"
     if raw in ("idle", "shell"):
         # last_reply is Claude's final paragraph: a question in it = waiting on you
-        return "needs_you" if "?" in re.sub(r"`[^`]*`|https?://\S+", "", reply) else "done"
+        return "needs_you" if asks_you(reply) else "done"
     return raw or "unknown"
+
+
+def asks_you(reply):
+    """A question mark in the agent's last reply, outside code and links (`?x=1`, `a ? b : c` don't count)."""
+    return "?" in re.sub(r"```.*?```|`[^`]*`|https?://\S+", "", reply or "", flags=re.S)
 
 
 STATE_FILE = f"{HOME}/.claude/dashboard-state.json"
@@ -768,11 +833,56 @@ PAIRING_SECONDS = 300
 DEVICE_SECONDS = 30 * 86400
 
 
-def load_state():
+class StateUnreadable(ValueError):
+    pass
+
+
+def _read_state_file(path):
+    """The saved state, {} if there is none yet. Raises StateUnreadable if the file is there but can't be used
+    (cut short, not JSON, not an object, unreadable): then it must never be treated as empty and saved over."""
     try:
-        st = json.load(open(STATE_FILE))
-    except Exception:
-        st = {}
+        with open(path, "rb") as f:
+            raw = f.read()
+    except FileNotFoundError:
+        return {}
+    except OSError as e:
+        raise StateUnreadable(f"can't read it ({e.strerror or e})")
+    try:
+        st = json.loads(raw.decode("utf-8"))
+    except ValueError as e:
+        raise StateUnreadable(f"not valid JSON ({str(e)[:80]})")
+    if not isinstance(st, dict):
+        raise StateUnreadable("not a JSON object")
+    return st
+
+
+_state_warned = {"key": None}
+
+
+def _state_warn(key, line):
+    """Log a state-file problem once per distinct problem (load_state runs every second or so)."""
+    if _state_warned["key"] != key:
+        _state_warned["key"] = key
+        print(f"{time.strftime('%H:%M:%S')} state file: {line}", flush=True)
+
+
+def load_state():
+    """Hailback's saved state (pins, names, queue, paired devices, push subscriptions, settings). If the file is
+    damaged, the last good copy (.bak, kept by save_state) is used instead; the next save then writes that back
+    and moves the damaged file aside, so a bad file never silently turns into an empty state."""
+    path = STATE_FILE
+    try:
+        st = _read_state_file(path)
+    except StateUnreadable as e:
+        try:
+            if not os.path.exists(path + ".bak"):
+                raise StateUnreadable("missing")
+            st = _read_state_file(path + ".bak")
+            _state_warn(("bak", path, str(e)), f"{path} is {e}; using the last good copy ({path}.bak)")
+        except StateUnreadable as e2:
+            st = {}
+            _state_warn(("none", path, str(e)), f"{path} is {e} and its backup is {e2}; starting empty "
+                                                 "(the damaged file is kept as .corrupt-<time> on the next save)")
     st.setdefault("push", True)
     st.setdefault("channel", "auto")   # auto | ntfy | app | both  (push=False switches all off)
     st.setdefault("webpush", [])       # browser push subscriptions from the installed app
@@ -782,10 +892,28 @@ def load_state():
 
 
 def save_state(st):
-    tmp = STATE_FILE + ".tmp"
-    with open(tmp, "w") as f:
-        json.dump(st, f, indent=1)
-    os.replace(tmp, STATE_FILE)
+    """Write the state (callers hold _state_lock). The version being replaced is kept as .bak when it's good; a
+    damaged one is moved aside to .corrupt-<time> rather than overwritten, so it can still be recovered by hand.
+    Every file is private (0600): it holds push-subscription keys and paired-device hashes."""
+    path = STATE_FILE
+    try:
+        with open(path, "rb") as f:
+            prev = f.read()
+    except FileNotFoundError:
+        prev = None
+    if prev is not None:
+        try:
+            good = isinstance(json.loads(prev.decode("utf-8")), dict)
+        except ValueError:
+            good = False
+        if good:
+            write_private(path + ".bak", prev)
+        else:
+            aside = f"{path}.corrupt-{time.strftime('%Y%m%d-%H%M%S')}-{secrets.token_hex(2)}"
+            os.replace(path, aside)
+            make_private(aside)
+            print(f"{time.strftime('%H:%M:%S')} state file: moved the damaged {path} to {aside}", flush=True)
+    write_private_json(path, st, indent=1)
 
 
 def marker(sid):
@@ -807,15 +935,17 @@ def mac_flag(sid, last_prompt_ts):
     path = f"{FLAG_DIR}/{sid}.json"
     try:
         f = json.load(open(path, encoding="utf-8-sig"))  # also written by needs-mac.ps1 on Windows
-    except Exception:
+        ts = float(f.get("ts", 0))
+        replied = float(last_prompt_ts or 0)
+    except Exception:  # a damaged or hand-written flag file mustn't break the whole session list
         return None
-    if float(f.get("ts", 0)) < float(last_prompt_ts or 0):
+    if ts < replied:
         try:
             os.remove(path)  # you've replied since it was set
         except OSError:
             pass
         return None
-    return {"reason": str(f.get("reason", ""))[:300], "since": float(f.get("ts", 0)), "remind": bool(f.get("remind"))}
+    return {"reason": str(f.get("reason", ""))[:300], "since": ts, "remind": bool(f.get("remind"))}
 
 
 # Backup for agents that don't set the flag: Mac-only wording in the last reply. The explicit flag
@@ -849,9 +979,7 @@ def set_mac_flag(sid, **changes):
         os.remove(path)
     else:
         f.update(changes)
-        tmp = path + ".tmp"
-        json.dump(f, open(tmp, "w"))
-        os.replace(tmp, path)
+        write_private_json(path, f)
     invalidate_sessions()
     return True
 
@@ -1538,7 +1666,7 @@ def _sessions_uncached():
             mine = st["sessions"].get(d["session_id"], {})
             state = "approval" if (d.get("pending_tool") or {}).get("screen_menu") else \
                 "working" if d["raw_status"] == "busy" else \
-                ("needs_you" if d["level"] >= 1 and "?" in d.get("last_reply", "") else "done")
+                ("needs_you" if d["level"] >= 1 and asks_you(d.get("last_reply", "")) else "done")
             parked = mine.get("parked") if state != "working" else None
             mf = mac_flag(d["session_id"], d.get("last_prompt_ts")) if state != "working" else None
             if mf:
@@ -1753,7 +1881,10 @@ def send_text(tty, text):
       end tell
       return "tab not found"
     end run'''
-    r = subprocess.run(["osascript", "-e", script, tty, text, enter_twice, gap], capture_output=True, text=True, timeout=10)
+    try:
+        r = subprocess.run(["osascript", "-e", script, tty, text, enter_twice, gap], capture_output=True, text=True, timeout=10)
+    except subprocess.TimeoutExpired:
+        return f"{UNSURE}: the Mac didn't respond"  # it may have typed it already: never retried by itself
     res = r.stdout.strip() or r.stderr.strip()[:200]
     if res == "ok" and enter_twice == "1":
         res = _submit_check(tty, text, lambda: _type_in_tab(tty, ""))
@@ -1774,6 +1905,80 @@ NATIVE_GAP = 1.5      # seconds between two messages typed into a working agent
 QUEUE_SETTLE = 3.0    # seconds a session must stay idle before the next message goes in
 QUEUE_RETRY = 30.0    # still idle this long after a send (it didn't start)? allow the next one
 QUEUE_ORPHAN = 600.0  # session gone this long: drop its queue
+# A send that may or may not have typed the message (a timeout or an error midway). Such a message goes back to
+# the front of its queue "held": it is never typed again by itself, only by Send now (or removed with ✕).
+UNSURE = "not sure it was sent"
+
+
+def _queue_take(st, sid, qid, head_only=False):
+    """Inside _state_lock: take message `qid` off sid's queue and record it as being sent (state "queue_sending",
+    put back held if the server stops mid-send). Returns the item, or None if it's gone: then someone else (Send
+    now, the queue worker, a cancel) already took it, and it must not be typed again."""
+    allq = st.setdefault("queue", {})
+    q = allq.get(sid) or []
+    item = next((x for x in q if x["id"] == qid), None)
+    if not item or (head_only and q[0] is not item):
+        return None
+    q.remove(item)
+    if not q:
+        allq.pop(sid, None)
+    st.setdefault("queue_sending", {})[qid] = {"sid": sid, "item": item, "at": time.time()}
+    return item
+
+
+def _queue_claim(sid, qid):
+    """Take the head of sid's queue to type it (the queue worker). None if it's no longer the head."""
+    with _state_lock:
+        st = load_state()
+        item = _queue_take(st, sid, qid, head_only=True)
+        if item:
+            save_state(st)
+    if item:
+        invalidate_sessions()
+    return item
+
+
+def _queue_finish(sid, item, res):
+    """After typing a claimed message: forget it if it was sent, else put it back at the front of the queue
+    (held when it may already be in the tab)."""
+    with _state_lock:
+        st = load_state()
+        sending = st.get("queue_sending") or {}
+        sending.pop(item["id"], None)
+        if not sending:
+            st.pop("queue_sending", None)
+        if res != "ok":
+            back = {**item, "held": True, "error": res[:200]} if res.startswith(UNSURE) else \
+                {k: v for k, v in item.items() if k not in ("held", "error")}
+            st.setdefault("queue", {}).setdefault(sid, []).insert(0, back)
+        save_state(st)
+    invalidate_sessions()
+
+
+def _queue_send(sid, tty, item):
+    """Type a claimed message into its tab. Returns send_text's answer; an error midway counts as unsure."""
+    try:
+        res = send_text(tty, item["text"]) if tty else "that session is no longer running"
+    except Exception as e:
+        res = f"{UNSURE}: {type(e).__name__}"
+    _queue_finish(sid, item, res)
+    return res
+
+
+def queue_restore_sending():
+    """At startup: messages that were being typed when the server stopped go back to their queue, held (they
+    may or may not have reached the tab, so only you decide whether to send them again)."""
+    with _state_lock:
+        st = load_state()
+        sending = st.pop("queue_sending", None) or {}
+        if not sending:
+            return 0
+        for rec in sorted(sending.values(), key=lambda r: r.get("at", 0), reverse=True):
+            item = {**rec["item"], "held": True, "error": f"{UNSURE}: Hailback stopped while typing it"}
+            st.setdefault("queue", {}).setdefault(rec["sid"], []).insert(0, item)
+        save_state(st)
+    _log(f"queue: {len(sending)} message(s) were being typed when Hailback stopped; held for you to check")
+    return len(sending)
 
 
 def queue_action(sid, action, text="", qid=""):
@@ -1808,10 +2013,9 @@ def queue_action(sid, action, text="", qid=""):
         elif action == "clear":
             q.clear()
         elif action == "now":
-            send_item = next((x for x in q if x["id"] == qid), None)
+            send_item = _queue_take(st, sid, qid)
             if not send_item:
                 return {"ok": False, "error": "that message was already sent"}
-            q[:] = [x for x in q if x["id"] != qid]
         else:
             return {"ok": False, "error": "unknown action"}
         if not q:
@@ -1820,13 +2024,8 @@ def queue_action(sid, action, text="", qid=""):
     invalidate_sessions()
     if send_item:
         cur = _session_of(sid)
-        res = send_text(cur["tty"], send_item["text"]) if cur else "that session is no longer running"
+        res = _queue_send(sid, cur["tty"] if cur else "", send_item)
         if res != "ok":
-            with _state_lock:  # put it back at the front
-                st = load_state()
-                st.setdefault("queue", {}).setdefault(sid, []).insert(0, send_item)
-                save_state(st)
-            invalidate_sessions()
             return {"ok": False, "error": res}
         _log(f"queue: sent now for {sid[:8]}")
     return {"ok": True, "queue": (load_state().get("queue") or {}).get(sid, [])}
@@ -1857,72 +2056,65 @@ def queue_worker():
                 idle_since.clear(); sent_at.clear(); gone_since.clear()
                 continue
             by = {x["session_id"]: x for x in sessions()}
-            now = time.time()
-            for sid, q in list(qs.items()):
-                x = by.get(sid)
-                if not x:
-                    gone_since.setdefault(sid, now)
-                    if now - gone_since[sid] > QUEUE_ORPHAN:
-                        queue_action(sid, "clear")
-                        _log(f"queue: dropped {len(q)} for ended session {sid[:8]}")
-                    continue
-                gone_since.pop(sid, None)
-                if q and x.get("agent") in NATIVE_QUEUE and x["state"] == "working" and TTY_RE.match(x.get("tty") or ""):
-                    # the agent queues it itself: deliver now (one at a time), unless a menu just opened
-                    if now - native_at.get(sid, 0) < NATIVE_GAP or _menu_on_screen(x):
-                        continue
-                    fresh = next((y for y in sessions(max_age=0) if y["session_id"] == sid), None)
-                    if not fresh or fresh["state"] != "working":
-                        continue  # it just changed (finished, or asked something): the normal rules apply next tick
-                    head = q[0]
-                    res = send_text(x["tty"], head["text"])
-                    native_at[sid] = now
-                    if res == "ok":
-                        with _state_lock:
-                            st = load_state()
-                            cur = st.get("queue", {}).get(sid, [])
-                            cur[:] = [y for y in cur if y["id"] != head["id"]]
-                            if not cur:
-                                st.get("queue", {}).pop(sid, None)
-                            save_state(st)
-                        invalidate_sessions()
-                        _log(f"queue: typed 1 into working {x.get('agent')} {sid[:8]} ({len(q) - 1} left)")
-                    else:
-                        _log(f"queue: typing into working {sid[:8]} failed: {res}")
-                    continue
-                if x["state"] not in QUEUE_READY or not q:
-                    idle_since.pop(sid, None)
-                    sent_at.pop(sid, None)  # it picked up the last one: the next idle spell may send again
-                    continue
-                idle_since.setdefault(sid, now)
-                if now - idle_since[sid] < QUEUE_SETTLE:
-                    continue
-                if sid in sent_at:
-                    t, mark = sent_at[sid]
-                    if _activity_mark(x) != mark:  # picked up and already idle again: settle, then the next
-                        sent_at.pop(sid)
-                        idle_since[sid] = now
-                        continue
-                    if now - t < QUEUE_RETRY:
-                        continue  # just sent one; wait until it starts working (or the retry window passes)
-                head = q[0]
-                res = send_text(x["tty"], head["text"])
-                if res == "ok":
-                    with _state_lock:
-                        st = load_state()
-                        cur = st.get("queue", {}).get(sid, [])
-                        cur[:] = [y for y in cur if y["id"] != head["id"]]
-                        if not cur:
-                            st.get("queue", {}).pop(sid, None)
-                        save_state(st)
-                    invalidate_sessions()
-                    sent_at[sid] = (now, _activity_mark(x))
-                    _log(f"queue: delivered 1 to {sid[:8]} ({len(q) - 1} left)")
-                else:
-                    sent_at[sid] = (now, _activity_mark(x))  # back off, then retry
-                    _log(f"queue: send to {sid[:8]} failed: {res}")
         except Exception as e:
             print(f"queue worker error: {e!r:.200}", flush=True)
+            continue
+        now = time.time()
+        for sid, q in list(qs.items()):
+            try:  # one chat's trouble mustn't stop (or speed up) the others
+                queue_tick(sid, q, by.get(sid), now, idle_since, sent_at, gone_since, native_at)
+            except Exception as e:
+                sent_at[sid] = (now, None)  # back off before trying this chat again
+                print(f"queue worker error ({sid[:8]}): {e!r:.200}", flush=True)
+
+
+def queue_tick(sid, q, x, now, idle_since, sent_at, gone_since, native_at):
+    """One look at one chat's queue: type its first message in if the chat is ready for it."""
+    if not x:
+        gone_since.setdefault(sid, now)
+        if now - gone_since[sid] > QUEUE_ORPHAN:
+            queue_action(sid, "clear")
+            _log(f"queue: dropped {len(q)} for ended session {sid[:8]}")
+        return
+    gone_since.pop(sid, None)
+    if q and q[0].get("held"):
+        return  # it may already be in the tab: waits for you (Send now or ✕), never retyped by itself
+    if q and x.get("agent") in NATIVE_QUEUE and x["state"] == "working" and TTY_RE.match(x.get("tty") or ""):
+        # the agent queues it itself: deliver now (one at a time), unless a menu just opened
+        if now - native_at.get(sid, 0) < NATIVE_GAP or _menu_on_screen(x):
+            return
+        fresh = next((y for y in sessions(max_age=0) if y["session_id"] == sid), None)
+        if not fresh or fresh["state"] != "working":
+            return  # it just changed (finished, or asked something): the normal rules apply next tick
+        item = _queue_claim(sid, q[0]["id"])
+        if not item:
+            return  # sent (Send now) or cancelled meanwhile
+        native_at[sid] = now
+        res = _queue_send(sid, x["tty"], item)
+        _log(f"queue: typed 1 into working {x.get('agent')} {sid[:8]} ({len(q) - 1} left)" if res == "ok"
+             else f"queue: typing into working {sid[:8]} failed: {res}")
+        return
+    if x["state"] not in QUEUE_READY or not q:
+        idle_since.pop(sid, None)
+        sent_at.pop(sid, None)  # it picked up the last one: the next idle spell may send again
+        return
+    idle_since.setdefault(sid, now)
+    if now - idle_since[sid] < QUEUE_SETTLE:
+        return
+    if sid in sent_at:
+        t, mark = sent_at[sid]
+        if mark is not None and _activity_mark(x) != mark:  # picked up and already idle again: settle, then the next
+            sent_at.pop(sid)
+            idle_since[sid] = now
+            return
+        if now - t < QUEUE_RETRY:
+            return  # just sent one; wait until it starts working (or the retry window passes)
+    item = _queue_claim(sid, q[0]["id"])
+    if not item:
+        return
+    res = _queue_send(sid, x["tty"], item)
+    sent_at[sid] = (now, _activity_mark(x))  # sent: wait for it to start; failed: back off, then retry
+    _log(f"queue: delivered 1 to {sid[:8]} ({len(q) - 1} left)" if res == "ok" else f"queue: send to {sid[:8]} failed: {res}")
 
 
 # ---------- screen + keys (drive any menu in a tab) ----------
@@ -2399,9 +2591,7 @@ def add_event(x, kind):
           "text": text, "priority": x.get("priority", ""), "read": False}
     with _ev_lock:
         evs = [ev] + load_events()
-        tmp = EVENTS_FILE + ".tmp"
-        json.dump(evs[:200], open(tmp, "w"))
-        os.replace(tmp, EVENTS_FILE)
+        write_private_json(EVENTS_FILE, evs[:200])
 
 
 def push_watcher():
@@ -3287,7 +3477,7 @@ def _tmux_new_session(path, prompt, agent_id="claude-code", terminal_tab=True):
     folder = os.path.realpath(os.path.expanduser(path or "~"))
     if not os.path.isdir(folder):
         return {"ok": False, "error": "folder not found"}
-    name = f"hb-{agent_id}-{int(time.time()) % 100000}"
+    name = f"hb-{agent_id}-{int(time.time()) % 100000}-{secrets.token_hex(2)}"  # two New chats in one second differ
     tty = tmuxctl.new_session(name, folder, agent.get("command") or "")
     if not tty:
         return {"ok": False, "error": "tmux couldn't start the session"}
@@ -4122,6 +4312,19 @@ class H(BaseHTTPRequestHandler):
             term_close(vid)
 
     def do_GET(self):
+        self._t0 = time.time()
+        try:
+            return self._do_get()
+        except (BrokenPipeError, ConnectionResetError):
+            pass  # the client went away mid-answer
+        except Exception as e:  # always answer, so a bad parameter is an error, not a dropped connection
+            print(f"{time.strftime('%H:%M:%S')} GET {urlsplit(self.path).path} crashed: {e!r:.150}", flush=True)
+            try:
+                self._send(500, json.dumps({"ok": False, "error": f"the {HOST_INFO['kind']} hit an error ({type(e).__name__})"}))
+            except Exception:
+                pass
+
+    def _do_get(self):
         url = urlsplit(self.path)
         if url.path == "/pair" and self._https():
             return self._send(200, open(os.path.join(HERE, "pair.html"), "rb").read(), "text/html; charset=utf-8")
@@ -4179,7 +4382,10 @@ class H(BaseHTTPRequestHandler):
                 if cur.get("agent") != "shell" and TTY_RE.match(cur.get("tty") or "") else ""
             if cur.get("agent") != "claude-code" or cur.get("starting"):
                 return self._send(200, json.dumps({"turns": providers.conversation(cur), "status_line": status}), cache="no-cache")
-            limit = max(10, min(int((q.get("limit") or ["80"])[0] or 80), 400))
+            try:
+                limit = max(10, min(int((q.get("limit") or ["80"])[0] or 80), 400))
+            except ValueError:
+                return self._send(400, json.dumps({"error": "limit must be a number"}))
             return self._send(200, json.dumps({"turns": conversation(sid, limit), "status_line": status}))
         if self.path == "/api/sessions" and not self._local():
             # The phone app polls every 2 s while it's open: note it, so the Mac's alert sounds
@@ -4512,7 +4718,7 @@ class H(BaseHTTPRequestHandler):
                 for e in evs:
                     if ids == "all" or (isinstance(ids, list) and e["id"] in ids) or (sid and e["sid"] == sid):
                         e["read"] = True
-                json.dump(evs, open(EVENTS_FILE + ".tmp", "w")); os.replace(EVENTS_FILE + ".tmp", EVENTS_FILE)
+                write_private_json(EVENTS_FILE, evs)
             return self._send(200, json.dumps({"ok": True}))
         if self.path == "/api/push/subscribe":
             sub = body.get("subscription") or {}
@@ -4649,6 +4855,9 @@ if __name__ == "__main__":
         print("test copy: push notifications and the message queue are off")
     else:
         __import__("threading").Thread(target=push_watcher, daemon=True).start()
+        for p in (STATE_FILE, STATE_FILE + ".bak", EVENTS_FILE):  # written before these were kept private
+            make_private(p)
+        queue_restore_sending()  # before the worker starts: a message cut off by a stop is held, not retyped
         __import__("threading").Thread(target=queue_worker, daemon=True).start()
         term_startup_cleanup()
         __import__("threading").Thread(target=SEARCH.update, daemon=True).start()  # first build reads every transcript once

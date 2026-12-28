@@ -34,5 +34,6 @@ targets:
         INFOPLIST_KEY_CFBundleDisplayName: Hailback
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: "UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight"
+        INFOPLIST_KEY_NSMicrophoneUsageDescription: "Hailback records a voice message and turns it into text on your Mac."
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: "Hailback connects to the Hailback server on your Mac over your Wi-Fi."
         SWIFT_VERSION: "5.0"

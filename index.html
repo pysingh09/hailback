@@ -3617,11 +3617,12 @@ async function loadThread(force) {
     const who = esc(s.agent_label || "Claude");
     const native = ["claude-code", "codex"].includes(s.agent);
     html.push(`<div class="q-head">${s.queue.length} queued · ${
-      s.state === "approval" ? "sent once you've answered the question above"
+      s.queue[0].held ? "held: the first one may already be in the tab. Check the chat, then Send now or ✕"
+      : s.state === "approval" ? "sent once you've answered the question above"
       : s.state === "working" && native ? `going to ${who} now; it reads them at its next step`
       : s.state === "working" ? `sent one at a time when ${who} finishes` : "sending…"}</div>`);
-    for (const q of s.queue) html.push(`<div class="turn you queued" data-qid="${esc(q.id)}"><div class="who">Queued<time>${clock(q.at * 1000)}</time></div>
-      <div class="md">${md(q.text)}</div>
+    for (const q of s.queue) html.push(`<div class="turn you queued" data-qid="${esc(q.id)}"><div class="who">${q.held ? "Held" : "Queued"}<time>${clock(q.at * 1000)}</time></div>
+      <div class="md">${md(q.text)}</div>${q.held && q.error ? `<div class="hint">${esc(q.error)}</div>` : ""}
       <div class="q-acts"><button class="q-now" data-qact="now" title="Type it in now; Claude Code reads it at its next step">Send now</button><button data-qact="edit">Edit</button><button data-qact="cancel" aria-label="Cancel this message">✕</button></div></div>`);
   }
   if (!data.turns.length && !s.queue?.length) html.push(`<div class="r-empty">No messages yet.</div>`);
