@@ -1,3 +1,4 @@
+import AVFoundation
 import AppKit
 import MetalKit
 import SwiftUI
@@ -699,10 +700,13 @@ struct DeskView: View {
                 .symbolEffect(.variableColor.iterative, isActive: !still && !off && (speaking || voice.phase == .listening))
                 .foregroundStyle(off ? Look.muted : voice.phase == .listening ? Look.bad : Look.news).frame(width: 24)
             Text("Live").font(Look.labelStrong).foregroundStyle(Look.ink)
-            Text(voice.holding ? voice.waitingFor : voice.phase == .listening ? "Listening. A pause sends it" : speaking ? "Speaking" : voice.phase == .thinking ? "Thinking…" : voice.muted ? "Microphone off" : "One moment")
+            Text(voice.holding ? voice.waitingFor : voice.phase == .listening ? (voice.opened ? "Listening. A pause sends it" : "Opening the microphone…") : speaking ? "Speaking" : voice.phase == .thinking ? "Thinking…" : voice.muted ? "Microphone off" : "One moment")
                 .font(Look.label).foregroundStyle(Look.muted).lineLimit(1)
             Spacer(minLength: 8)
             if speaking { liveButton("stop.fill", "Stop talking and listen") { voice.interrupt() } }
+            if AVCaptureDevice.preferredMicrophoneMode != .voiceIsolation {
+                liveButton("person.wave.2", "Noisy room? Choose Voice Isolation: macOS then keeps only your voice, and remembers it for Hailback") { AVCaptureDevice.showSystemUserInterface(.microphoneModes) }
+            }
             liveButton(off ? "mic.slash.fill" : "mic.fill", off ? "Turn the microphone on" : "Mute the microphone") { voice.toggleMute() }
             Button { desk.live() } label: {
                 Text("End").font(Look.labelStrong).foregroundStyle(.white).padding(.horizontal, 12).frame(height: 26).background(Look.bad, in: Capsule()).contentShape(Capsule())

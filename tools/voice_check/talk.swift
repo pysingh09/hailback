@@ -17,7 +17,7 @@ struct Session { var id = "", title = "", folder = "", working = false, main: Bo
 /// Echo cancellation: `ready` as a test wants it.
 @MainActor final class LiveAudio {
     static let shared = LiveAudio(); static var works = false; var ready = false, paused = 0, resumed = 0
-    func start() { ready = LiveAudio.works }; func stopWhenQuiet() { ready = false }; func settled() async {}; func pause() { paused += 1 }; func resume() { resumed += 1 }
+    var starts = 0; func start() { starts += 1; ready = LiveAudio.works }; func stopWhenQuiet() { ready = false }; func settled() async {}; func pause() { paused += 1 }; func resume() { resumed += 1 }
 }
 /// Speaks for 0.3 s.
 @MainActor final class Speaker {
@@ -185,6 +185,8 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
             check(api.did == ["api/voice/answer"], "a click on Yes approves the card in view")
             card = ["sid": "a", "view": "v1", "print": "", "kind": "question"]; fresh(["who works"]); said = []; api.answers["who works"] = ["do": "answer", "say": "Two do."]; await tap(); await until { v.message == "Two do." }; let early = said; v.dismiss()
             check(early.isEmpty && said == ["who works > Two do."], "an answer stays among the Desk's messages when the conversation ends, once: \(said)")
+            let s0 = LiveAudio.shared.starts; fresh(["who works"]); v.tap(); let early2 = LiveAudio.shared.starts; v.dismiss()
+            check(early2 == s0 + 1, "noise reduction starts with the conversation, before your first word")
             card = nil; fresh(["later"]); await tap(); await until { v.message == "Okay, later." }
             check(api.asked.isEmpty && own.last == "later", "\"later\" is for the Desk, and costs no request")
             fresh(["what next"]); api.answers["what next"] = ["do": "next"]; await tap(); await until { went == 1 }

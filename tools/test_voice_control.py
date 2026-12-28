@@ -685,6 +685,20 @@ assert v.meant("end", "No worries, for now we can exit and close this chat") and
 _o = v.decide("open the shop and see what is pending", None, [shop], None, lambda p: '{"do":"open","chat":"c1","text":"It asks about the footer."}')
 assert _o["do"] == "open" and _o["say"] == "It asks about the footer." and _o["sid"] == A
 
+# you spoke before it went: it knows that, passes on the words with the correction, and never says it was done
+_main = {"do": "main", "sid": None, "say": "Passing it to the main chat.", "confirm": "Passing it to the main chat.", "halted": True, "post": {"path": "api/voice/main", "body": {"text": "The hearing hotel is down"}}}
+_seen = []
+def _h(answer, words="Hearing portal, not hotel", asked=_main): return v.decide(words, None, [shop], asked, None or (lambda p: _seen.append(p) or answer), trust=True, open_mic=True)
+_r = _h('{"do":"main","fix":true}', "I meant the hearing portal")
+assert _r["post"]["body"]["text"] == "The hearing hotel is down (Correction: I meant the hearing portal)" == _r["text"] and _r["wait"] == 5.0 and not _r["confirm"] and "NOT done" in _seen[-1]
+for _w in ("I said hearing portal", "sorry, I meant the portal", "also check Vercel", "it's called the hearing portal"): assert _h('{"do":"main","fix":true}', _w)["wait"] == 5.0, _w
+for _w in ("Hearing portal, not hotel", "no, don't send that", "stop", "cancel it", "never mind", "forget it", "don't", "scratch that", "abort", "nah", "ignore that", "hang on", "undo", "kill it", "hearing portal", "that was wrong", "I said drop it", "I meant don't send it", "also scratch that", "I said stop"):   # Claude's word for it isn't enough: it asks, with all of it
+    _r = _h('{"do":"main","fix":true}', _w); assert "The hearing hotel is down" in _r["confirm"] and "wait" not in _r, _w
+assert _h('{"do":"main"}', "ask main for the weather")["post"]["body"]["text"] == "ask main for the weather"     # something else: the stopped words don't go along
+_r = _h('{"do":"answer","text":"Got it, that is the name I passed on."}'); assert "hasn't been done" in _r["say"] and not _r["post"]
+assert "NOT done" not in (_h('{"do":"answer","text":"Two."}', asked={k: x for k, x in _main.items() if k != "halted"}), _seen[-1])[1]
+print("stopped: ok")
+
 import hb
 assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None
 assert "approv" not in " ".join(k for k in dir(hb) if not k.startswith("_"))    # it has no way to approve anything
