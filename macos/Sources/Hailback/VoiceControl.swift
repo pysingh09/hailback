@@ -42,6 +42,7 @@ final class VoiceControl: ObservableObject {
     private var held = false
     private var heldAt = Date.distantPast
     @Published private(set) var talking = false { didSet { if !talking { awaited = [:]; jobs = []; holding = false; deaf(); LiveAudio.shared.stopWhenQuiet() } } }  // a conversation: the microphone opens again after each answer
+    @Published private(set) var opened = false       // the microphone really hears you: opening it takes about a second
     @Published private(set) var free = false   // the microphone is open without the key held: a pause ends what you say
     @Published private(set) var spoke = false  // you've said something since it opened
     /// The microphone stays closed until you turn it on again; the conversation stays.
@@ -199,7 +200,7 @@ final class VoiceControl: ObservableObject {
     /// You spoke while it said what it was about to do. It stops; whether that was a yes or a no is in what you say.
     private func halt() {
         guard var d = going, d["post"] is [String: Any] else { outcome("cancelled"); return }
-        going = nil; d["confirm"] = d["say"]; pending = (d, Date()); halted = true
+        going = nil; d["confirm"] = d["say"]; d["halted"] = true; pending = (d, Date()); halted = true
     }
     /// Words while it speaks: it stops, and what you say becomes your turn.
     private func cutIn(_ t: String) {
@@ -250,20 +251,24 @@ final class VoiceControl: ObservableObject {
     }
 
     /// The avatar's Talk button: starts a conversation, like a tap of the key; in one, it ends it.
-    func tap() { if talking { dismiss() } else { press(); release() } }
+    func tap() {
+        if talking { dismiss(); return }
+        if Self.on, Self.keepsGoing { LiveAudio.shared.start() }  // noise and its own voice are taken out from your first word on
+        press(); release()
+    }
 
     private func listen(free f: Bool) {
         turn += 1
         let me = turn
         atDesk = desk?.front() == true; deskCard = atDesk ? desk?.card() : nil
-        talking = Self.keepsGoing; holding = false; free = f; spoke = false; kept = !f; openedAt = nil; before = nil
+        talking = Self.keepsGoing; holding = false; free = f; spoke = false; kept = !f; openedAt = nil; opened = false; before = nil
         Speaker.shared.stop()  // before the microphone opens, so its voice is never taken for yours
         HotKey.escape.unregister()
         listener?.cancel(); listener = nil
         if f, let l = over {  // it was listening already: go on with that, so no word is lost
             let t = overText
             over = nil; overText = ""; overTry += 1; listener = l
-            phase = .listening; Dictation.busy = true; openedAt = Date(); panel()
+            phase = .listening; Dictation.busy = true; openedAt = Date(); opened = true; panel()
             if !t.isEmpty { hear(t, me) }
             watch(me)
             return
@@ -286,7 +291,7 @@ final class VoiceControl: ObservableObject {
             do { try await l.start(hints: hints()) { t in self.hear(t, me) } }
             catch { l.cancel(); if me == turn { listener = nil; talking = false; say(error.localizedDescription) }; return }
             guard me == turn else { l.cancel(); return }  // stopped while the microphone was still opening: close it
-            openedAt = Date()
+            openedAt = Date(); opened = true
             if !held && !free { finish(me) } else { watch(me) }
         }
     }
