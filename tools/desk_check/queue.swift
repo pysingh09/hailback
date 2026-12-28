@@ -45,6 +45,12 @@ import Foundation
         sp = SpokenDraft("fix the header"); ok(sp.with("and the footer", box: "fix the header") == "fix the header and the footer", "speaking again adds to the draft")
         ok(sp.with("", box: "fix the header and the footer") == "fix the header and the footer", "nothing heard changes nothing")
 
+        // finished, and its summary turns out to be a question: the same message changes, no second one beside a spinner
+        var one = DeskThread(); one.update(news([], [card("w", "result", summary: "making")]), now: 1)
+        one.update(news([card("w", "question")], []), now: 5)
+        ok(one.entries.count == 1 && one.waiting.count == 1 && one.entries[0].card?.summary == "ready", "one answer is one message, also when it turns out to ask something")
+        ok(!one.ready(5.1) && one.ready(6), "and its buttons wait a moment, as for anything new")
+
         // the server stops listing it before its summary came: no spinner for ever
         var o = DeskThread(); o.update(news([card("w", summary: "making")], [card("s", "result", summary: "making")]), now: 1)
         ok(o.orphans.isEmpty, "a summary that's on its way is waited for")
