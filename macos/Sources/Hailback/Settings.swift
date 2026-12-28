@@ -504,7 +504,7 @@ private struct VoiceTab: View {
                 Row("What") {
                     Segments(pick: $autoLength, choices: [("short", "Opening and any question"), ("full", "Whole reply")])
                 }.disabled(!autoRead)
-                Text("Every chat's replies are read; another chat's name is said first. Replies that come in while one is being read wait their turn. Nothing is read while you dictate or in quiet hours.")
+                Text("Every chat's replies are read, without the chat's name. Replies that come in while one is being read wait their turn. Nothing is read while you dictate or in quiet hours.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             Card {

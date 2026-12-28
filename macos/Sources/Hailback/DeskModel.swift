@@ -24,76 +24,130 @@ enum DeskText {
     }
 }
 
-/// Which card is in front of you. It stays until you're done with it, whatever else comes in. No views here: tools/desk_check tests it.
-struct DeskQueue {
-    enum Item: Equatable {
-        case card(DeskCard), finished([DeskCard])
-        var key: String { if case .card(let c) = self { return c.sid }; return "finished" }
-        /// Changes when what it shows is no longer true.
-        var stamp: String { switch self { case .card(let c): return c.view + c.print; case .finished(let f): return f.map { $0.sid + $0.view }.joined() } }
+/// The conversation on the Desk, from the moment you open it: what your chats bring you and what you answer, oldest first.
+/// No views here: tools/desk_check tests it.
+struct DeskThread {
+    struct Entry: Identifiable, Equatable {
+        enum What: Equatable {
+            case waits(DeskCard)          // a chat that needs you; its buttons work while `over` is empty
+            case finished(DeskCard)
+            case me(String, to: String)   // to: the chat's name, or empty
+            case hailback(String)         // Hailback's own answer
+            case confirm(String)          // Hailback asks before it does something
+        }
+        enum Sent: Equatable { case going, gone, failed(String) }
+        let id: Int, at: Double
+        var what: What
+        var over = ""                     // why there is nothing to answer any more
+        var sent = Sent.gone
+        var read = false                  // read aloud
+        var card: DeskCard? { switch what { case .waits(let c), .finished(let c): return c; default: return nil } }
+        var waiting: Bool { if case .waits = what { return over.isEmpty }; return false }
     }
-    static let settle = 0.6  // seconds a new card is there before its buttons work: a click meant for the one before does nothing
-    private(set) var news = DeskNews(), items: [Item] = []
-    private(set) var key: String?, movedOn = false  // the card changed while it was in front of you
-    private var stamp = "", since = 0.0
-    private var later: [(key: String, stamp: String)] = [], gone: [String: String] = [:]
+    static let settle = 0.6  // seconds after something comes in before buttons work: the click was meant for what was there before
+    static let most = 200
+    private(set) var news = DeskNews(), entries: [Entry] = []
+    private(set) var focus: Int?          // the one being talked about aloud
+    private var last = 0, moved = 0.0, past: Set<String> = [], later: Set<Int> = [], answered: [String: String] = [:]
 
-    var item: Item? { items.first { $0.key == key } }
-    var card: DeskCard? { if case .card(let c)? = item { return c }; return nil }
-    var next: Item? { items.first { $0.key != key } }
-    func ready(_ now: Double) -> Bool { now - since >= Self.settle }
+    private static func stamp(_ c: DeskCard) -> String { c.sid + c.view + c.print }
+    func ready(_ now: Double) -> Bool { now - moved >= Self.settle }
+    func entry(_ id: Int?) -> Entry? { entries.first { $0.id == id } }
+    var waiting: [Entry] { entries.filter(\.waiting) }
+    /// The one a plain "yes" can only mean. With two waiting there is none: you say which.
+    var only: Entry? { let w = waiting.filter { $0.card?.kind != "stuck" }; return w.count == 1 ? w[0] : nil }
 
-    mutating func update(_ n: DeskNews, now: Double) { news = n; arrange(now) }
+    /// Opened: an empty page. What had finished before that is the past; what still waits for you isn't.
+    init(finished: [DeskCard] = [], opened: Double = 0) { past = Set(finished.filter { $0.since < opened }.map(Self.stamp)) }
 
-    private mutating func arrange(_ now: Double) {
-        let all = news.cards.map(Item.card) + (news.finished.isEmpty ? [] : [.finished(news.finished)])
-        let stamps = Dictionary(all.map { ($0.key, $0.stamp) }, uniquingKeysWith: { a, _ in a })
-        later.removeAll { stamps[$0.key] != $0.stamp }
-        gone = gone.filter { stamps[$0.key] == $0.value }
-        let left = all.filter { gone[$0.key] == nil }
-        items = left.filter { i in !later.contains { $0.key == i.key } } + later.compactMap { l in left.first { $0.key == l.key } }
-        if let i = item {
-            // more finished chats join the list, and what you've read of it stays true
-            if i.stamp != stamp { if i.key != "finished" { movedOn = true; since = now }; stamp = i.stamp }
-        } else { key = items.first?.key; stamp = items.first?.stamp ?? ""; since = now; movedOn = false }
+    mutating func update(_ n: DeskNews, now: Double) {
+        news = n
+        var new: [Entry.What] = []
+        for c in n.cards {
+            if answered[c.sid] == Self.stamp(c) { continue }  // the server's list is from before your answer
+            answered[c.sid] = nil
+            if let i = entries.lastIndex(where: { if case .waits(let o) = $0.what { return Self.stamp(o) == Self.stamp(c) }; return false }) {
+                if entries[i].what != .waits(c) { entries[i].what = .waits(c) }  // its summary came
+                if !entries[i].over.isEmpty { entries[i].over = ""; moved = now }
+            } else { new.append(.waits(c)) }
+        }
+        let live = Set(n.cards.map(Self.stamp))
+        for i in entries.indices where entries[i].waiting && !live.contains(Self.stamp(entries[i].card!)) {
+            entries[i].over = n.cards.contains { $0.sid == entries[i].card!.sid } ? "It moved on" : "No longer waiting"
+        }
+        for c in n.finished where !past.contains(Self.stamp(c)) {
+            if let i = entries.lastIndex(where: { if case .finished(let o) = $0.what { return Self.stamp(o) == Self.stamp(c) }; return false }) {
+                if entries[i].what != .finished(c) { entries[i].what = .finished(c) }
+            } else { new.append(.finished(c)) }
+        }
+        func since(_ w: Entry.What) -> Double { switch w { case .waits(let c), .finished(let c): return c.since; default: return 0 } }
+        for w in new.sorted(by: { since($0) < since($1) }) { add(w, now: now) }
+        if let f = focus, entry(f)?.waiting != true { focus = nil }
     }
-    /// To the back of the queue; it comes forward by itself when that chat changes.
-    mutating func putOff(now: Double) {
-        guard let i = item else { return }
-        later.removeAll { $0.key == i.key }; later.append((i.key, i.stamp)); key = nil; arrange(now)
+    @discardableResult mutating func add(_ w: Entry.What, sent: Entry.Sent = .gone, now: Double) -> Int {
+        last += 1; moved = now
+        entries.append(Entry(id: last, at: now, what: w, sent: sent))
+        while entries.count > Self.most, let i = entries.firstIndex(where: { !$0.waiting }) { entries.remove(at: i) }
+        return last
     }
-    /// Answered: gone at once, not only when the server's next list says so. It returns if the chat asks something new.
-    mutating func done(_ i: Item, now: Double) {
-        gone[i.key] = i.stamp
-        if key == i.key { key = nil }
-        arrange(now)
+    /// Where your words turned out to go.
+    mutating func went(_ id: Int, to: String) { if let i = entries.firstIndex(where: { $0.id == id }), case .me(let t, _) = entries[i].what { entries[i].what = .me(t, to: to) } }
+    mutating func sent(_ id: Int, _ how: Entry.Sent) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].sent = how } }
+    /// Answered: closed at once, not only when the server's next list says so. The chat comes back when it asks something new.
+    mutating func done(_ id: Int, _ how: String) {
+        guard let i = entries.firstIndex(where: { $0.id == id }), entries[i].over.isEmpty else { return }
+        entries[i].over = how
+        if case .waits(let c) = entries[i].what { answered[c.sid] = Self.stamp(c) }
+        if focus == id { focus = nil }
     }
+    /// What was said about a chat's request, if that is still the one waiting.
+    mutating func done(sid: String) { if let e = waiting.last(where: { $0.card?.sid == sid }) { done(e.id, "Answered") } }
+
+    // MARK: aloud
+
+    /// What is read out next. In a conversation one that waits for you is talked about until you answer it or say later,
+    /// so your "yes" can't be for another. A summary that isn't there yet is waited for.
+    func toRead(talking: Bool) -> Entry? {
+        if talking, let f = entry(focus), f.waiting, f.read { return nil }
+        return entries.first { e in !e.read && e.card != nil && e.over.isEmpty && e.card?.summary != "making" }
+    }
+    mutating func wasRead(_ id: Int) {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[i].read = true; focus = entries[i].waiting ? id : nil
+    }
+    /// What spoken words are about: the one read out, or the only one there is.
+    func about(_ now: Double) -> Entry? {
+        guard ready(now) else { return nil }  // it only just came: your words were for the one before
+        if let f = entry(focus), f.waiting { return f }
+        if !waiting.isEmpty { return only.flatMap { later.contains($0.id) ? nil : $0 } }
+        return entries.last { if case .finished = $0.what { return true }; return false }
+    }
+    mutating func putOff() { if let f = focus ?? only?.id { later.insert(f) }; focus = nil }
+    mutating func again() { if let id = focus ?? entries.last(where: { $0.card != nil && $0.read && $0.over.isEmpty })?.id, let i = entries.firstIndex(where: { $0.id == id }) { entries[i].read = false } }
 
     // MARK: what is said
 
-    /// The card, as it's read aloud. A command itself is never read: it's on the card.
-    static func aloud(_ i: Item?) -> String {
+    /// A message, as it's read aloud: what it says, not which chat says it (that's on the screen). A command is never read.
+    static func aloud(_ e: Entry?) -> String {
         func end(_ t: String) -> String { let s = t.trimmingCharacters(in: .whitespacesAndNewlines); return s.isEmpty || ".?!".contains(s.last!) ? s : s + "." }
         func plain(_ t: String) -> String { String(DeskText.marks(t).characters) }
-        switch i {
-        case nil: return "Nothing needs you."
-        case .finished(let f)?:
-            return f.count == 1 ? "\(f[0].title) finished. " + end(plain(f[0].say)) : "\(f.count) chats finished: " + f.map(\.title).joined(separator: ", ") + "."
-        case .card(let c)?:
-            guard c.kind == "approval" else { return "\(c.title): " + [c.say, c.yes.isEmpty ? c.ask : c.yes].filter { !$0.isEmpty }.map { end(plain($0)) }.joined(separator: " ") }
-            guard let r = c.request, r.whole else { return "\(c.title) needs a permission that I can't show in full. Open the chat to answer it." }
-            if r.choices.isEmpty { return "\(c.title) needs your permission. It's on the card. Say approve, or no." }
-            return "\(c.title) asks: \(end(plain(r.text))) " + end(r.choices.map(\.label).joined(separator: ", "))
+        guard let c = e?.card else { return "Nothing needs you." }
+        guard c.kind == "approval" else {
+            let t = [c.say, c.yes.isEmpty ? c.ask : c.yes].filter { !$0.isEmpty }.map { end(plain($0)) }.joined(separator: " ")
+            return t.isEmpty ? "A chat finished." : t
         }
+        guard let r = c.request, r.whole else { return "A permission is needed that I can't show in full. Open the chat to answer it." }
+        if r.choices.isEmpty { return "A permission is needed. It's on the screen. Say approve, or no." }
+        return end(plain(r.text)) + " " + end(r.choices.map(\.label).joined(separator: ", "))
     }
     enum Own { case later, gotIt, again }
     /// What you say to the Desk itself, not to a chat.
-    static func own(_ t: String, _ i: Item?) -> Own? {
-        guard let i else { return nil }
+    static func own(_ t: String, _ e: Entry?) -> Own? {
+        guard let e else { return nil }
         let p = plain(t)
         if ["later", "not now", "skip", "skip it", "skip this", "next", "next one", "maybe later", "do it later"].contains(p) { return .later }
         if ["say it again", "say that again", "repeat", "repeat that", "read it again", "what was that"].contains(p) { return .again }
-        if case .finished = i, ["got it", "okay", "ok", "thanks", "thank you", "okay thanks", "ok thanks", "great", "good", "fine", "okay got it"].contains(p) { return .gotIt }
+        if case .finished = e.what, ["got it", "okay", "ok", "thanks", "thank you", "okay thanks", "ok thanks", "great", "good", "fine", "okay got it"].contains(p) { return .gotIt }
         return nil
     }
 
@@ -119,9 +173,9 @@ struct DeskQueue {
         let starts = p.count < 3 ? [] : all.indices.filter { plain(all[$0].label).hasPrefix(p + " ") }
         return same.isEmpty && starts.count == 1 ? starts[0] : nil
     }
-    /// A plain answer to the card: a clear yes or no, or one of its choices. It goes there at once; for anything else Hailback works out where.
-    static func answers(_ t: String, _ i: Item?) -> Bool {
-        guard case .card(let c)? = i else { return false }
+    /// A plain answer: a clear yes or no, or one of its choices. It goes there at once; for anything else Hailback works out where.
+    static func answers(_ t: String, _ e: Entry?) -> Bool {
+        guard let e, e.waiting, let c = e.card else { return false }
         if let all = c.request?.choices, !all.isEmpty { return choice(t, in: all) != nil }
         return yesNo(t) != nil
     }

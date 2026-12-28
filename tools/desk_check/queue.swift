@@ -1,62 +1,78 @@
-// Checks DeskModel.swift: which card is in front of you, that it stays there, and what typed words mean.
+// Checks DeskModel.swift: the conversation, what still waits in it, and what typed words mean.
 import Foundation
 
 @main struct Check {
     static func main() {
         var failed = 0
         func ok(_ c: Bool, _ what: String) { if !c { failed += 1; print("FAIL \(what)") } }
-        func card(_ sid: String, _ kind: String = "question", view: String = "v", print: String = "") -> DeskCard {
-            DeskCard(sid: sid, title: sid, view: view, print: print, kind: kind, say: "", ask: "", yes: "", summary: "ready", since: 0, request: nil)
+        func card(_ sid: String, _ kind: String = "question", view: String = "v", print: String = "", since: Double = 0, summary: String = "ready", say: String = "") -> DeskCard {
+            DeskCard(sid: sid, title: sid, view: view, print: print, kind: kind, say: say, ask: "", yes: "", summary: summary, since: since, request: nil)
         }
         func news(_ c: [DeskCard], _ f: [DeskCard] = []) -> DeskNews { DeskNews(cards: c, finished: f) }
+        func names(_ t: DeskThread) -> [String] { t.entries.map { $0.card?.sid ?? "-" } }
+        func entry(_ c: DeskCard, finished: Bool = false) -> DeskThread.Entry { .init(id: 1, at: 0, what: finished ? .finished(c) : .waits(c)) }
 
-        var q = DeskQueue()
-        q.update(news([]), now: 0); ok(q.item == nil && q.next == nil, "nothing needs you")
-        q.update(news([card("b")], [card("e", "result")]), now: 1)
-        ok(q.key == "b" && q.next?.key == "finished", "the first card, and what is next")
-        ok(!q.ready(1.3) && q.ready(1.7), "its buttons wait a moment")
-        q.update(news([card("a", "approval"), card("b")], [card("e", "result")]), now: 2)
-        ok(q.key == "b" && q.next?.key == "a" && q.ready(2), "a more urgent one waits in Next")
-        q.update(news([card("a", "approval"), card("b", view: "v2")]), now: 3)
-        ok(q.key == "b" && q.movedOn && !q.ready(3.1), "the same chat asks something else: shown, and the buttons wait again")
-        q.update(news([card("a", "approval")]), now: 4)
-        ok(q.key == "a" && !q.movedOn && !q.ready(4.2), "answered somewhere else: the next one, and a click meant for the old one does nothing")
-        q.update(news([card("a", "approval"), card("b")]), now: 5)
-        q.putOff(now: 6); ok(q.key == "b" && q.items.map(\.key) == ["b", "a"], "later: to the back")
-        q.putOff(now: 7); ok(q.key == "a", "both put off: the first comes round again")
-        q.putOff(now: 8); q.update(news([card("a", "approval", print: "new"), card("b")]), now: 9)
-        ok(q.key == "b" && q.next?.key == "a" && q.items.map(\.key) == ["a", "b"], "a put-off chat that asks something new comes forward")
-        q.done(q.item!, now: 10); ok(q.key == "a" && q.items.count == 1, "answered: gone at once")
-        q.update(news([card("a", "approval", print: "new"), card("b")]), now: 11); ok(q.items.count == 1, "and stays gone while the server's list is old")
-        q.update(news([card("a", "approval", print: "new"), card("b", view: "v3")]), now: 12); ok(q.items.count == 2 && q.key == "a", "until it asks something new")
-        q.update(news([], [card("e", "result")]), now: 13); q.update(news([], [card("e", "result"), card("f", "result")]), now: 14)
-        ok(q.key == "finished" && !q.movedOn && q.ready(14), "one more finished chat joins the list")
+        // opened at 100: what finished before is the past, what still waits isn't
+        let old = card("old", "result", since: 50), fresh = card("new", "result", since: 101)
+        var q = DeskThread(finished: [old, fresh], opened: 100)
+        q.update(news([card("b", since: 20), card("a", "approval", since: 10)], [old, fresh]), now: 101)
+        ok(names(q) == ["a", "b", "new"], "starts with what waits, not with what had finished; oldest first")
+        ok(!q.ready(101.3) && q.ready(101.7), "buttons wait a moment")
+        ok(q.only == nil && q.waiting.count == 2, "two wait: a bare yes means neither")
+        q.done(q.entries[0].id, "You said yes"); ok(names(q).count == 3 && !q.entries[0].waiting && q.only?.card?.sid == "b", "answered: it stays in the conversation, closed")
+        q.update(news([card("a", "approval", since: 10), card("b", since: 20)], [old, fresh]), now: 103); ok(q.entries.count == 3 && !q.entries[0].waiting, "and stays closed while the server's list is old")
+        q.update(news([card("a", "approval", print: "p2", since: 10), card("b", since: 20)], [old, fresh]), now: 104)
+        ok(names(q) == ["a", "b", "new", "a"] && q.entries[3].waiting && !q.ready(104.2), "it asks something new: a new message")
+        q.update(news([card("a", "approval", print: "p3"), card("b", since: 20)]), now: 105)
+        ok(!q.entries[3].waiting && q.entries[3].over == "It moved on" && q.entries[4].waiting, "it changed by itself: the old one can't be answered any more")
+        q.update(news([card("a", "approval", print: "p3")]), now: 106); ok(q.entries[1].over == "No longer waiting" && q.entries.count == 5, "answered somewhere else")
+        q.update(news([card("a", "approval", print: "p3"), card("b", since: 20)]), now: 107); ok(q.entries[1].waiting && q.entries.count == 5 && !q.ready(107.1), "gone for a moment only: the same message again")
+        q.update(news([], [fresh]), now: 108); ok(q.entries.count == 5 && q.waiting.isEmpty, "a finished one comes in once")
+        q.update(news([], []), now: 109); ok(q.entries.count == 5 && q.entries[2].over.isEmpty, "seen: it stays in the conversation")
+        q.add(.me("hi", to: "b"), now: 110); ok(q.entries.count == 6 && DeskThread().entries.isEmpty, "your words are in it too, and a new one is empty")
 
-        for (t, w) in [("yes", true), ("Yes pls", true), ("go ahead.", true), ("OK", true), ("no", false), ("Don’t", false)] as [(String, Bool)] { ok(DeskQueue.yesNo(t) == w, "\(t) is \(w)") }
-        for t in ["yes but check it first", "yes?", "okay what does it do", "", "not yet", "yes no", "approve everything", "now"] { ok(DeskQueue.yesNo(t) == nil, "\(t) isn't a plain yes or no") }
+        // the summary comes later: the same message
+        var m = DeskThread(); m.update(news([], [card("s", "result", since: 1, summary: "making")]), now: 1)
+        ok(m.toRead(talking: false) == nil, "not read before its summary is there")
+        m.update(news([], [card("s", "result", since: 1, say: "Done")]), now: 2)
+        ok(m.entries.count == 1 && DeskThread.aloud(m.toRead(talking: false)) == "Done.", "then it is")
+        m.wasRead(1); ok(m.toRead(talking: false) == nil && m.focus == nil && m.about(5)?.id == 1, "once; and what you say next is about it")
+
+        // aloud, one at a time
+        var v = DeskThread(); v.update(news([card("a", since: 1), card("b", since: 2)]), now: 0)
+        v.wasRead(v.toRead(talking: true)!.id); ok(v.about(1)?.card?.sid == "a" && v.toRead(talking: true) == nil && v.toRead(talking: false)?.card?.sid == "b", "in a conversation the next waits for your answer")
+        v.putOff(); ok(v.toRead(talking: true)?.card?.sid == "b" && v.about(1) == nil, "later: the next one, and no yes for the first by accident")
+        v.wasRead(2); v.done(sid: "b"); ok(v.focus == nil && v.waiting.map { $0.card!.sid } == ["a"] && v.about(1) == nil, "answered aloud; the one put off isn't answered by a stray yes")
+        v.again(); ok(v.toRead(talking: true) != nil, "say it again")
+        var many = DeskThread(); many.update(news([card("w")]), now: 0); for i in 0..<300 { many.add(.hailback("\(i)"), now: 1) }
+        ok(many.entries.count == DeskThread.most && many.waiting.count == 1, "a long one drops the oldest, never one that waits")
+
+        for (t, w) in [("yes", true), ("Yes pls", true), ("go ahead.", true), ("OK", true), ("no", false), ("Don’t", false)] as [(String, Bool)] { ok(DeskThread.yesNo(t) == w, "\(t) is \(w)") }
+        for t in ["yes but check it first", "yes?", "okay what does it do", "", "not yet", "yes no", "approve everything", "now"] { ok(DeskThread.yesNo(t) == nil, "\(t) isn't a plain yes or no") }
         let c = [DeskChoice(label: "Swift Charts"), DeskChoice(label: "DGCharts (older)"), DeskChoice(label: "Swift Charts Pro")]
-        ok(DeskQueue.choice("2", in: c) == 1 && DeskQueue.choice("swift charts", in: c) == 0 && DeskQueue.choice("dgcharts", in: c) == 1, "a choice by number, name or start")
-        ok(DeskQueue.choice("4", in: c) == nil && DeskQueue.choice("swift", in: c) == nil && DeskQueue.choice("the blue one", in: c) == nil, "not a guess")
+        ok(DeskThread.choice("2", in: c) == 1 && DeskThread.choice("swift charts", in: c) == 0 && DeskThread.choice("dgcharts", in: c) == 1, "a choice by number, name or start")
+        ok(DeskThread.choice("4", in: c) == nil && DeskThread.choice("swift", in: c) == nil && DeskThread.choice("the blue one", in: c) == nil, "not a guess")
         let chats = [DeskChat(sid: "1", title: "Docs site", view: ""), DeskChat(sid: "2", title: "API server", view: ""), DeskChat(sid: "3", title: "Docs archive", view: "")]
-        let a = DeskQueue.addressed("API: run the tests: all", chats)
+        let a = DeskThread.addressed("API: run the tests: all", chats)
         ok(a?.sid == "2" && a?.text == "run the tests: all", "a chat named first")
-        ok(DeskQueue.addressed("docs site: go", chats)?.sid == "1", "its whole name")
-        for t in ["docs: go", "note: go", "ap: go", "API:", "run the api: now", "just go"] { ok(DeskQueue.addressed(t, chats) == nil, "\(t) names no single chat") }
+        ok(DeskThread.addressed("docs site: go", chats)?.sid == "1", "its whole name")
+        for t in ["docs: go", "note: go", "ap: go", "API:", "run the api: now", "just go"] { ok(DeskThread.addressed(t, chats) == nil, "\(t) names no single chat") }
         let links = DeskText.marks("[a](https://example.com) [b](file:///etc/hosts) [c](x-app://run) [d](HTTP://example.com) [e](/etc/hosts) **f**")
         ok(links.runs.compactMap { $0.link?.absoluteString } == ["https://example.com", "HTTP://example.com"] && String(links.characters) == "a b c d e f", "only web links can be clicked")
-        func ask(_ r: DeskRequest) -> DeskQueue.Item { .card(DeskCard(sid: "s", title: "Shop", view: "", print: "", kind: "approval", say: "", ask: "", yes: "", summary: "none", since: 0, request: r)) }
-        ok(DeskQueue.aloud(ask(DeskRequest(text: "rm secret", whole: true, choices: []))) == "Shop needs your permission. It's on the card. Say approve, or no.", "a command isn't read aloud")
-        ok(DeskQueue.aloud(ask(DeskRequest(text: "ls", whole: false, choices: []))).contains("Open the chat"), "one that isn't whole asks for no yes")
-        ok(DeskQueue.aloud(ask(DeskRequest(text: "Which **colour**?", whole: true, choices: [DeskChoice(label: "Blue"), DeskChoice(label: "Red")]))) == "Shop asks: Which colour? Blue, Red.", "choices are read")
-        ok(DeskQueue.aloud(nil) == "Nothing needs you." && DeskQueue.aloud(.finished([card("a"), card("b")])) == "2 chats finished: a, b.", "nothing, or several")
-        ok(DeskQueue.own("Later.", .card(card("a"))) == .later && DeskQueue.own("got it", .finished([card("a")])) == .gotIt, "said to the Desk itself")
-        ok(DeskQueue.own("okay", .card(card("a"))) == nil && DeskQueue.own("next add tests", .card(card("a"))) == nil && DeskQueue.own("later", nil) == nil, "said to a chat")
+        func ask(_ r: DeskRequest) -> DeskThread.Entry { entry(DeskCard(sid: "s", title: "Shop", view: "", print: "", kind: "approval", say: "", ask: "", yes: "", summary: "none", since: 0, request: r)) }
+        let rm = DeskThread.aloud(ask(DeskRequest(text: "rm secret", whole: true, choices: [])))
+        ok(rm == "A permission is needed. It's on the screen. Say approve, or no.", "neither a command nor the chat's name is read aloud")
+        ok(DeskThread.aloud(ask(DeskRequest(text: "ls", whole: false, choices: []))).contains("Open the chat"), "one that isn't whole asks for no yes")
+        ok(DeskThread.aloud(ask(DeskRequest(text: "Which **colour**?", whole: true, choices: [DeskChoice(label: "Blue"), DeskChoice(label: "Red")]))) == "Which colour? Blue, Red.", "choices are read")
+        let a1 = entry(card("a")), f1 = entry(card("a"), finished: true)
+        ok(DeskThread.own("Later.", a1) == .later && DeskThread.own("got it", f1) == .gotIt, "said to the Desk itself")
+        ok(DeskThread.own("okay", a1) == nil && DeskThread.own("next add tests", a1) == nil && DeskThread.own("later", nil) == nil, "said to a chat")
         let j = #"{"cards":[{"sid":"a","title":"t","view":"v","print":"p","since":1.5,"kind":"approval","say":"","ask":"","yes":"","summary":"none","request":{"text":"ls","whole":true,"note":"","choices":[{"label":"Yes","about":"","index":0}]}}],"finished":[],"working":[{"sid":"w","title":"x","view":"y"}],"chats":[]}"#
         ok((try? JSONDecoder().decode(DeskNews.self, from: Data(j.utf8)))?.cards.first?.request?.choices.first?.index == 0, "reads the server's answer")
         let pick = ask(DeskRequest(text: "Which colour?", whole: true, choices: [DeskChoice(label: "Blue"), DeskChoice(label: "Red")]))
-        ok(DeskQueue.answers("yes", .card(card("a"))) && DeskQueue.answers("blue", pick) && DeskQueue.answers("2", pick), "a plain answer is for the card")
-        ok(!DeskQueue.answers("yes but check it first", .card(card("a"))) && !DeskQueue.answers("tell docs to add tests", .card(card("a"))) && !DeskQueue.answers("yes", pick)
-           && !DeskQueue.answers("yes", .finished([card("a")])) && !DeskQueue.answers("yes", nil), "for anything else Hailback decides")
+        ok(DeskThread.answers("yes", a1) && DeskThread.answers("blue", pick) && DeskThread.answers("2", pick), "a plain answer is for the card")
+        ok(!DeskThread.answers("yes but check it first", a1) && !DeskThread.answers("tell docs to add tests", a1) && !DeskThread.answers("yes", pick)
+           && !DeskThread.answers("yes", f1) && !DeskThread.answers("yes", nil), "for anything else Hailback decides")
         let z = DeskSize(), at = CGSize(width: 480, height: 320)
         ok(z.window(room: 2000, tallest: 900) == DeskSize.usual, "size: automatic until you drag it")
         ok(DeskSize.dragged(z, from: at, by: CGSize(width: 120, height: 0), room: 2000, tallest: 900) == DeskSize(width: 600, height: 0), "an edge changes only its own side")
@@ -66,6 +82,6 @@ import Foundation
         let low = DeskSpot(CGRect(x: 100, y: -50, width: 464, height: 300), in: screen), far = DeskSpot(CGRect(x: 1300, y: 700, width: 464, height: 300), in: screen)
         ok(low.at == CGPoint(x: 100, y: 8) && low.corner == .bottomLeading && low.origin(DeskSize.usual) == CGPoint(x: 92, y: 0), "moved: kept on the screen, grows up from the bottom")
         ok(far.at == CGPoint(x: 1392, y: 892) && far.corner == .topTrailing && DeskSpot(saved: far.saved) == far && DeskSpot(saved: [1]) == nil, "moved: grows away from the corner, and is remembered")
-        print(failed == 0 ? "desk queue: ok" : "desk queue: \(failed) failed"); exit(failed == 0 ? 0 : 1)
+        print(failed == 0 ? "desk: ok" : "desk: \(failed) failed"); exit(failed == 0 ? 0 : 1)
     }
 }
