@@ -1240,12 +1240,12 @@ def voice_answer(sid, do, seen):
 _voice_about = (None, 0.0)  # the chat you last named by voice, and when
 
 
-def voice_decide(heard, open_sid, asked, open_mic=False, tasks=(), earlier=(), said=()):
+def voice_decide(heard, open_sid, asked, open_mic=False, tasks=(), earlier=(), said=(), threads=()):
     global _voice_about
     ss = [s for s in sessions() if s.get("agent") != "shell" and not s.get("archived")]
     t0 = time.time()
     d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission,
-                        folders=[f["path"] for f in trusted_folders()[:30]], open_mic=open_mic, about=_voice_about[0] if t0 - _voice_about[1] < 180 else None, tasks=tasks, earlier=earlier, said=said)
+                        folders=[f["path"] for f in trusted_folders()[:30]], open_mic=open_mic, about=_voice_about[0] if t0 - _voice_about[1] < 180 else None, tasks=tasks, earlier=earlier, said=said, threads=threads)
     d["trust"] = bool(CONFIG.get("voice_trust"))  # the Desk asks only what `confirm` asks
     if (d.get("post") or {}).get("path") in desk.PRESSES:  # which request this answers, as the Desk's card knows it. Read after deciding: a newer one won't match
         invalidate_sessions()
@@ -4684,9 +4684,9 @@ class H(BaseHTTPRequestHandler):
             if self.path == "/api/voice/decide":
                 t0, heard, waiting = time.time(), str(body.get("heard", "")), keep and _approval_open()
                 if isinstance(body.get("card"), dict):
-                    d = desk_decide(body["card"], heard, body.get("asked"), open_mic=body.get("open_mic") is True, tasks=body.get("tasks"), earlier=body.get("earlier"))
+                    d = desk_decide(body["card"], heard, body.get("asked"), open_mic=body.get("open_mic") is True, tasks=body.get("tasks"), earlier=body.get("earlier"), threads=body.get("threads"))
                 else:
-                    d = voice_decide(heard, str(body.get("open", "")), body.get("asked"), body.get("open_mic") is True, body.get("tasks"), body.get("earlier"), body.get("said"))
+                    d = voice_decide(heard, str(body.get("open", "")), body.get("asked"), body.get("open_mic") is True, body.get("tasks"), body.get("earlier"), body.get("said"), body.get("threads"))
                 if keep and not d.get("ignored"):  # other people's words are never kept
                     s = _session_of(d["sid"]) if d.get("sid") else None
                     note_voice(heard=heard, do=d["do"], chat=voicectl.title(s) if s else "", answer=_voice_said(d, waiting or _approval_open()), sec=round(time.time() - t0, 1))

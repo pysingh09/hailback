@@ -155,6 +155,15 @@ import Foundation
         g.update(work([], [], [card("d", "result", since: 4)]), now: 4); ok(g.timeline.count == 1 && g.thread(g1).count == 1 && g.status(g1) == nil, "but its answer comes under it")
         var m = DeskThread(); for i in 1...260 { m.update(work([], [], [card("d", "result", view: "\(i)", since: Double(i))]), now: Double(i)) }
         ok(m.timeline.count == 1 && m.entries.count == DeskThread.most && m.newest(1)?.card?.view == "260", "a long one loses its oldest, never the row")
+        // merged by hand: one thread, the older words first, still going on if either was
+        var k = DeskThread(); for (i, n) in ["header", "footer"].enumerated() { let z = k.add(.me(n, to: "d"), now: Double(i * 10 + 1)); k.begin(z, n, sid: "d", now: Double(i * 10 + 1)); if i == 0 { k.update(work([], [], [card("d", "result", view: "h", since: 5)]), now: 5) } }
+        let other = k.add(.me("deploy", to: "e"), now: 12); k.begin(other, "deploy", sid: "e", now: 12); k.update(work(["d", "e"]), now: 13)
+        let foot = k.entries.first { $0.job?.title == "footer" }!.id
+        ok(k.alike(1).map(\.id) == [foot] && k.merge(1, into: other, now: 14) == nil && k.merge(1, into: 1, now: 14) == nil, "only threads of the same chat")
+        ok(k.brief.map { $0["title"] as? String } == ["header", "footer", "deploy"] && k.brief[0]["state"] as? String == "done", "what Hailback sees of them")
+        ok(k.merge(1, into: foot, now: 14) == 1 && k.timeline.count == 2 && k.entry(1)?.job?.title == "footer" && k.status(1) == .working && k.thread(1).count == 2, "a done one into one in progress: one thread, in progress")
+        k.update(work(["e"], [], [card("d", "result", view: "f", since: 20)]), now: 20); ok(k.status(1) == .done && k.thread(1).last?.card?.view == "f", "its answer comes there")
+        let on = k.add(.me("and make it blue", to: "d"), now: 21); k.follow([on], 1, now: 21); ok(k.status(1) == .working && k.timeline.count == 2, "related words go on with a done one")
         ok(DeskThread.work("yes do it") == nil && DeskThread.work("fix the header on pricing") != nil, "a word or three isn't work")
 
         }

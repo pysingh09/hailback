@@ -52,6 +52,7 @@ final class Desk: ObservableObject {
         VoiceControl.shared.desk = .init(front: { Desk.inFront }, card: { [weak self] in self?.spokenCard }, own: { [weak self] in self?.own($0) },
                                          done: { [weak self] in self?.spoken($0, $1, $2, $3) }, later: { [weak self] in self?.later() },
                                          open: { [weak self] in guard let self, let i = self.inside else { return nil }; return self.thread.entry(i)?.chat ?? "" },
+                                         threads: { [weak self] in self?.thread.brief ?? [] },
                                          round: { [weak self] in guard let self else { return }; self.add(.me($0, to: "")); self.add(.hailback($1)) })
     }
     func toggle() { if panel?.isVisible == true { close() } else { open() } }
@@ -271,12 +272,18 @@ final class Desk: ObservableObject {
 
     func enter(_ id: Int?) { select.clear(); dictation.cancel(); inside = id; replied = nil; target = .anyone }
     func mark(_ id: Int, done: Bool) { thread.mark(id, done: done, now: now); keep() }
+    /// Two threads of one chat become one; `all`: every thread of that chat.
+    func merge(_ id: Int, into: Int) { select.clear(); let r = thread.merge(id, into: into, now: now); if let r, inside == id || inside == into { inside = r }; keep(); wake() }
+    func mergeAll(_ id: Int) { var at = id; for o in thread.alike(id) { select.clear(); at = thread.merge(o.id, into: at, now: now) ?? at }; if inside != nil { inside = at }; keep(); wake() }
     func openChat(task e: DeskThread.Entry) { if let sid = e.job?.sid { openChat(sid) } }
     /// Your words reached a chat. A new piece of work starts a thread; an answer (to `on`) and anything else goes into the one that chat has.
+    /// `into`: the thread Hailback says it goes on with.
     /// `task`: its name, "" when Hailback says it isn't one, nil when nobody looked.
-    private func filed(_ id: Int, _ text: String, task: String?, sid: String?, tty: String?, parts: [Int], on e: DeskThread.Entry? = nil) {
-        let work = task ?? DeskThread.work(text)
+    private func filed(_ id: Int, _ text: String, task: String?, sid: String?, tty: String?, parts: [Int], on e: DeskThread.Entry? = nil, into: Int? = nil) {
+        let at = into.flatMap { Self.root(thread.entry($0)) }  // merged meanwhile: where it is now
+        let work = task ?? DeskThread.work(text), fits = { (i: Int?) in i.flatMap { self.thread.entry($0) }.map { $0.root == nil && sid != nil && $0.chat == sid } == true }
         let under = thread.entry(id)?.root ?? inside.flatMap { thread.entry($0)?.chat == sid && sid != nil ? $0 : nil } ?? (e?.waiting == true ? Self.root(e) : nil)
+            ?? (fits(at) ? at : nil) ?? (task == nil ? thread.home(sid) : nil)  // straight to a chat, nobody looked: on with what you have there
         if let under {
             thread.follow([id] + parts, under, now: now)
             if let work, !work.isEmpty, let sid { thread.promote(under, work, by: id, sid: sid, now: now) }
@@ -356,7 +363,7 @@ final class Desk: ObservableObject {
         let was = sid == nil ? nil : Self.root(thread.waiting.last { $0.card?.sid == sid })
         if let sid, thread.waiting.contains(where: { $0.card?.sid == sid }) { DeskUse.note("answered", thread.waiting.last { $0.card?.sid == sid }?.card?.kind); thread.done(sid: sid) }
         let id = add(.me(me, to: job?.sid.map { name(.chat($0)) } ?? ""), root: was), said = it.isEmpty ? [] : [add(.hailback(it), root: was)]
-        if let job { filed(id, me, task: job.task, sid: job.sid, tty: job.tty, parts: said) }
+        if let job { filed(id, me, task: job.task, sid: job.sid, tty: job.tty, parts: said, into: job.thread) }
         asked = now - 1
     }
 
@@ -499,7 +506,7 @@ final class Desk: ObservableObject {
         let e = thread.about(now), card = Self.about(e), id = add(.me(text, to: ""), sent: .going), mine = round
         draft = ""
         Task {
-            let d = try? await HailbackAPI.shared.post("api/voice/decide", card.map { ["heard": text, "open": "", "card": $0] } ?? ["heard": text])
+            let d = try? await HailbackAPI.shared.post("api/voice/decide", ["heard": text, "threads": thread.brief].merging(card.map { ["open": "", "card": $0] } ?? [:]) { $1 })
             busy = false
             guard mine == round else { return }
             guard let d else { thread.sent(id, .failed("Hailback's server didn't answer. Nothing was done.")); if draft.isEmpty { restore(text, (.anyone, nil)) }; return }
@@ -517,7 +524,7 @@ final class Desk: ObservableObject {
                     if p["path"] as? String == "api/voice/send", let view = card?["view"] as? String {
                         run(text, to: name(.chat(sid)), e, bubble: id) { [weak self] in
                             let wrong = await Self.post("api/voice/send", ["sid": sid, "text": text, "view": view])
-                            if wrong == nil { self?.filed(id, text, task: d["task"] as? String, sid: sid, tty: nil, parts: [], on: e) }
+                            if wrong == nil { self?.filed(id, text, task: d["task"] as? String, sid: sid, tty: nil, parts: [], on: e, into: d["thread"] as? Int) }
                             return wrong
                         }
                         return
@@ -528,15 +535,20 @@ final class Desk: ObservableObject {
                 switch thread.next(confirm: confirm, trust: d["trust"] as? Bool == true, wait: d["wait"] as? Double, say: say, text: d["text"] as? String ?? "", path: path, sid: sid, print: d["shown"] as? String ?? "") {
                 case .refuse(let why): add(.note(why))
                 case .ask(let q): asking = (add(.confirm(q)), id, d)
-                case .now: act(text, id, path, body, sid, then: sends ? "" : say, task: d["task"] as? String)
+                case .now: act(text, id, path, body, sid, then: sends ? "" : say, task: d["task"] as? String, into: d["thread"] as? Int)
                 case .soon(let wait):
+                    guard docked || floating else {  // you went to another tab meanwhile: you couldn't see it, nor stop it
+                        thread.sent(id, .failed("Not sent: you left the Desk before I could show you what I'd do. Your words are back in the box; press Enter to send them."))
+                        if draft.isEmpty { restore(text, (.anyone, nil)) }
+                        return
+                    }
                     let words = d["text"] as? String ?? "", g = add(.doing(say + (words.isEmpty || words == text ? "" : "\n“\(words)”")))
                     going = g; busy = true
                     try? await Task.sleep(for: .seconds(wait))
                     guard mine == round, going == g else { return }  // you stopped it, or closed the Desk
                     going = nil; busy = false
                     guard !DeskThread.presses.contains(path) || thread.shows(sid, d["shown"] as? String ?? "") else { thread.done(g, "It asks something else now. Nothing was done."); return }
-                    thread.done(g, "Doing it…"); act(text, id, path, body, sid, then: "", part: g, task: d["task"] as? String)
+                    thread.done(g, "Doing it…"); act(text, id, path, body, sid, then: "", part: g, task: d["task"] as? String, into: d["thread"] as? Int)
                 }
                 return
             }
@@ -547,14 +559,14 @@ final class Desk: ObservableObject {
     @Published private(set) var going: Int?  // what is about to happen
     func halt() { guard let g = going else { return }; going = nil; busy = false; thread.done(g, "Cancelled. Nothing was done.") }
     /// Carries it out; the line under your words says where they went, or why not.
-    private func act(_ text: String, _ id: Int, _ path: String, _ body: [String: Any], _ sid: String?, then: String, part: Int? = nil, task: String?) {
+    private func act(_ text: String, _ id: Int, _ path: String, _ body: [String: Any], _ sid: String?, then: String, part: Int? = nil, task: String?, into: Int?) {
         let e = path == "api/voice/send" ? thread.waiting.last { $0.card?.sid == sid } : nil
         run(text, to: path == "api/voice/send" ? sid.map { name(.chat($0)) } ?? "" : "", e, bubble: id) { [weak self] in
             let (wrong, at, tty) = await Self.call(path, body)
             if let part { self?.thread.end(part, wrong == nil ? "Done" : "Didn't work") }
             var parts = part.map { [$0] } ?? []
             if wrong == nil, !then.isEmpty, let said = self?.add(.hailback(then)) { parts.append(said) }
-            if wrong == nil, Self.gives.contains(path) { let sid = path == "api/voice/send" ? sid : at; self?.filed(id, text, task: task, sid: sid, tty: sid == nil ? tty : nil, parts: parts, on: e) }
+            if wrong == nil, Self.gives.contains(path) { let sid = path == "api/voice/send" ? sid : at; self?.filed(id, text, task: task, sid: sid, tty: sid == nil ? tty : nil, parts: parts, on: e, into: into) }
             return wrong
         }
     }
@@ -571,7 +583,7 @@ final class Desk: ObservableObject {
             let (wrong, at, tty) = await Self.call(path, body)
             if wrong == nil, Self.gives.contains(path), let self, case .me(let text, _)? = self.thread.entry(a.me)?.what {
                 let sid = to ?? at
-                self.filed(a.me, text, task: a.decision["task"] as? String, sid: sid, tty: sid == nil ? tty : nil, parts: [a.id, y])
+                self.filed(a.me, text, task: a.decision["task"] as? String, sid: sid, tty: sid == nil ? tty : nil, parts: [a.id, y], into: a.decision["thread"] as? Int)
             }
             return wrong
         }
@@ -1003,6 +1015,7 @@ private struct DeskMessage: View {
             HStack(spacing: 8) {
                 Menu {
                     if s == .done { Button("Mark as in progress") { desk.mark(e.id, done: false) } } else { Button("Mark as done") { desk.mark(e.id, done: true) } }
+                    merges
                     if j.sid != nil { Button("Open chat") { desk.openChat(task: e) } }
                 } label: {
                     HStack(spacing: 5) {
@@ -1029,10 +1042,19 @@ private struct DeskMessage: View {
             way(all, e.card?.title ?? "")
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
+    /// The other threads of this chat.
+    @ViewBuilder private var merges: some View {
+        let others = desk.thread.alike(e.id)
+        if !others.isEmpty {
+            Menu("Merge into") { ForEach(others) { o in Button(desk.thread.name(o)) { desk.merge(e.id, into: o.id) } } }
+            if others.count > 1 { Button("Merge all \(others.count + 1) of this chat") { desk.mergeAll(e.id) } }
+        }
+    }
     private func quoted(_ l: String) -> some View {
         Text(DeskText.marks(l)).font(Look.label).lineSpacing(3).foregroundStyle(Look.prose).lineLimit(3).padding(.leading, 10).overlay(alignment: .leading) { Rectangle().fill(Look.edge).frame(width: 2) }
     }
     private func way(_ all: [DeskThread.Entry], _ title: String) -> some View {
+        HStack(spacing: 8) {
         Button { desk.enter(e.id) } label: {
             HStack(spacing: 6) {
                 Image(systemName: "bubble.left.and.text.bubble.right").font(.system(size: 11, weight: .medium))
@@ -1042,6 +1064,15 @@ private struct DeskMessage: View {
                 Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold)).foregroundStyle(Look.muted)
             }.foregroundStyle(Look.news).padding(.vertical, 3).contentShape(Rectangle())
         }.buttonStyle(.plain).help("Open its thread").accessibilityLabel("Open the thread: \(title)")
+        if e.job == nil { more }
+        }
+    }
+    /// For a thread without a status: that has it in its own menu.
+    @ViewBuilder private var more: some View {
+        if !desk.thread.alike(e.id).isEmpty {
+            Menu { merges } label: { Image(systemName: "ellipsis").font(.system(size: 11, weight: .semibold)).foregroundStyle(Look.muted).frame(width: 22, height: 20).contentShape(Rectangle()) }
+                .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("Merge this thread with another of this chat").accessibilityLabel("Merge")
+        }
     }
     private func latest(_ all: [DeskThread.Entry]) -> String? {
         for x in all.reversed() {
@@ -1159,6 +1190,7 @@ private struct DeskMessage: View {
             if c.kind != "approval" || (e.waiting && c.request?.whole == true) { link("Reply", "arrowshape.turn.up.left") { desk.reply(e) }.help("Your next words go to this chat") }
             if c.kind != "approval", c.kind != "stuck" { link(desk.whole[e.id] == nil ? "Show all it said" : "Hide", "text.alignleft") { desk.showWhole(e) } }
             link("Open chat", "arrow.up.right") { desk.openChat(c) }
+            if !inside, e.root == nil, e.job == nil, desk.thread.thread(e.id).isEmpty { more }
         }.padding(.top, 2)
     }
     private func link(_ t: String, _ icon: String, _ act: @escaping () -> Void) -> some View {

@@ -21,13 +21,14 @@ final class VoiceControl: ObservableObject {
 
     /// The Desk's part in a conversation that is held there: your words belong to its card, and it shows the conversation itself.
     struct DeskLink {
-        struct Job { let task: String?, sid: String?, tty: String? }  // your words gave a chat something to do; task: its name, "" when it's no new one
+        struct Job { let task: String?, sid: String?, tty: String?; var thread: Int? = nil }  // your words gave a chat something to do; task: its name, "" when it's no new one
         var front: () -> Bool
         var card: () -> [String: Any]?               // sid, view, print, say, kind of the card you see
         var own: (String) -> String?                 // "later", "got it": the Desk does those itself, and says this
         var done: (_ heard: String, _ said: String, _ sid: String?, _ job: Job?) -> Void
         var later: () -> Void
         var open: () -> String? = { nil }            // in a thread: its chat ("" while that starts). A permission of another chat can't be answered there
+        var threads: () -> [[String: Any]] = { [] }  // those on it: your words may go on with one
         var round: (_ heard: String, _ said: String) -> Void = { _, _ in }  // an exchange is over: it stays as messages
     }
     var desk: DeskLink?
@@ -399,7 +400,7 @@ final class VoiceControl: ObservableObject {
                                        "said": reads.filter { Date().timeIntervalSince($0.at) < 300 }.map { ["sid": $0.sid, "text": String($0.text.suffix(500))] },
                                        "earlier": rounds.map { ["me": String($0.me.prefix(300)), "it": String($0.it.prefix(300))] }]
             if let asked { body["asked"] = asked }
-            if atDesk { body["open"] = desk?.open() ?? ""; if let c = deskCard { body["card"] = c } }
+            if atDesk { body["open"] = desk?.open() ?? ""; if desk?.open() == nil { body["threads"] = desk?.threads() ?? [] }; if let c = deskCard { body["card"] = c } }
             guard let d = try? await HailbackAPI.shared.post("api/voice/decide", body) else {
                 if me == turn { talking = false; say("Hailback's server didn't answer. Nothing was done.") }
                 return
@@ -495,7 +496,7 @@ final class VoiceControl: ObservableObject {
         }
         if atDesk, r?["ok"] as? Bool == true { 
             let sid = path == "api/voice/main" ? r?["sid"] as? String : body["sid"] as? String, gives = ["api/voice/send", "api/voice/main", "api/new"].contains(path)
-            desk?.done(words, d["say"] as? String ?? "Done.", body["sid"] as? String, gives ? .init(task: d["task"] as? String, sid: sid, tty: sid == nil ? r?["tty"] as? String : nil) : nil)
+            desk?.done(words, d["say"] as? String ?? "Done.", body["sid"] as? String, gives ? .init(task: d["task"] as? String, sid: sid, tty: sid == nil ? r?["tty"] as? String : nil, thread: d["thread"] as? Int) : nil)
             if me == turn { onDesk = true } }
         guard me == turn else { return }
         if let said = r?["said"] as? String { say(said) }
