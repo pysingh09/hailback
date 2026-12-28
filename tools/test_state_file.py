@@ -7,6 +7,7 @@ import stat
 import sys
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 HOME = tempfile.mkdtemp(prefix="hb-state-test-")
@@ -101,7 +102,8 @@ bad, stop = [], threading.Event()
 def reader():
     while not stop.is_set():
         try:
-            json.load(open(server.STATE_FILE))
+            json.loads(server.read_shared(server.STATE_FILE))
+            time.sleep(0.001)
         except FileNotFoundError:
             bad.append("missing")
         except ValueError as e:
@@ -128,6 +130,19 @@ for t in readers:
 assert not bad, bad[:3]
 assert all(json.load(open(server.STATE_FILE))[f"w{k}"] == 39 for k in range(4))
 assert not [p for p in os.listdir(d) if p.endswith(".tmp")], os.listdir(d)
+# a file that's locked for a moment (Windows, while it's being replaced) isn't a damaged one
+real_open, real_name, tries = open, os.name, []
+def locked(path, *a, **k):
+    if str(path) == server.STATE_FILE and len(tries) < 3:
+        tries.append(1)
+        raise PermissionError(13, "locked")
+    return real_open(path, *a, **k)
+server.open, server.os.name = locked, "nt"
+try:
+    assert server.load_state()["w0"] == 39 and len(tries) == 3
+finally:
+    del server.open
+    server.os.name = real_name
 print("concurrent saves: always a whole file, nothing lost: ok")
 
 # 6. the inbox (events) file is private too

@@ -46,20 +46,33 @@ def write_private(path, data):
             f.write(data)
             f.flush()
             os.fsync(f.fileno())
-        for attempt in range(20):
+        for attempt in range(100):
             try:
                 os.replace(tmp, path)
                 break
             except PermissionError:  # Windows: a reader has the file open for a moment; try again shortly
-                if os.name != "nt" or attempt == 19:
+                if os.name != "nt" or attempt == 99:
                     raise
-                time.sleep(0.05)
+                time.sleep(0.02)
     except BaseException:
         try:
             os.remove(tmp)
         except OSError:
             pass
         raise
+
+
+def read_shared(path):
+    """The bytes of a file that write_private may be replacing right now. On Windows it can't be opened for that
+    moment; that's not a damaged or missing file, so wait for it."""
+    for attempt in range(100):
+        try:
+            with open(path, "rb") as f:
+                return f.read()
+        except PermissionError:
+            if os.name != "nt" or attempt == 99:
+                raise
+            time.sleep(0.02)
 
 
 def write_private_json(path, obj, indent=None):
@@ -841,8 +854,7 @@ def _read_state_file(path):
     """The saved state, {} if there is none yet. Raises StateUnreadable if the file is there but can't be used
     (cut short, not JSON, not an object, unreadable): then it must never be treated as empty and saved over."""
     try:
-        with open(path, "rb") as f:
-            raw = f.read()
+        raw = read_shared(path)
     except FileNotFoundError:
         return {}
     except OSError as e:
@@ -897,8 +909,7 @@ def save_state(st):
     Every file is private (0600): it holds push-subscription keys and paired-device hashes."""
     path = STATE_FILE
     try:
-        with open(path, "rb") as f:
-            prev = f.read()
+        prev = read_shared(path)
     except FileNotFoundError:
         prev = None
     if prev is not None:
@@ -2576,7 +2587,7 @@ _ev_lock = __import__("threading").Lock()
 
 def load_events():
     try:
-        return json.load(open(EVENTS_FILE))
+        return json.loads(read_shared(EVENTS_FILE))
     except Exception:
         return []
 
