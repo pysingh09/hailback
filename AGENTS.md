@@ -2,7 +2,7 @@
 
 ## Project Structure
 
-Hailback is a terminal and coding-agent dashboard. `server.py` is the Python entry point, and `providers.py` handles agent-specific discovery and session data. Keep agent-specific behavior in the relevant provider and shared behavior compatible with ordinary shell sessions. `tmuxctl.py` drives tmux panes (also the Terminal view's mirror), `index.html` contains the browser UI (the Terminal view uses the vendored, unmodified xterm.js in `vendor/xterm/`, which the secret scan skips via `.gitleaks.toml`), `sw.js` handles offline caching and push notifications, and `manifest.webmanifest` and `icons/` contain installable app assets. Tests and maintenance scripts live in `tools/`, operational guides in `docs/` (design specs and plans in `docs/superpowers/`), QA checks in `qa/regression.md`, service installers in `launchd/` and `windows/`, the native Mac app (SwiftUI + SwiftTerm, no webview) in `macos/` (`macos/build-app.sh`), and the iPhone app in `ios/` (`ios/build-app.sh`, xcodegen; shares `API.swift`, `QueryFilter.swift` and `ApprovalBar.swift` with the Mac app).
+Hailback is a terminal and coding-agent dashboard. `server.py` is the Python entry point, and `providers.py` handles agent-specific discovery and session data. Keep agent-specific behavior in the relevant provider and shared behavior compatible with ordinary shell sessions. `voicectl.py` turns a spoken command into one checked action (voice control; the Mac app's side is `VoiceControl.swift`). `tmuxctl.py` drives tmux panes (also the Terminal view's mirror), `index.html` contains the browser UI (the Terminal view uses the vendored, unmodified xterm.js in `vendor/xterm/`, which the secret scan skips via `.gitleaks.toml`), `sw.js` handles offline caching and push notifications, and `manifest.webmanifest` and `icons/` contain installable app assets. Tests and maintenance scripts live in `tools/`, operational guides in `docs/` (design specs and plans in `docs/superpowers/`), QA checks in `qa/regression.md`, service installers in `launchd/` and `windows/`, the native Mac app (SwiftUI + SwiftTerm, no webview) in `macos/` (`macos/build-app.sh`), and the iPhone app in `ios/` (`ios/build-app.sh`, xcodegen; shares `API.swift`, `QueryFilter.swift` and `ApprovalBar.swift` with the Mac app).
 
 ## Local Development and Checks
 
@@ -22,3 +22,10 @@ Run checks directly with Python, for example `python3 tools/test_folders.py`. Fo
 ## Commits and Pull Requests
 
 Recent commits use descriptive, behavior-focused subjects, often with issue or PR references. Use a GitHub no-reply commit email. Follow the PR template by summarizing the change, linking an issue when applicable, and describing what you tested, including the platform or agent when relevant.
+
+## Branches and installs
+
+`main` is the only source of what people run.
+- Finish work by merging it: pull request, green checks, squash-merge, then delete the branch (local and on GitHub) and its worktree. Don't start a second long-lived branch on top of an unmerged one.
+- Don't leave changes uncommitted in the `main` folder. Start a branch before the first edit.
+- Install only from an up-to-date `main`: `macos/build-app.sh --install` refuses anything else, and refuses to replace an app that has unmerged work. `--install --unmerged` is for trying a branch before you merge it. The same goes for a server you run daily: update it from `origin/main`.

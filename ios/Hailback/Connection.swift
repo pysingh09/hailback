@@ -37,11 +37,8 @@ final class Connection: ObservableObject {
     }
     var color: Color {
         switch kind {
-        case "lan": return .green
-        case "tailscale": return .blue
-        case "cloudflare": return .orange
-        case "": return checking ? .secondary : .red
-        default: return .secondary
+        case "": return checking ? Look.muted : Look.bad
+        default: return Look.muted  // connected: the icon and name say how; colour is kept for trouble
         }
     }
     var icon: String {

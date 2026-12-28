@@ -3,10 +3,10 @@ import UniformTypeIdentifiers
 
 /// Safari/Chrome-style tabs across the top of the chat pane, one per chat, in your order (drag a tab to move it;
 /// new chats go at the end). Tabs share the width equally, between 44 and 240 pt, and the row scrolls only when
-/// even the narrowest don't fit. Each shows a status dot, the name, an orange badge (plus a light orange tab and
-/// three halo pings around the dot when it starts) when the chat needs you, and a
+/// even the narrowest don't fit. Each shows a status dot, the name, a yellow tag (plus three
+/// halo pings around the dot when it starts) when the chat needs you, and a
 /// close button on hover or when selected (close = End Chat). Narrow tabs drop the badge and wait time (the dot
-/// still turns orange) and show the close button only on hover.
+/// still turns yellow) and show the close button only on hover.
 struct ChatStrip: View {
     @EnvironmentObject var store: Store
     static let minW: CGFloat = 44, maxW: CGFloat = 240, height: CGFloat = 34
@@ -50,8 +50,8 @@ struct ChatStrip: View {
             .padding(.horizontal, 8)
         }
         .frame(height: Self.height)
-        .background(.bar)
-        .overlay(alignment: .bottom) { Divider() }
+        .background(Look.surface)
+        .overlay(alignment: .bottom) { Rectangle().fill(Look.hairline).frame(height: 1) }
     }
 }
 
@@ -94,10 +94,10 @@ private struct ChatTab: View {
     var body: some View {
         let s = session
         HStack(spacing: compact ? 4 : 6) {
-            Circle().fill(s.needsYou ? Color.orange : s.working ? Color.green : unseen ? Color.blue : Color.secondary.opacity(0.45))
+            Circle().fill(Look.state(s, unseen: unseen))
                 .frame(width: 7, height: 7)
                 .keyframeAnimator(initialValue: 1.0, trigger: pings) { dot, t in  // 3 halo pings, then still (no idle CPU)
-                    dot.overlay(Circle().stroke(Color.orange, lineWidth: 1.5).scaleEffect(1 + 1.6 * t).opacity(1 - t))
+                    dot.overlay(Circle().stroke(Look.needsDot, lineWidth: 1.5).scaleEffect(1 + 1.6 * t).opacity(1 - t))
                 } keyframes: { _ in
                     KeyframeTrack {
                         LinearKeyframe(0.0, duration: 0.001); LinearKeyframe(1.0, duration: 0.8)
@@ -110,17 +110,11 @@ private struct ChatTab: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             if !compact { WaitTime(since: store.waitingSince[s.id]) }
             if unseen && !compact {
-                Text("new").font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.blue)).foregroundStyle(.white)
-                    .fixedSize()
+                Tag(text: "new", color: Look.news)
                     .help("Finished while you were elsewhere; opening it marks it seen")
             }
             if s.needsYou && !compact {
-                Text(s.state == "approval" ? "approve" : "you").font(.caption2.weight(.semibold))
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .background(Capsule().fill(Color.orange)).foregroundStyle(.white)
-                    .fixedSize()
+                Tag(text: s.state == "approval" ? "approve" : "you", color: Look.needs)
             }
             if hover {  // end-chat ✕ only under the pointer, so it isn't taken for "close tab"
             Button { store.confirmEnd(s.id) } label: {
@@ -138,13 +132,11 @@ private struct ChatTab: View {
         .padding(.leading, compact ? 7 : 10).padding(.trailing, compact ? 4 : 6)
         .frame(maxHeight: .infinity)
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(selected ? Color.primary.opacity(0.11) : hover ? Color.primary.opacity(0.05)
-                      : s.needsYou ? Color.orange.opacity(0.13) : unseen ? Color.blue.opacity(0.10) : .clear)
-                .shadow(color: .black.opacity(selected ? 0.12 : 0), radius: 1, y: 0.5)
+            RoundedRectangle(cornerRadius: Look.row, style: .continuous)
+                .fill(selected ? Look.raised : hover ? Look.hover : .clear)
         )
         .overlay(alignment: .trailing) {
-            if divider && !hover { Rectangle().fill(Color.secondary.opacity(0.25)).frame(width: 1, height: 14).offset(x: 1) }
+            if divider && !hover { Rectangle().fill(Look.hairline).frame(width: 1, height: 14).offset(x: 1) }
         }
         .contentShape(Rectangle())
         .onTapGesture { store.selected = s.id }

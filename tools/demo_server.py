@@ -156,6 +156,16 @@ class H(BaseHTTPRequestHandler):
         if u.path == "/api/agents":
             return self.send({"agents": [{"id": "claude-code", "name": "Claude Code"}, {"id": "codex", "name": "Codex"},
                                          {"id": "shell", "name": "Shell"}]})
+        if u.path == "/api/search":
+            def hit(role, text, ago):
+                ts = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW - ago))
+                return {"role": role, "text": text, "snippet": text[:120], "ts": ts}
+            return self.send({"results": [
+                {"session_id": "demo-01", "title": "storefront", "cwd": "~/code/storefront", "open": True, "ts": "", "count": 2, "hits": [
+                    hit("you", "The coupon field accepts expired codes. Fix it and run the checkout tests.", 300),
+                    hit("claude", "The coupon check now refuses expired codes. All 14 checkout tests pass.", 60)]},
+                {"session_id": "old-01", "title": "pricing page", "cwd": "~/code/storefront", "open": False, "ts": "", "count": 1, "hits": [
+                    hit("claude", "The coupon banner is hidden when the cart is empty.", 86400)]}]})
         if u.path == "/api/resolve":
             return self.send({"sid": q.get("sid", "")})
         if u.path == "/api/term/stream":
@@ -197,6 +207,12 @@ class H(BaseHTTPRequestHandler):
         if u.path in ("/api/key", "/api/screen-choose", "/api/send") and not ACKED[0]:
             ACKED[0] = True
             T0[0] = time.time() - 4.5  # straight to "picked"
+        if u.path == "/api/voice/history":
+            return self.send({"ok": True, "history": [
+                {"ts": time.time() - 120, "heard": "What is storefront doing?", "do": "answer", "chat": "storefront",
+                 "answer": "It wants to run the checkout tests."},
+                {"ts": time.time() - 900, "heard": "Tell blog to fix the broken links", "do": "send", "chat": "blog",
+                 "answer": "Sent to blog."}]})
         self.send({"ok": True})
 
 

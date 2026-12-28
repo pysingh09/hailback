@@ -47,6 +47,7 @@ final class Store: ObservableObject {
             Self.log("notifications allowed=\(ok) error=\(err.map { String(describing: $0) } ?? "none")")
         }
         Self.syncVoiceFlag()
+        Task { AvatarBar.shared.attach(self); AvatarPanel.shared.sync() }
         refresh()
         startTimer()
         Task { await loadAgents() }
@@ -59,6 +60,7 @@ final class Store: ObservableObject {
                 // every defaults write (the menu bar item writes its own setting on each update), and redrawing on
                 // each one looped forever at 100% CPU.
                 Self.syncVoiceFlag()
+                AvatarPanel.shared.sync()
                 let opts = Self.listOptions()
                 if opts != self.lastListOptions { self.lastListOptions = opts; self.objectWillChange.send(); self.refresh() }
             }
@@ -149,7 +151,10 @@ final class Store: ObservableObject {
         if o != tabOrder { tabOrder = o }
     }
 
-    /// The one switch for reading replies aloud (floating button, ⇧⌘L): on reads every chat's replies; off also
+    /// The open chat has a terminal to type into.
+    var canDictate: Bool { selected.flatMap { id in sessions.first { $0.id == id } }?.hasTerminal == true }
+
+    /// The one switch for reading replies aloud (the avatar's speaker button, ⇧⌘L): on reads every chat's replies; off also
     /// stops whatever is playing.
     static func setAutoRead(_ on: Bool) {
         let d = UserDefaults.standard
@@ -173,17 +178,23 @@ final class Store: ObservableObject {
     }
 
     /// Claude finished a turn: read its reply (or the opening and any question) aloud, per Settings → Voice.
+    func readAnswer(_ s: Session) { autoRead(s) }
     private func autoRead(_ s: Session) {
         let d = UserDefaults.standard
-        guard d.bool(forKey: Prefs.autoRead), s.isClaude, !Prefs.inQuietHours(), !Dictation.busy else { return }
+        let awaited = VoiceControl.shared.finished(s)
+        if Desk.inFront { return }  // the Desk reads its card
+        let toMe = (s.main == true || awaited) && d.bool(forKey: Prefs.voiceControl)  // you talk to it, so it answers aloud
+        guard d.bool(forKey: Prefs.autoRead) || toMe, s.isClaude, !Prefs.inQuietHours(), !Dictation.busy || (toMe && VoiceControl.shared.phase != .idle) else { return }
         let all = d.string(forKey: Prefs.autoReadWhich) == "all"
-        guard all || s.id == selected else { return }
-        let full = d.string(forKey: Prefs.autoReadLength) == "full"
-        let name = s.id == selected ? "" : s.title + ". "
+        guard all || toMe || s.id == selected else { return }
+        let full = !toMe && d.string(forKey: Prefs.autoReadLength) == "full"
+        let name = (s.id == selected && !toMe) || s.main == true ? "" : s.title + ". "
         Task {
             guard let t = try? await HailbackAPI.shared.lastReply(s.id), !t.isEmpty else { return }
             // Claude's own line for listening (asked for by the hook) wins; else the opening and any question
             let spoken = full ? Speaker.withoutVoiceLine(t) : (Speaker.voiceLine(t) ?? Speaker.brief(t))
+            if toMe { await VoiceControl.shared.wake(); guard VoiceControl.shared.mainSaid(name + spoken, from: s.id) else { return } }
+            else if Dictation.busy { return }  // the microphone opened meanwhile
             Speaker.shared.enqueue(name + spoken, id: s.id)
         }
     }
@@ -212,7 +223,8 @@ final class Store: ObservableObject {
                     selected = same.id  // Claude Code finished starting and got its real id: same chat, same tab
                 }
                 let sorted = list.sorted { ($0.pinned == true ? 1 : 0, $0.last_activity ?? 0) > ($1.pinned == true ? 1 : 0, $1.last_activity ?? 0) }
-                if sorted != sessions { syncTabOrder(old: sessions, new: sorted); sessions = sorted }  // no redraw when nothing changed
+                if sorted != sessions { syncTabOrder(old: sessions, new: sorted); sessions = sorted }
+            VoiceControl.shared.look()  // no redraw when nothing changed
                 if error != nil { error = nil }
                 trackWaiting()
                 if first && selected == nil && starting == nil {  // just opened: show the chat at the top of the list
@@ -250,6 +262,10 @@ final class Store: ObservableObject {
             let done = before == "working" && !s.working && !s.needsYou
             if needs { bounce = true }
             if before == "working" && !s.working && s.state != "approval" { autoRead(s) }
+            if before == "working" && s.state == "approval", VoiceControl.shared.awaits(s) {  // it goes on when you've answered
+                let t = "\(s.title) needs your approval."
+                Task { await VoiceControl.shared.wake(); if VoiceControl.shared.mainSaid(t, from: s.id) { Speaker.shared.enqueue(t, id: "voice") } }
+            }
             if needs && d.bool(forKey: Prefs.notifyNeeds) {
                 post(s, body: s.state == "approval" ? "Needs your approval" + (s.pending_tool?.brief.map { ": \($0)" } ?? "") : "Needs you", sound: Prefs.soundFile(d.string(forKey: Prefs.needsSoundName) ?? "Glass"))
             } else if done && d.bool(forKey: Prefs.notifyDone) {
@@ -269,8 +285,9 @@ final class Store: ObservableObject {
 
     private func post(_ s: Session, body: String, sound: String) {
         // WhatsApp rules: nothing for the chat you're looking at, nothing while you're using the phone app
+        if Desk.inFront { return }  // its card says it
         if lookingAtApp && (selected == s.id || !UserDefaults.standard.bool(forKey: Prefs.notifyFront)) { return }
-        if HailbackAPI.shared.phoneOpen { Self.log("notify skipped (phone app open): \(body) for \(s.title)"); return }
+        if HailbackAPI.shared.phoneOpen { Self.log("notify skipped (phone app open): \(s.state) \(s.id.prefix(8))"); return }
         let quiet = Prefs.inQuietHours()
         let c = UNMutableNotificationContent()
         c.title = s.title
@@ -278,10 +295,11 @@ final class Store: ObservableObject {
         c.body = body
         c.sound = quiet || sound.isEmpty ? nil : UNNotificationSound(named: UNNotificationSoundName(sound))
         c.interruptionLevel = quiet ? .passive : .active
-        c.userInfo = ["sid": s.id, "tty": s.tty ?? ""]
+        c.userInfo = ["sid": s.id, "tty": s.tty ?? "", "print": s.pending_print ?? ""]
         c.categoryIdentifier = category(for: s)
+        // the body can hold a whole command, with secrets in it: never in the log
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: s.id + "-" + String(Int(Date().timeIntervalSince1970)), content: c, trigger: nil)) { err in
-            Self.log("notify \(body) for \(s.title): \(err.map { String(describing: $0) } ?? "ok")")
+            Self.log("notify \(s.state) \(s.id.prefix(8)): \(err.map { String(describing: $0) } ?? "ok")")
         }
     }
 
@@ -311,7 +329,7 @@ final class Store: ObservableObject {
 
     /// You can see Hailback: it's the front app, its window is on screen (not hidden or covered), and the Mac isn't locked.
     private var lookingAtApp: Bool {
-        guard NSApp.isActive, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.occlusionState.contains(.visible) else { return false }
+        guard NSApp.isActive, !Desk.hasKeys, let w = NSApp.keyWindow ?? NSApp.mainWindow, w.occlusionState.contains(.visible) else { return false }
         let d = CGSessionCopyCurrentDictionary() as? [String: Any]
         return (d?["CGSSessionScreenIsLocked"] as? Bool) != true
     }
@@ -385,6 +403,19 @@ final class Store: ObservableObject {
                 if let tty = r?["tty"] as? String, let s = sessions.first(where: { $0.tty == tty }) { selected = s.id; return }
             }
             status = "The new chat started but hasn't shown up yet; it will appear in the list."
+        }
+    }
+
+    /// A chat started by voice: shows it once it's listed, unless you open another one first.
+    func openWhenListed(tty: String) {
+        let was = selected
+        Task {
+            for _ in 0..<120 {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                if selected != was { return }
+                refresh()
+                if let s = sessions.first(where: { $0.tty == tty }) { selected = s.id; return }
+            }
         }
     }
 

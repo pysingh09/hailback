@@ -29,8 +29,10 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
 - **Attach File** (⌘O) uploads files and types their paths into the chat (no Enter).
 - **End Chat** (⇧⌘W, toolbar ⓧ, or right-click a chat in the list or a tab, or a tab's ✕) asks first, then stops the agent
   and closes its tab; works for plain Terminal tab chats too.
-- Appearance (Settings): colour mode Auto, Light or Dark (nothing else to tune); soft low-glare colours (no pure black/white), terminal text
-  size. Short fades when switching; none with Reduce Motion.
+- Look: near-black layers in dark, a white page in light, hairlines instead of shadows, and colour only where it means
+  something: yellow waits on you, green works, blue is new, red failed (rules in [`DESIGN.md`](../DESIGN.md)). Colour mode Auto, Light or
+  Dark, and the terminal text size, are in Settings → Appearance. Short fades when switching; none with Reduce Motion.
+- **Search** (⌘F): every message in your chats; results on the left, the message on the right. ↑↓ chooses, ↩ opens the chat.
 - **Moving between chats:** ⌘J jumps to the next chat waiting on you (approvals, then questions, then finished-unread; longest
   wait first; press again to move on; ⌥Space uses the same order). ⇧⌘] / ⇧⌘[ next / previous tab, ⌘R rename. Tabs show the
   project folder before the name; the end-chat ✕ shows on hover. The list has a Finished section for chats that finished
@@ -49,16 +51,91 @@ Needs Xcode's command line tools (Swift 5.9+) and macOS 14+. The Hailback server
   Developer ID) certificate when there is one; an ad-hoc signed build runs but macOS refuses its notifications.
   Problems are logged to `~/Library/Logs/Hailback.log`.
 
+## Voice control
+
+Talk to Hailback from any app. Off by default: turn on **Settings → General → Talk to Hailback with ⌥\`** (the key above Tab).
+
+- **Hold ⌥\`** while you speak and let go, or **tap it** and talk; a pause ends what you say. With the avatar on, pressing and
+  holding it or its Talk button works too.
+- **What you can say:** "what needs me?", "what is the docs chat doing?", "tell the API one to run the tests", "approve it",
+  "pick the second one", "stop", "end the finished ones", "new chat in shop, fix the header". Bigger requests go to a **main
+  chat**, a Claude Code chat that Hailback starts when it is first needed.
+- **Keep the conversation going** (a second switch): after each answer the microphone opens again, so you can just reply. **End**,
+  "that's all" or a tap on the key closes it, and so does a long silence (it asks "Anything else?" first); **Mute** keeps the
+  conversation with the microphone off. With the natural voice (Kokoro) you can talk over an answer to stop it.
+- **Your tasks stay in view:** each task you give has a line, in your words, on the panel (working, queued, needs you, done) with its running time.
+  The list belongs to this conversation and is cleared when it ends.
+  The conversation stays open while one is running, with the microphone closed, and reads out the result. "Tell me when the
+  API chat is done" does the same for work that was already running.
+- **Closing a chat** ("I'll continue later, close it for now") keeps it saved, so you can continue it later.
+- **It asks for a yes** before it sends a message, passes your words to the main chat, approves, ends or starts a chat. Opening
+  a chat and stopping the work in the chat you have open happen straight away. With
+  `voice_trust` on (see [Setup](../docs/SETUP.md#voice-control-mac-app)) clear requests go ahead without one; endings, approvals and, in a
+  continuing conversation, jobs for the main chat are said first with a few seconds to stop them: **Escape**, or **Stop** on the panel.
+- **Voice history** (off by default): what it heard and answered, as text on this Mac, with Copy and Clear. Never sound, and
+  never the command of an approval.
+
+What it needs and what leaves your Mac: [Setup](../docs/SETUP.md#voice-control-mac-app).
+
+## Desk
+
+One place for all your chats, off until you turn it on in Settings. It opens beside the avatar, over the app you're in, and
+Hailback doesn't come forward. Open it with the avatar's tray button, the menu bar menu or **⌘D** in Hailback; **Esc**, the × or
+the same button closes it and the keyboard goes back to your app. Drag the avatar and it follows, or drag
+the card itself and it stays where you leave it (double-click its title: back beside the avatar). Drag its free edges or corner to change its size (remembered); double-click there for the usual size.
+
+- **One card at a time**: an approval, a question, a chat that may be stuck, or everything that finished. A card never changes
+  under your hand; what comes after it is in the line at the bottom. **Later** puts it at the back.
+- **Finished chats** show what came out in a sentence or two, written by Claude (Sonnet, on your plan, once per answer, and only
+  while the Desk is open). **Show what it said** has the full answer.
+- **Approvals are never summed up**: the card shows the exact command or file edit. If it can't show all of it, it offers
+  **Open Chat** instead of Yes.
+- **Type** to answer the card. Enter only sends your words; a permission needs a clear yes or no. Start with a chat's name
+  (`docs: fix the header`) or use the **To** menu for another chat. **Hailback decides** is the default: a plain yes, no or
+  choice goes to the card at once, other words for that chat go there as you typed them, and for any other chat it asks first.
+- **Talk** with the microphone in the box, or **⌥\`** while the Desk is on screen: your words go with the card you see, and the
+  conversation stays in the Desk. New cards are read out (a command never is). "Later" and "got it" work too; a permission
+  needs "approve", or a click on Yes. With voice off, cards are read only while replies are read aloud (⇧⌘L).
+- An answer counts only for the card you saw: if that chat has moved on, nothing is sent and the new card is shown.
+- `~/.config/hailback/desk-use.jsonl` counts cards shown, answered and opened (time and kind only, on this Mac).
+
+`tools/test_desk_mac.sh` checks the card order and what typed words mean.
+
+## Avatar
+
+A small floating figure that shows what all your Claude chats are doing and how it feels, tells you which ones finished
+or need you, and starts a voice conversation. Turn it on with **Show Avatar** in the menu bar menu or in Settings.
+
+- **Looks:** Buddy (a small figure with arms and feet), Lantern, Pearl or Glass.
+- **Body:** resting, thinking, reading, working, juggling several chats, a step that failed, a chat that finished, a chat
+  that needs you. Buddy holds a laptop while chats work, waves when one needs you and throws its arms up when one is done.
+- **Face and colour:** a feeling Claude sets itself with `tools/feel.py`. The newest one from any chat shows and fades
+  over 4 minutes. This needs the hook from `tools/voice_hook.py`; it asks Claude only while the avatar is on screen.
+- **Updates:** above it, up to three chats that need you or just finished, with their name and latest message. Click one to
+  open it; point at it to **Reply** or dismiss it. Chats that are still working aren't listed. Only chats in Hailback's own
+  list show. The arrow under the avatar (or Settings) hides them; a coloured dash then says there is something.
+- **Point at it** for New Chat (type the first message right there; it starts in your New Chat folder), Talk (with voice
+  control and "Keep the conversation going" on), reading replies aloud (on or off with one click) and Open Hailback.
+- **On the figure itself:** press and hold to talk, drag to move, double-click to open the chat it's reacting to,
+  right-click to hide it. Clicks beside the figure go to what's behind it.
+- **Moves out of the pointer's way** (Settings, off by default): it fades as the pointer passes, slides aside if you stay,
+  and clicks go through it; hold ⌥ for all of the above.
+- Easy on the eyes: it settles within 10 s, is dimmer 20:00-07:00, follows Reduce Motion and stops drawing when covered.
+  `tools/test_avatar_mac.sh` checks this.
+
 ## Settings (⌘,)
 
-- **General:** server address (with a connection test), chat list refresh rate, open at login, ⌥Space, menu bar item,
-  Dock badge.
-- **Chats:** chat tabs on/off, show idle chats, sort by recent or name, ask before ending, New Chat's agent and folder
-  (or ask each time).
-- **Notifications:** needs-you and finished on/off, Mac health alerts (critical only / with warnings / never), a sound for each (any macOS system sound, with preview), also while
-  Hailback is in front, quiet hours.
+Sections in a sidebar:
+
+- **General:** server address (with a connection test), open at login, ⌥Space, voice control and its history, menu bar item,
+  avatar (on/off, look, chat updates, moving out of the way), Dock badge and bounce.
+- **Chats:** tabs, the Next bar, idle chats, chats without a live terminal, sort by recent or name, ask before ending, New Chat's
+  agent and folder (or ask each time).
+- **Notifications:** needs-you and finished on/off, a sound for each (any macOS system sound, with preview), also while Hailback
+  is in front, Mac health alerts (critical / with warnings / never), quiet hours.
 - **Appearance:** colour mode Auto / Light / Dark, hide the toolbar in full screen, text size.
-- **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps, refresh rate for plain Terminal tabs.
+- **Terminal:** Option as Meta, copy on select, scroll speed for full-screen apps.
+- **Voice:** which voice reads aloud and how fast, and reading Claude's replies aloud (⇧⌘L).
 
 ## How it works
 

@@ -125,15 +125,16 @@ struct ScreenPane: View {
             ScreenView(controller: controller, session: session)
             HStack(spacing: 8) {
                 TextField("Reply to \(session.title) (Enter sends)", text: $reply)
-                    .textFieldStyle(.roundedBorder)
+                    .modifier(LookField())
                     .onSubmit { send() }
-                Button("Send") { send() }.disabled(reply.trimmingCharacters(in: .whitespaces).isEmpty)
+                Button("Send") { send() }.buttonStyle(LookButton(main: true)).disabled(reply.trimmingCharacters(in: .whitespaces).isEmpty)
             }
             .padding(8)
             Text("Plain Terminal tab: its live text, refreshed live. Chats you start with New Chat get the full terminal.")
                 .font(.caption).foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 10).padding(.bottom, 6)
         }
+        .background(Look.surface)
     }
 
     private func send() {

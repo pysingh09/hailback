@@ -13,16 +13,21 @@ struct Session: Decodable, Identifiable, Hashable {
     let cwd: String?
     let term: Bool?
     let last_activity: Double?
+    let last_reply: String?  // the end of its newest answer
     let pinned: Bool?
     let archived: Bool?
     let starting: Bool?
     let pending_tool: PendingTool?
+    let pending_print: String?  // which request is open: sent back with an answer, so it can't land on another one
     let entrypoint: String?
+    let main: Bool?  // the chat that runs the others for you
 
     // the name you gave the chat (or the tab's title) first, like the web app
     var title: String { [tab_title, name, agent_label].compactMap { $0 }.first { !$0.isEmpty } ?? "Chat" }
     var needsYou: Bool { state == "approval" || state == "needs_you" }
     var working: Bool { state == "working" }
+    var needsApproval: Bool { state == "approval" }
+    var asksYou: Bool { state == "needs_you" }
     var hasTerminal: Bool { term == true }
     /// A Code chat in the Claude desktop app: Hailback sees its status and messages, but it has no terminal.
     var isDesktop: Bool { entrypoint == "claude-desktop" }
@@ -48,6 +53,7 @@ struct PendingTool: Decodable, Hashable {
     let name: String?
     let brief: String?
     let screen_menu: ScreenMenu?
+    let second: String?  // what the middle button really does; "" = there is no such option; nil = an older server
     let questions: [Question]?
 }
 
@@ -132,6 +138,30 @@ final class HailbackAPI: @unchecked Sendable {
         return r.sessions
     }
 
+    #if os(macOS)
+    /// The Desk's cards. Asking for them is what makes the server write the summaries.
+    func desk() async throws -> DeskNews {
+        let (data, resp) = try await session.data(from: base.appendingPathComponent("api/desk"))
+        try check(resp)
+        return try JSONDecoder().decode(DeskNews.self, from: data)
+    }
+
+    /// Every Claude chat, for the avatar: quick to answer, so it can be asked every second.
+    func avatarChats() async throws -> [AvatarChat] {
+        struct Feeling: Decodable { let name: String; let strength, at: Double }
+        struct Chat: Decodable { let id: String; let state: String; let tool: String?; let tool_failed_at: Double?; let last_activity: Double; let feeling: Feeling? }
+        struct Response: Decodable { let chats: [Chat] }
+        var req = URLRequest(url: base.appendingPathComponent("api/avatar"))
+        req.timeoutInterval = 5
+        let (data, resp) = try await session.data(for: req)
+        try check(resp)
+        return try JSONDecoder().decode(Response.self, from: data).chats.map {
+            AvatarChat(id: $0.id, state: $0.state, tool: $0.tool, toolFailedAt: $0.tool_failed_at, lastActivity: $0.last_activity,
+                       feeling: $0.feeling?.name, strength: $0.feeling?.strength ?? 0, feltAt: $0.feeling?.at ?? 0)
+        }
+    }
+    #endif
+
     /// Your messages and Claude's replies, in every chat (running or not), that contain `q`.
     func search(_ q: String) async throws -> [SearchChat] {
         var c = URLComponents(url: base.appendingPathComponent("api/search"), resolvingAgainstBaseURL: false)!
@@ -181,6 +211,7 @@ final class HailbackAPI: @unchecked Sendable {
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         guarded(&req)
+        if path == "api/voice/end-many" { req.timeoutInterval = 90 }  // seconds for each chat
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.data(for: req)
         try check(resp)

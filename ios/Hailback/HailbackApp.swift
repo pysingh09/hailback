@@ -21,6 +21,6 @@ struct HailbackApp: App {
 struct RootView: View {
     @EnvironmentObject var store: Store
     var body: some View {
-        if store.paired { ChatListView() } else { PairView() }
+        Group { if store.paired { ChatListView() } else { PairView() } }.tint(Look.ink)
     }
 }

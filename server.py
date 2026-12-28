@@ -14,6 +14,9 @@ Stdlib only. Binds to 127.0.0.1.
 import glob, json, os, re, secrets, signal, subprocess, sys, time
 from hashlib import sha256
 from ssl import SSLSocket
+import desk
+import feelings
+import voicectl
 import providers
 import tmuxctl
 import commands
@@ -312,6 +315,56 @@ def _tool_brief(block):
     return f"{name}: {str(detail)[:90]}" if detail else name
 
 
+def tool_failed_at(lines):
+    """When the newest tool result is an error: its time (epoch). None if it worked or you declined it."""
+    from datetime import datetime
+    for line in reversed(lines):
+        if '"tool_result"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+            r = [b for b in e["message"]["content"] if isinstance(b, dict) and b.get("type") == "tool_result"]
+            if not r:
+                continue
+            if not r[-1].get("is_error") or "user doesn't want to" in str(r[-1].get("content")):
+                return None
+            return datetime.fromisoformat(e["timestamp"].replace("Z", "+00:00")).timestamp()
+        except (ValueError, KeyError, TypeError, AttributeError):
+            continue
+    return None
+
+
+def tool_running(lines):
+    """The tool running right now, or None: every tool of the newest step has its result (the agent is thinking or
+    writing). `pending_tool` can't tell: it keeps the last tool until the next message."""
+    finished, step = set(), None
+    for line in reversed(lines):
+        if '"assistant"' not in line and '"user"' not in line:
+            continue
+        try:
+            e = json.loads(line)
+            msg = e.get("message") or {}
+            blocks = msg.get("content")
+        except (ValueError, AttributeError):
+            continue
+        blocks = [b for b in blocks if isinstance(b, dict)] if isinstance(blocks, list) else []
+        if e.get("isSidechain") or e.get("isMeta"):
+            continue
+        if e.get("type") == "user":
+            results = {b.get("tool_use_id") for b in blocks if b.get("type") == "tool_result"}
+            if not results or step:
+                return None  # your message, or the step before
+            finished |= results
+        elif e.get("type") == "assistant":
+            if step and msg.get("id") != step:
+                return None
+            step = msg.get("id") or "?"
+            for b in reversed(blocks):
+                if b.get("type") == "tool_use" and b.get("id") not in finished:
+                    return b.get("name") or None
+    return None
+
+
 def transcript_info(session_id):
     paths = glob.glob(f"{PROJ_DIR}/*/{session_id}.jsonl")
     if not paths:
@@ -327,11 +380,13 @@ def transcript_info(session_id):
         info.update(last_prompt="", last_reply="", last_tool="", choices=[], pending_tool=None)
         with open(path, "rb") as f:
             f.seek(max(0, st.st_size - window))
-            lines = f.read().decode("utf-8", "ignore").splitlines()
+            lines = f.read().decode("utf-8", "replace").split("\n")  # not splitlines(): a reply can hold U+2028
         _scan(lines, info)
         if info["last_prompt"] or window >= st.st_size:
             break
     info["claude_ts"] = _claude_times(lines)
+    info["tool_failed_at"] = tool_failed_at(lines)
+    info["tool_running"] = tool_running(lines)
     _tr_cache[path] = (st.st_mtime, st.st_size, info)
     return info
 
@@ -635,11 +690,13 @@ def parse_choices(text):
 
 
 def _scan(lines, info):
-    seen_assistant = False
+    seen_assistant, said = False, []  # said: everything the agent wrote since your last message, newest first
     for line in reversed(lines):
         try:
             e = json.loads(line)
         except Exception:
+            if line.strip() and not info["last_prompt"]:
+                said.append(line)  # unreadable: then last_reply isn't known to be all of it
             continue
         msg = e.get("message") or {}
         if e.get("type") == "assistant":
@@ -648,7 +705,7 @@ def _scan(lines, info):
                 seen_assistant = True
                 for b in reversed(content if isinstance(content, list) else []):
                     if isinstance(b, dict) and b.get("type") == "tool_use":
-                        pt = {"name": b.get("name", ""), "brief": _tool_brief(b)}
+                        pt = {"id": b.get("id", ""), "name": b.get("name", ""), "brief": _tool_brief(b)}
                         if b.get("name") == "AskUserQuestion":
                             pt["questions"] = [
                                 {"question": q.get("question", ""), "multi": bool(q.get("multiSelect")),
@@ -657,6 +714,10 @@ def _scan(lines, info):
                                 for q in (b.get("input") or {}).get("questions") or []]
                         info["pending_tool"] = pt
                         break
+            # every text block, also the ones _text_of leaves out
+            t = content if isinstance(content, str) else " ".join(str(b.get("text")) for b in content if isinstance(b, dict) and b.get("type") == "text")
+            if t.strip() and not info["last_prompt"]:
+                said.append(t.strip())
             if not info["last_tool"] and not info["last_reply"]:
                 for b in reversed(content if isinstance(content, list) else []):
                     if isinstance(b, dict) and b.get("type") == "tool_use":
@@ -680,6 +741,9 @@ def _scan(lines, info):
                     info["last_prompt_ts"] = 0
         if info["last_prompt"] and info["last_reply"]:
             break
+    # is last_reply all of it? Not when the start of the turn wasn't found. And which text it was, to notice a new one
+    info["reply_whole"] = bool(info["last_prompt"]) and said == [info["last_reply"]]
+    info["reply_id"] = sha256("\n\n".join(said).encode("utf-8", "replace")).hexdigest()[:12]
 
 
 def classify(raw, pending, reply):
@@ -802,6 +866,446 @@ _sess_cache = {"t": 0.0, "v": None}
 _sess_lock = __import__("threading").Lock()
 
 
+def pending_print(s):
+    """A short fingerprint of what this chat is asking right now, "" when it asks nothing. An answer that carries it
+    counts only while the same request is still open (answer_key, answer_menu)."""
+    pt = (s or {}).get("pending_tool")
+    if not pt or s.get("state") != "approval":
+        return ""
+    menu = pt.get("screen_menu") or {}
+    what = [s.get("session_id"), pt.get("id", ""), pt.get("name", ""), pt.get("brief", ""), pt.get("questions"),
+            menu.get("question"), menu.get("options"), pt.get("seen")]  # seen: the whole box, brief can be cut; not which option is highlighted: that moves by itself
+    return sha256(json.dumps(what, sort_keys=True).encode()).hexdigest()[:12]
+
+
+def _still_asked(sid, seen):
+    """Is the request the answer is for still the one on screen? No fingerprint (an older app) = not checked."""
+    if not seen:
+        return True
+    invalidate_sessions()  # not the list from a second ago
+    return pending_print(_session_of(sid)) == seen
+
+
+def _request(name, inp):
+    """What a tool call will really do, for the approval buttons: the command itself, not the agent's description."""
+    what = inp.get("command") or inp.get("file_path") or inp.get("notebook_path") or inp.get("url") or inp.get("path") or ""
+    if not what:
+        what = json.dumps(inp, ensure_ascii=False) if inp else ""
+    what = " ⏎ ".join(l for l in str(what).splitlines() if l.strip())
+    label = "" if name in ("Bash", "PowerShell") else _tool_brief({"name": name})
+    return _shorten(f"{label}: {what}" if label and what else label or what)
+
+
+def _yes_and_more(option):
+    """Is this the "Yes, and don't ask again" kind of option? Never the one that switches to auto mode."""
+    return bool(option.startswith("Yes") and re.search(r"don.t ask again|always allow|accept edits|allow all edits", option) and "auto mode" not in option)
+
+
+def _shorten(t, most=400):
+    """Cut text says so at the start, where a short label still shows it."""
+    return t if len(t) <= most else f"(LONG, {len(t)} characters: read all of it in the chat) {t[:most]}…"
+
+
+def _box_shows(call, box, cwd):
+    """Is this tool call surely the one in the permission box? Tools we don't know: no, then the box's own text is used."""
+    name, inp = call
+    tight = lambda t: re.sub(r"\s+", "", str(t or ""))
+    if name == "Bash":
+        return box["kind"] == "Bash command" and tight(inp.get("command")) == tight(box["body"])
+    kinds, path = {"Write": ("Create file", "Overwrite file"), "Edit": ("Edit file",)}.get(name, ()), str(inp.get("file_path") or "")
+    return bool(box["kind"] in kinds and path and box["shown"]
+                and os.path.normpath(os.path.join(os.path.expanduser(cwd), box["shown"][0])) == os.path.normpath(path))
+
+
+def _asked_for(s, pt):
+    """The request a Claude Code chat waits on, as `pending_tool`. The transcript can be behind: it may still hold the
+    request before, or several at once. So its text counts only when one call is open and the screen shows that one;
+    otherwise the text comes from the screen."""
+    calls = _open_calls(s["session_id"])
+    text = providers.screen_text(s["tty"], lines=60, max_age=1.5) if TTY_RE.match(s.get("tty") or "") else ""
+    menu, box = providers.screen_menu(text), voicectl.prompt_box(text)
+    if not box and pt.get("name") == "AskUserQuestion" and any(n == "AskUserQuestion" for n, _ in calls):
+        return pt  # with a permission box up, its keys would answer that instead
+    one = calls[0] if len(calls) == 1 else None
+    if one and not (_box_shows(one, box, s.get("cwd") or "") if box else one[0] == "ExitPlanMode"):  # a plan has no box
+        one = None
+    about = pt.get("brief", "") if one else ""
+    if one:
+        name, brief = one[0], _request(*one)
+    elif box:
+        name, brief = box["kind"], _shorten(" ⏎ ".join(x for x in ("" if box["kind"] == "Bash command" else box["kind"] + ":", *box["shown"]) if x).replace(": ⏎ ", ": "))
+    elif calls or not menu:
+        name, brief = "unknown", "(Can't tell which request is open: read it in the chat)"
+    else:
+        return None  # another menu: its own options become buttons
+    options = [o.strip() for o in (menu or {}).get("options") or []]
+    if options and not ("Yes" in options and any(re.match(r"No\b", o) for o in options)):
+        # not a plain yes or no (a plan to accept...): its real options, not our three
+        return {"name": "menu", "brief": brief, "about": about, "seen": desk.seen(box), "screen_menu": {**menu, "question": f"{brief} · {menu['question']}"}}
+    return {"id": pt.get("id", "") if one else "", "name": name, "brief": brief, "about": about, "seen": desk.seen(box), "options": options,
+            "second": next(iter([o for o in options if _yes_and_more(o)]), "")}  # what the middle button really does; "" = no such option
+
+
+def _type_no(sid, s, index, same):
+    """No, by its number: that needs no key press in front, so it works from any app and on a locked Mac. The Enter
+    after it in Terminal finds an empty input box: a No ends the step, with the other requests in it."""
+    return press_key(sid, str(index + 1)) if same(providers.screen_text(s.get("tty") or "", lines=60, max_age=0)) else "changed"
+
+
+def answer_key(sid, key, seen=""):
+    s = _session_of(sid) or {}
+    pt = s.get("pending_tool") or {}
+    ours = key in ("1", "2", "3") and os.name != "nt" and s.get("agent") == "claude-code" and s.get("state") == "approval" \
+        and pt.get("name") and not pt.get("questions") and not pt.get("screen_menu")
+    # a fresh look first: the check below then compares with the screen as it is now, not a second ago
+    text = providers.screen_text(s.get("tty") or "", lines=60, max_age=0) if ours else ""
+    if not _still_asked(sid, seen):
+        return "changed"
+    if not ours and s.get("agent") == "claude-code" and TTY_RE.match(s.get("tty") or ""):
+        # the number has to mean what the app showed: not when a permission box or another menu is up now
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+        menu, qs = providers.screen_menu(text), pt.get("questions")
+        if voicectl.prompt_box(text) or (qs and not any(desk.on_screen(q, menu) for q in qs)):
+            return "changed" if qs else "its options aren't a plain yes or no, so nothing was pressed. Answer it in the chat"
+    if not ours:
+        return press_key(sid, key)
+    # The apps' Yes, "Yes, don't ask again" and No send 1, 2 and 3. On screen No can be 2, 3 or 4, and 3 (or 2) can be
+    # "Yes, and switch to auto mode": find each by its words
+    options = [o.strip() for o in (providers.screen_menu(text) or {}).get("options") or []]
+    fits = {"1": lambda o: o == "Yes", "3": lambda o: re.match(r"No\b", o),
+            "2": _yes_and_more}[key]
+    at = [i for i, o in enumerate(options) if fits(o)]
+    if len(at) != 1:
+        return "that option isn't on its screen, so nothing was pressed. Answer it in the chat"
+    # Yes: only Enter on the highlighted option, with the same box still up. In Terminal an Enter follows a typed
+    # number, which could say yes to the next request
+    was = voicectl.prompt_box(text)
+    if not was and key != "3":
+        return "couldn't read the whole request on its screen, so nothing was pressed. Answer it in the chat"
+    same = lambda now: voicectl.prompt_box(now) == was and [o.strip() for o in (providers.screen_menu(now) or {}).get("options") or []] == options
+    if key == "3":
+        return _type_no(sid, s, at[0], same)
+    r = screen_choose(sid, at[0], still=same)
+    return "ok" if r.get("ok") else r.get("error") or "not answered"
+
+
+def answer_menu(sid, index, seen=""):
+    s = _session_of(sid) or {}
+    if not seen or os.name == "nt" or not TTY_RE.match(s.get("tty") or ""):
+        return screen_choose(sid, index) if _still_asked(sid, seen) else {"ok": False, "error": "changed"}
+    # the screen as it is now, compared with what was shown; and it has to stay that way until Enter
+    look = lambda text: (voicectl.prompt_box(text), *[(providers.screen_menu(text) or {}).get(k) for k in ("question", "options")])
+    was = look(providers.screen_text(s["tty"], lines=60, max_age=0))
+    if not _still_asked(sid, seen):
+        return {"ok": False, "error": "changed"}
+    return screen_choose(sid, index, still=lambda text: look(text) == was)
+
+
+VOICE = voicectl.Claude()
+_desk_claude = desk.Claude()
+DESK = desk.Notes(_desk_claude, os.environ.get("HAILBACK_DESK") or os.path.join(HOME, ".config", "hailback", "desk-notes.json"))
+
+
+def _not_a_chat(pid):
+    """Hailback's own Claude processes: Claude Code records them like any other session."""
+    return pid == VOICE.pid or pid in _desk_claude.pids
+
+
+def _desk_note(s):
+    """The summary of a chat's last answer, or None while it's being made."""
+    def source():
+        turns = (conversation(s["session_id"], 60) if s.get("agent") == "claude-code" else providers.conversation(s)) or []
+        at = max((i for i, t in enumerate(turns) if t.get("role") == "you"), default=-1)
+        # all it wrote after its last tool: an answer can be more than one text
+        answer, last = [], turns[at + 1:]
+        for t in reversed(last):
+            if t.get("role") == "claude":
+                answer.insert(0, str(t.get("text") or ""))
+            elif answer:
+                break
+        return str(turns[at].get("text") or "") if at >= 0 else "", _VOICE_LINE.sub("", "\n\n".join(answer)).strip()
+    return DESK.get(s["session_id"], s.get("reply_id") or sha256((s.get("last_reply") or "").encode("utf-8", "replace")).hexdigest()[:12], source)
+
+
+# the line for reading aloud (tools/voice_hook.py) often leaves out what a yes would do: the summary is made without it
+_VOICE_LINE = re.compile(r"^[ \t>*_-]*\**Voice:\**.*$", re.M | re.I)
+
+
+def _desk_request(s):
+    text = providers.screen_text(s["tty"], lines=60, max_age=0) if TTY_RE.match(s.get("tty") or "") else ""
+    calls = _open_calls(s["session_id"]) if s.get("agent") == "claude-code" else []
+    return desk.request(s.get("pending_tool") or {}, calls, voicectl.prompt_box(text), providers.screen_menu(text), s.get("cwd") or "", _box_shows)
+
+
+def desk_cards():
+    return desk.cards(sessions(), _desk_note, _desk_request, voicectl.view, voicectl.title, time.time())
+
+
+def _voice_recent(s):
+    """What you last said in a chat, so a vague command can be matched to it."""
+    try:
+        turns = conversation(s["session_id"], 40) if s.get("agent") == "claude-code" else providers.conversation(s)
+        return [str(t.get("text", ""))[:160] for t in turns if t.get("role") == "you"][-4:]
+    except Exception:
+        return []
+
+
+def _open_calls(sid):
+    """Tool calls in the chat's transcript that have no result yet: [(name, input)]."""
+    paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if SID_RE.match(sid or "") else []
+    if not paths:
+        return []
+    with open(max(paths, key=os.path.getmtime), "rb") as f:
+        f.seek(max(0, os.path.getsize(f.name) - 400_000))
+        lines = f.read().decode("utf-8", "replace").split("\n")
+    asked, done = {}, set()
+    for line in lines:
+        try:
+            blocks = json.loads(line)["message"]["content"]
+        except (ValueError, KeyError, TypeError):
+            continue
+        for b in blocks if isinstance(blocks, list) else []:
+            if isinstance(b, dict) and b.get("type") == "tool_use":
+                asked[b.get("id")] = (b.get("name") or "", b.get("input") if isinstance(b.get("input"), dict) else {})
+            elif isinstance(b, dict) and b.get("type") == "tool_result":
+                done.add(b.get("tool_use_id"))
+    return [c for i, c in asked.items() if i not in done]
+
+
+def _permission(s, text=None):
+    """The permission prompt on a Claude Code chat's screen right now (voicectl.permission), or None."""
+    if os.name == "nt" or s.get("agent") != "claude-code" or not TTY_RE.match(s.get("tty") or ""):
+        return None  # Windows: its menu keys go in one burst, without a last look before Enter
+    if text is None:
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    return voicectl.permission(text, providers.screen_menu(text), _open_calls(s["session_id"]), os.path.expanduser(s.get("cwd") or ""))
+
+
+def voice_answer(sid, do, seen):
+    """Answer the request that was read out, if that exact one is still on screen."""
+    invalidate_sessions()
+    s = _session_of(sid)
+    p = _permission(s) if s and s.get("state") == "approval" else None
+    if not p or not seen or p["print"] != seen or do not in ("approve", "deny") or (do == "approve" and not p["what"]):
+        return {"ok": False, "error": "changed"}
+    same = lambda text: (_permission(s, text) or {}).get("print") == seen
+    if do == "deny":
+        res = _type_no(s["session_id"], s, p["no"], same)
+        return {"ok": res == "ok", "error": None if res == "ok" else res}
+    return screen_choose(s["session_id"], p["yes"], still=same)
+
+
+_voice_about = (None, 0.0)  # the chat you last named by voice, and when
+
+
+def voice_decide(heard, open_sid, asked, open_mic=False, tasks=(), earlier=(), said=()):
+    global _voice_about
+    ss = [s for s in sessions() if s.get("agent") != "shell" and not s.get("archived")]
+    t0 = time.time()
+    d = voicectl.decide(heard, open_sid, ss, asked, VOICE, _voice_recent, trust=bool(CONFIG.get("voice_trust")), look=_permission,
+                        folders=[f["path"] for f in trusted_folders()[:30]], open_mic=open_mic, about=_voice_about[0] if t0 - _voice_about[1] < 180 else None, tasks=tasks, earlier=earlier, said=said)
+    if not d.get("ignored"):
+        i = voicectl._named_chat(heard, ss)
+        sid = ss[i]["session_id"] if i is not None else _voice_about[0] if t0 - _voice_about[1] < 180 else None
+        _voice_about = (sid, t0)
+    # what was decided and how long it took, never the words
+    _log(f"voice: {d['do']} {(d.get('sid') or '')[:8]} in {time.time() - t0:.1f} s ({VOICE.count} asked, {VOICE.tokens} tokens since start)")
+    return d
+
+
+def desk_decide(card, heard, asked, **k):
+    """voice_decide for what you said or typed while a Desk card was in front of you."""
+    def find(sid):
+        invalidate_sessions()
+        return _session_of(sid)
+    return desk.on_card(card, find, voicectl.view, voicectl.title, lambda said: voice_decide(heard, "", asked, said=said, **k), _desk_request)
+
+
+def voice_end(sid, seen):
+    """End the chat you said yes to, unless something happened in it since you were asked."""
+    invalidate_sessions()
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    if not seen or voicectl.view(s) != seen:
+        return {"ok": False, "error": "changed"}
+    return end_session(s["session_id"])
+
+
+def voice_end_many(chats):
+    """End the finished chats you said yes to, a few at a time (each takes seconds). One that changed since is left
+    alone, and named."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    def one(c):
+        sid, seen = (str(c.get("sid", "")), str(c.get("view") or "")) if isinstance(c, dict) else ("", "")
+        s = _session_of(sid)
+        if not s:
+            return "gone", ""
+        r = voice_end(sid, seen) if s.get("state") == "done" else {"error": "changed"}
+        return "ended" if r.get("ok") else "changed" if r.get("error") == "changed" else "failed", voicectl.title(s)
+    with ThreadPoolExecutor(4) as ex:
+        res = list(ex.map(one, chats[:10] if isinstance(chats, list) else []))
+    of = lambda how: [t for h, t in res if h == how]
+    said = f"Ended {len(of('ended'))}."
+    if of("changed"):
+        said += f" I left {', '.join(of('changed'))}: something changed there."
+    if of("failed"):
+        said += f" {', '.join(of('failed'))} didn't stop."
+    if of("gone"):
+        said += f" {len(of('gone'))} had already ended."
+    return {"ok": bool(of("ended")), "said": said, "error": None if of("ended") else "changed"}
+
+
+# The main chat: one Claude chat that runs the others for you (tools/hb.py), started when it's first needed.
+MAIN_FILE = os.environ.get("HAILBACK_MAIN") or os.path.join(HOME, ".config", "hailback", "main-chat.json")
+_main_lock = __import__("threading").Lock()
+_main_early = []  # said while it was still starting
+
+
+def _main_info():
+    try:
+        with open(MAIN_FILE, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _main_save(**kw):
+    os.makedirs(os.path.dirname(MAIN_FILE), exist_ok=True)
+    with os.fdopen(os.open(MAIN_FILE + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+        json.dump({**kw, "url": f"http://127.0.0.1:{PORT}"}, f)
+    os.replace(MAIN_FILE + ".tmp", MAIN_FILE)
+
+
+def _main_named(tty):
+    """Wait for the new chat to be listed, then mark it: the hook tells it what it is by its id."""
+    for _ in range(240):
+        time.sleep(0.5)
+        invalidate_sessions()
+        s = next((x for x in sessions() if x["tty"] == tty and x.get("agent") == "claude-code" and not x.get("starting")), None)
+        if not s:
+            continue
+        sid = s["session_id"]
+        with _state_lock:
+            st = load_state()
+            st["sessions"].setdefault(sid, {}).update(title="Main chat", pinned=True)
+            save_state(st)
+        with _main_lock:
+            _main_save(session_id=sid, tty=tty)
+            early, _main_early[:] = _main_early[:], []
+        invalidate_sessions()
+        for t in early:
+            queue_action(sid, "add", t)
+        return
+    with _main_lock:
+        _main_early.clear()
+
+
+def voice_main(text):
+    """Give your words to the main chat; start it if it isn't open."""
+    text = voicectl.plain_message(text)[:4000]
+    if not text:
+        return {"ok": False, "error": "nothing was said"}
+    with _main_lock:
+        info = _main_info()
+        s = _session_of(info["session_id"]) if info.get("session_id") else None
+        if not s and time.time() - info.get("starting", 0) < 120:
+            _main_early.append(text)
+            return {"ok": True, "queued": True}
+        if not s:
+            r = _tmux_new_session(str(CONFIG.get("main_chat") or "~"), text, "claude-code", terminal_tab=False)
+            if not r.get("ok"):
+                return r
+            _main_save(starting=time.time(), tty=r["tty"])
+            __import__("threading").Thread(target=_main_named, args=(r["tty"],), daemon=True).start()
+            return {"ok": True, "tty": r["tty"]}
+    if s.get("state") == "approval":
+        return {"ok": False, "error": "the main chat is waiting for your approval first"}
+    if s.get("state") == "working":
+        res = queue_action(s["session_id"], "add", text)
+        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True}
+    res = send_text(s.get("tty") or "", text)
+    return {"ok": res == "ok", "error": None if res == "ok" else res}
+
+
+VOICE_HISTORY = os.path.expanduser("~/.config/hailback/voice-history.jsonl")
+VOICE_KEEP = 1000  # newest entries
+VOICE_OUTCOMES = {"done": "Done", "started": "The new chat was started", "failed": "It didn't work",
+                  "unanswered": "No answer within 90 seconds, so nothing was done", "cancelled": "Cancelled, so nothing was done"}
+_vh_lock = __import__("threading").Lock()
+
+
+def voice_history():
+    try:
+        with open(VOICE_HISTORY, encoding="utf-8") as f:
+            lines = f.read().split("\n")
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        try:
+            out.append(json.loads(line))
+        except ValueError:
+            continue
+    return out
+
+
+def note_voice(**e):
+    """One line of the voice history: what was heard, what it answered, how it went. On this computer only, readable by
+    you only, and only when the app asks for it (Settings). Never sound, and never the command of an approval."""
+    e = {"ts": round(time.time(), 1), **{k: v[:600] if isinstance(v, str) else v for k, v in e.items() if v not in (None, "")}}
+    with _vh_lock:
+        rows = voice_history()[-VOICE_KEEP + 1:] + [e]
+        os.makedirs(os.path.dirname(VOICE_HISTORY), exist_ok=True)
+        tmp = VOICE_HISTORY + ".tmp"
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w", encoding="utf-8") as f:
+            f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in rows))
+        os.replace(tmp, VOICE_HISTORY)
+
+
+def _voice_result(r, keep):
+    if keep:
+        note_voice(do="result", answer="Queued" if r.get("queued") and r.get("ok") else "Done" if r.get("ok") else f"Not done: {r.get('error') or 'unknown reason'}")
+    return r
+
+
+def _approval_open():
+    return any(s.get("state") == "approval" for s in sessions())
+
+
+def _voice_said(d, waiting):
+    """The answer as the history may keep it. `waiting`: a chat has an approval open, and Claude saw its command, so
+    any words that could come from Claude or from that request are left out, not only the approval's own question."""
+    path = (d.get("post") or {}).get("path")
+    if path == "api/voice/answer":
+        return re.split(r"[?:] ", d.get("confirm") or d.get("say") or "")[0] + " (the request itself isn't saved)"
+    said = d.get("confirm") or d.get("say") or ""
+    if said and (waiting or path in ("api/key", "api/screen-choose")) and path not in ("api/voice/end", "api/voice/end-many", "api/interrupt"):
+        return "(not saved: a chat was waiting for an approval)"
+    return said
+
+
+def voice_send(sid, text, seen):
+    """Send a spoken message by chat id, only if the chat still looks the way it did when you were asked."""
+    text = voicectl.plain_message(text)
+    if not text:
+        return {"ok": False, "error": "there is no message to send"}
+    invalidate_sessions()
+    s = _session_of(sid)
+    if not s:
+        return {"ok": False, "error": "that session is no longer running"}
+    if voicectl.view(s) != seen:
+        return {"ok": False, "error": "changed"}
+    if s.get("state") == "approval":
+        return {"ok": False, "error": "that chat is waiting for an approval"}
+    if s.get("state") == "working":
+        res = queue_action(s["session_id"], "add", text)
+        return {"ok": bool(res.get("ok")), "error": res.get("error"), "queued": True}
+    res = send_text(s.get("tty") or "", text)
+    return {"ok": res == "ok", "error": None if res == "ok" else res}
+
+
 def sessions(max_age=1.0):
     """Session list, computed at most once per `max_age` seconds however many clients poll."""
     with _sess_lock:
@@ -811,6 +1315,8 @@ def sessions(max_age=1.0):
         note_starting(v)
         if carry_over_state(v):  # a pin, name or queued message from startup moved: list it under the real id
             v = _sessions_uncached()
+        for s in v:
+            s["pending_print"] = pending_print(s)
         _sess_cache.update(t=time.time(), v=v)
         return v
 
@@ -908,6 +1414,41 @@ def invalidate_sessions():
     _sess_cache["t"] = 0.0
 
 
+def avatar_chats():
+    """What the Mac app's avatar needs, once a second: from Claude Code's own files only. sessions() also asks the
+    Terminal app about its tabs, which can take seconds."""
+    st = load_state()
+    out = []
+    for f in glob.glob(f"{SESS_DIR}/*.json"):
+        try:
+            s = json.load(open(f))
+        except Exception:
+            continue
+        sid = s.get("sessionId")
+        if not s.get("pid") or not sid or _not_a_chat(s["pid"]) or not alive(s["pid"]):
+            continue
+        tr = transcript_info(sid)
+        state = classify(s.get("status"), marker(sid) is not None, tr.get("last_reply", ""))
+        mine = st["sessions"].get(sid, {})
+        if state not in ("working", "approval"):
+            if mine.get("archived") and state != "needs_you":
+                continue
+            if mine.get("parked"):
+                state = "waiting_others"
+        out.append({"id": sid, "state": state, "tool": tr.get("tool_running"), "tool_failed_at": tr.get("tool_failed_at"),
+                    "last_activity": tr.get("last_activity") or 0, "feeling": feelings.read(sid)})
+    return out
+
+
+def _menu_on(tty):
+    scr = providers.screen_text(tty, lines=60, max_age=1.5)
+    qs = providers.screen_questions(scr)
+    if qs:
+        return {"name": "AskUserQuestion", "brief": "", "questions": qs, "from_screen": True}
+    sm = providers.screen_menu(scr)
+    return {"name": "menu", "brief": sm["question"], "screen_menu": sm} if sm else None
+
+
 def _sessions_uncached():
     st = load_state()
     ttys = pid_ttys()
@@ -919,7 +1460,7 @@ def _sessions_uncached():
         except Exception:
             continue
         pid = s.get("pid")
-        if not pid or not s.get("sessionId") or not alive(pid):
+        if not pid or not s.get("sessionId") or _not_a_chat(pid) or not alive(pid):  # voice control's own Claude isn't a chat
             continue
         sid = s["sessionId"]
         tr = transcript_info(sid)
@@ -943,12 +1484,7 @@ def _sessions_uncached():
         # read it from the screen instead
         screen_q = None
         if state == "approval" and not (tr.get("pending_tool") or {}).get("name") and TTY_RE.match(tty or ""):
-            scr = providers.screen_text(tty, lines=70, max_age=1.5)
-            qs = providers.screen_questions(scr)
-            if qs:
-                screen_q = {"name": "AskUserQuestion", "brief": "", "questions": qs, "from_screen": True}
-            elif (sm := providers.screen_menu(scr)):
-                screen_q = {"name": "menu", "brief": sm["question"], "screen_menu": sm}
+            screen_q = _asked_for({"session_id": sid, "tty": tty, "cwd": s.get("cwd", "")}, {}) if voicectl.prompt_box(providers.screen_text(tty, lines=60, max_age=1.5)) else _menu_on(tty)
         # a menu Claude Code drew itself (/model, /resume, /config...): its options become buttons
         screen_m = None
         if state not in ("working", "approval") and TTY_RE.match(tty or ""):
@@ -987,6 +1523,8 @@ def _sessions_uncached():
             out[-1]["pending_tool"] = {"name": "menu", "brief": screen_m["question"], "screen_menu": screen_m}
         if screen_q:
             out[-1]["pending_tool"] = screen_q
+        elif state == "approval" and (tr.get("pending_tool") or {}).get("name") and os.name != "nt":
+            out[-1]["pending_tool"] = _asked_for({**out[-1], "tty": tty}, tr["pending_tool"]) or _menu_on(tty)
     # every other terminal tab (Codex, Gemini, shells, any program), through the agent providers
     try:
         tracked = set(st.get("tracked_ttys", []))
@@ -1010,11 +1548,14 @@ def _sessions_uncached():
     except Exception as e:
         print(f"providers error: {e!r:.200}", flush=True)
     qs = st.get("queue") or {}
+    main_sid = _main_info().get("session_id")
     for x in out:
         x["queue"] = qs.get(x["session_id"], [])
         # a name you gave the chat wins over the Terminal tab title everywhere (list, pushes, alerts)
         custom = ((st.get("sessions") or {}).get(x["session_id"]) or {}).get("title")
         x["terminal_title"] = x.get("tab_title", "")
+        if main_sid and x["session_id"] == main_sid:
+            x["main"] = True
         x["term"] = term_eligible(x) == ""
         if custom:
             x["tab_title"], x["custom_title"] = custom, True
@@ -1427,7 +1968,21 @@ def press_keys(sid, key):
           end try
         end repeat
       end tell
-      delay 0.25
+      -- only once Terminal really is in front (not from another full-screen app): the key goes to whatever is
+      set nowApp to ""
+      repeat 24 times
+        delay 0.05
+        tell application "System Events" to set nowApp to name of first application process whose frontmost is true
+        if nowApp is "Terminal" then exit repeat
+      end repeat
+      if nowApp is "Terminal" then  -- and this tab, not another Terminal window
+        tell application "Terminal" to if tty of selected tab of front window is not (item 1 of argv) then set nowApp to ""
+      end if
+      if nowApp is not "Terminal" then
+        tell application prevApp to activate
+        return "not in front"
+      end if
+      delay 0.15
       tell application "System Events" to {press}
       delay 0.1
       if prevApp is not "Terminal" then tell application prevApp to activate
@@ -1437,6 +1992,8 @@ def press_keys(sid, key):
         r = subprocess.run(["osascript", "-e", script, s["tty"]], capture_output=True, text=True, timeout=10)
     except subprocess.TimeoutExpired:
         return {"ok": False, "error": "the Mac didn't respond"}
+    if r.stdout.strip() == "not in front":
+        return {"ok": False, "error": "Terminal didn't come to the front, so no key was pressed. Answer it in its tab"}
     if r.stdout.strip() != "ok":
         err = r.stderr.strip()
         if "assistive" in err or "-1719" in err or "not allowed" in err:
@@ -1446,14 +2003,18 @@ def press_keys(sid, key):
 
 
 @terminal_action(lambda *a, **k: {'ok': False, 'error': NOT_AVAILABLE})
-def screen_choose(sid, index):
+def screen_choose(sid, index, still=None):
     """Pick option `index` of the menu on the tab's screen: arrow to it, then Enter (System Events).
-    When the option is already the selected one, a plain Enter (do script) does it, which works locked too."""
+    When the option is already the selected one, a plain Enter (do script) does it, which works locked too.
+    `still(text)`: is this screen the one the answer is for? Asked when picking, and again right before Enter."""
     s = _session_of(sid)
     if not s or not TTY_RE.match(s.get("tty") or ""):
         return {"ok": False, "error": "that session is no longer running"}
     sid = s["session_id"]  # a stand-in id from startup: use the real one from here on
-    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
+    menu = providers.screen_menu(text)
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
     if not (0 <= index < len(menu["options"])):
@@ -1486,11 +2047,14 @@ def screen_choose(sid, index):
     check = None
     for _ in range(8):  # Terminal redraws a moment after the key: wait for the highlight to arrive
         time.sleep(0.15)
-        check = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+        check = providers.screen_menu(text)
         if check and check["selected"] == index:
             break
     if not check or check["selected"] != index:  # never confirm something other than what was tapped
         return {"ok": False, "error": "the menu didn't move as expected, so nothing was confirmed. Try again or use Screen + keys"}
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
     return press_keys(sid, "enter")
 
 
@@ -1824,7 +2388,7 @@ def add_event(x, kind):
     """kind: approval | needs_you | finished | ended. Keeps the newest 200."""
     pt = x.get("pending_tool") or {}
     q = (pt.get("questions") or [{}])[0].get("question") if pt.get("questions") else ""
-    text = (q or (pt.get("brief") if kind == "approval" else "") or x.get("last_reply") or "")[:200]
+    text = (q or (pt.get("about", pt.get("brief")) if kind == "approval" else "") or x.get("last_reply") or "")[:200]
     ev = {"id": secrets.token_hex(6), "ts": time.time(), "sid": x["session_id"], "kind": kind,
           "title": x.get("tab_title") or x.get("name") or "", "project": os.path.basename(x.get("cwd", "").rstrip("/")) or "home",
           "text": text, "priority": x.get("priority", ""), "read": False}
@@ -2417,11 +2981,14 @@ def _win_press_keys(sid, key):
 
 
 @windows_action("screen_choose")
-def _win_screen_choose(sid, index):
+def _win_screen_choose(sid, index, still=None):
     s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
-    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
+    menu = providers.screen_menu(text)
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
     if not (0 <= index < len(menu["options"])):
@@ -2554,11 +3121,14 @@ def _tmux_press_keys(sid, key):
 
 
 @tmux_action("screen_choose")
-def _tmux_screen_choose(sid, index):
+def _tmux_screen_choose(sid, index, still=None):
     s = _session_of(sid)
     if not s:
         return {"ok": False, "error": "that session is no longer running"}
-    menu = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+    text = providers.screen_text(s["tty"], lines=60, max_age=0)
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
+    menu = providers.screen_menu(text)
     if not menu:
         return {"ok": False, "error": "the menu isn't on screen any more"}
     if not (0 <= index < len(menu["options"])):
@@ -2571,9 +3141,12 @@ def _tmux_screen_choose(sid, index):
         if check and check.get("selected") == index:
             break
         time.sleep(0.12)
-        check = providers.screen_menu(providers.screen_text(s["tty"], lines=60, max_age=0))
+        text = providers.screen_text(s["tty"], lines=60, max_age=0)
+        check = providers.screen_menu(text)
     if not check or check.get("selected") != index:
         return {"ok": False, "error": "the menu didn't move as expected, so nothing was confirmed"}
+    if still and not still(text):
+        return {"ok": False, "error": "changed"}
     ok = tmuxctl.keys(s["tty"], "enter")
     return {"ok": ok, "error": None if ok else "couldn't press Enter"}
 
@@ -3620,6 +4193,12 @@ class H(BaseHTTPRequestHandler):
             payload = {"sessions": sessions(), "client": "mac" if self._local() else "remote", "via": self._channel(), **_push_info()}
             stable = json.dumps(payload, sort_keys=True).encode()
             return self._send(200, json.dumps({"now": time.time(), **payload}), etag_body=stable, cache="no-cache")
+        if self.path == "/api/desk":
+            if not self._local():
+                return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
+            return self._send(200, json.dumps(desk_cards()), cache="no-store")
+        if self.path == "/api/avatar":
+            return self._send(200, json.dumps({"chats": avatar_chats()}), cache="no-store")
         if self.path == "/api/tts/voices":
             return self._send(200, json.dumps({"voices": tts_voices()}), cache="no-store")
         if self.path == "/api/search":
@@ -3833,8 +4412,57 @@ class H(BaseHTTPRequestHandler):
         if self.path == "/api/focus":
             return self._send(200, json.dumps({"ok": focus_tab(body.get("tty", ""))}))
         if self.path == "/api/key":
-            res = press_key(str(body.get("sid", "")), str(body.get("key", "")))
+            res = answer_key(str(body.get("sid", "")), str(body.get("key", "")), str(body.get("print") or ""))
             return self._send(200, json.dumps({"ok": res == "ok", "error": None if res == "ok" else res}))
+        if self.path.startswith("/api/voice/"):
+            if not self._local():  # the key is on this computer's keyboard
+                return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
+            if self.path == "/api/voice/warm":
+                VOICE.warm()
+                return self._send(200, json.dumps({"ok": True}))
+            keep = body.get("keep") is True
+            if self.path == "/api/voice/clear-history":
+                with _vh_lock:
+                    if os.path.exists(VOICE_HISTORY):
+                        os.remove(VOICE_HISTORY)
+                return self._send(200, json.dumps({"ok": True}))
+            if self.path == "/api/voice/outcome":  # how a command ended, when only the app knows
+                said = VOICE_OUTCOMES.get(str(body.get("what", "")))
+                if keep and said:
+                    note_voice(do="result", answer=said)
+                return self._send(200, json.dumps({"ok": bool(said)}))
+            if self.path == "/api/voice/history":
+                return self._send(200, json.dumps({"ok": True, "history": voice_history()[::-1][:300]}))
+            if self.path == "/api/voice/decide":
+                t0, heard, waiting = time.time(), str(body.get("heard", "")), keep and _approval_open()
+                if isinstance(body.get("card"), dict):
+                    d = desk_decide(body["card"], heard, body.get("asked"), open_mic=body.get("open_mic") is True, tasks=body.get("tasks"), earlier=body.get("earlier"))
+                else:
+                    d = voice_decide(heard, str(body.get("open", "")), body.get("asked"), body.get("open_mic") is True, body.get("tasks"), body.get("earlier"), body.get("said"))
+                if keep and not d.get("ignored"):  # other people's words are never kept
+                    s = _session_of(d["sid"]) if d.get("sid") else None
+                    note_voice(heard=heard, do=d["do"], chat=voicectl.title(s) if s else "", answer=_voice_said(d, waiting or _approval_open()), sec=round(time.time() - t0, 1))
+                return self._send(200, json.dumps(d))
+            if self.path == "/api/voice/end-many":
+                r = voice_end_many(body.get("chats"))
+                if keep:
+                    note_voice(do="result", answer=r["said"])
+                return self._send(200, json.dumps(r))
+            if self.path == "/api/voice/brief":
+                cur = _session_of(str(body.get("sid", "")))
+                waiting = keep and _approval_open()
+                d = voicectl.brief(cur, VOICE, _voice_recent, _permission) if cur else voicectl._say("ask", "That chat is gone.")
+                if keep:
+                    note_voice(do="read out", chat=voicectl.title(cur) if cur else "", answer=_voice_said(d, waiting or _approval_open()))
+                return self._send(200, json.dumps(d))
+            if self.path == "/api/voice/answer":
+                return self._send(200, json.dumps(_voice_result(voice_answer(str(body.get("sid", "")), body.get("do"), str(body.get("print") or "")), keep)))
+            if self.path == "/api/voice/end":
+                return self._send(200, json.dumps(_voice_result(voice_end(str(body.get("sid", "")), str(body.get("view") or "")), keep)))
+            if self.path == "/api/voice/main":
+                return self._send(200, json.dumps(_voice_result(voice_main(str(body.get("text", ""))), keep)))
+            if self.path == "/api/voice/send":
+                return self._send(200, json.dumps(_voice_result(voice_send(str(body.get("sid", "")), str(body.get("text", "")), str(body.get("view", ""))), keep)))
         if self.path == "/api/mark":
             sid = str(body.get("sid", ""))
             if not SID_RE.match(sid):
@@ -3979,7 +4607,7 @@ class H(BaseHTTPRequestHandler):
                 idx = int(body.get("index", -1))
             except Exception:
                 idx = -1
-            res = screen_choose(str(body.get("sid", "")), idx)
+            res = answer_menu(str(body.get("sid", "")), idx, str(body.get("print") or ""))
             if res.get("ok"):
                 invalidate_sessions()
             return self._send(200, json.dumps(res))

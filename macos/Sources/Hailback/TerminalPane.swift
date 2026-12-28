@@ -24,6 +24,7 @@ final class TermController: NSObject, TerminalViewDelegate {
         view.terminalDelegate = self
         view.controller = self
         view.allowMouseReporting = false  // clicks select text; only the wheel is passed on (see wheel())
+        view.changeScrollback(5000)  // like the web view; SwiftTerm's default (500) cut most of tmux's history
         Theme.apply(to: view)
         // follow light/dark switches (system or Settings) and font changes
         NotificationCenter.default.addObserver(forName: .themeChanged, object: nil, queue: .main) { [weak self] _ in
@@ -109,6 +110,10 @@ final class TermController: NSObject, TerminalViewDelegate {
             let j = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] ?? [:]
             vid = j["vid"] as? String ?? ""
             mode = j["mode"] as? String ?? "local"
+            // the history comes next: start empty, or a reconnect would add it below the old copy
+            filter = QueryFilter()
+            view.resetToInitialState()
+            view.scrollTo(row: .max)  // follow the latest line: a reset keeps "scrolled up" from the chat before
             onStatus?("")
             flushInput()
         case "history":

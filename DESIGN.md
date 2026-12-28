@@ -1,0 +1,71 @@
+# Hailback design rules
+
+The look follows the character of Raycast's site (reference: `design-md/raycast` in VoltAgent/awesome-design-md, MIT):
+near-black layers, hairlines instead of shadows, keycaps, and colour only where it means something. Don't use Raycast's
+logo, artwork, red stripes, product names or icons. It covers the Mac app, the iPhone app, the web page and the pairing page.
+
+Where the values live (change them together):
+- Mac and iPhone: `macos/Sources/Hailback/Look.swift`; terminal colours in `Theme.swift` (Mac) and `PhoneTheme` (iPhone).
+- Web: the "the look" block at the end of the styles in `index.html`, and the top of `pair.html`.
+
+Use the names, not raw colours in views.
+
+## Colours (dark / light)
+| Name | Dark | Light | For |
+|---|---|---|---|
+| canvas | 07080A | FFFFFF | the terminal's page |
+| surface | 0D0D0D | F7F7F8 | sidebar, tabs, toolbar |
+| card | 121212 | FFFFFF | approval bar, the avatar's buttons, cards |
+| raised | 1B1C1E | EDEDEF | buttons, the open chat's tab |
+| hairline | 242728 | E2E2E5 | every border and divider |
+| ink / muted | F4F4F6 / 9C9C9D | 1A1A1A / 626266 | text |
+| needs (yellow) | FFC533 | 7A4F00, dots E59A00 | waiting on you, warnings |
+| works (green) | 59D499 | 0A7A3B, dots 22A565 | working, healthy |
+| news (blue) | 57C1FF | 1757AC, dots 2B7DE0 | finished and not seen yet, switched on |
+| bad (red) | FF6161 | B62E30 | failed, critical |
+
+- Raycast has no light theme. Ours keeps the white page and Claude desktop's text colours, with the same shapes as dark.
+- Text is at least 4.5:1 on its background; terminal text at least 5:1.
+
+## Shapes and parts
+- Corners: 4 for keycaps and tags, 6 for buttons, tabs and rows, 10 for cards. No shadows.
+- One solid main button per bar (white in dark, black in light). The others are quiet, with a hairline.
+- Show the shortcut next to what it does (`Keycap`, or small inside a button).
+- A bar that waits on you has a 2 pt yellow edge, not a coloured background.
+- Fonts: the system's own (SF Pro, SF Mono).
+- Initials and icons are neutral; the ring or dot next to them carries the state.
+
+## Navigation and settings
+- The open item in any list, sidebar or tab row is a `raised` fill with a 6 corner. No accent colour, no side stripe.
+- Settings (Mac): a sidebar of sections; each page is titled cards of rows split by hairlines, label left, control right.
+  Build them from `LookParts.swift` (`Page`, `Card`, `Row`, `Segments`, `LookToggle`, `LookField`). The web uses the same rows.
+- A choice of 2 to 4 short options is a segmented row (`Segments`); longer lists are the system's menu.
+- Search (Mac) works like a command palette: field on top, results left, preview right, keys in a bar at the bottom.
+- Every window has `WindowLook()` and never paints over its title bar, or the close button disappears.
+- Web "Match Terminal" keeps the terminal palettes' own colours and takes only the shapes.
+- System parts stay native: menus, alerts, sliders, steppers, the iPhone's lists and sheets (recoloured only).
+
+## Voice panel and history
+- The panel is a `card` with a hairline and a 10 corner. It never takes the keyboard, and clicks beside it reach the window under it.
+- What you say is on the right in a bubble; what Hailback says is plain text on the left. Older rounds are smaller and `muted`.
+- Whatever a yes agrees to is shown in full, never cut off. Yes is the one main button. While something is about to go, it is **Stop**.
+- The bar at the bottom says whose turn it is (Listening, Thinking, Speaking) with five moving bars: red while the
+  microphone is open, because that must never be missed. **End** is the only red button.
+- The tasks you gave by voice are listed above the bar, in your words with the chat under them: a dot in the state's colour (green working, amber needs you), the
+  state in words and how long it runs; a counter on top when there are two or more. A finished one shows a check and goes after 8 seconds; the list is empty again when the conversation ends.
+  While it only waits for them, the panel shrinks to this list and the bar.
+- Voice History is a plain list split by hairlines, with its buttons in a bar at the bottom.
+
+## Desk
+- A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app; never a window of its own. One card, one box to type in at the bottom. Avatar off: it's drawn on the card. Never a list of chats or a chat history.
+- A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**.
+- One main button per card. Text that isn't a summary says so. The last exchange is one `muted` line above the card.
+- The microphone in the box is red while it's open. In a conversation the avatar here is the speaker, and there is no voice panel.
+- Buttons of a new card wait 0.6 seconds, so a click meant for the card before does nothing.
+
+## Avatar
+A small friendly face, never a glowing-eyed orb: round dark eyes with a catch-light, soft cheeks, a small mouth, gentle lids.
+Looks (Settings): Lantern (warm, the default), Pearl (pale), Glass (dark, softened). It follows Auto / Light / Dark and fades
+over. Feeling colours are the same in both themes, because they carry meaning. In a voice conversation it is the speaker: it
+listens, thinks and talks, stays put, and the conversation opens beside it.
+Check both with `tools/test_avatar_mac.sh picture.png`.

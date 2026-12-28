@@ -6,6 +6,21 @@
 #   defaults write com.hailback.mac serverURL http://127.0.0.1:7790 ).
 set -eu
 cd "$(dirname "$0")"
+
+# One installed app, one source: main. On 2026-12-27 a build from an older main replaced an app built from an
+# unmerged branch, and its features disappeared. So --install needs an up-to-date main with nothing uncommitted.
+# To try a branch before merging it: --install --unmerged. While that branch exists, main won't replace it.
+branch=$(git -C .. rev-parse --abbrev-ref HEAD 2>/dev/null || echo unknown)
+if [ "${1:-}" = "--install" ] && [ "${2:-}" != "--unmerged" ]; then
+  stop() { echo "not installed: $1" >&2; exit 1; }
+  git -C .. fetch -q origin main || stop "can't reach GitHub to check that main is up to date"
+  [ "$(git -C .. rev-parse HEAD)" = "$(git -C .. rev-parse origin/main)" ] || stop "this folder ($branch) isn't the latest main. Merge first, or add --unmerged to try it"
+  [ -z "$(git -C .. status --porcelain --untracked-files=no)" ] || stop "there are uncommitted changes. Merge them first, or add --unmerged to try them"
+  was=$(plutil -extract HBBranch raw /Applications/Hailback.app/Contents/Info.plist 2>/dev/null) || was=main
+  if [ "$was" != main ] && git -C .. show-ref --verify --quiet "refs/heads/$was"; then
+    stop "the installed app has unmerged work from branch $was. Merge that branch and delete it first"
+  fi
+fi
 swift build -c release
 bin="$(swift build -c release --show-bin-path)/Hailback"
 app="build/Hailback.app"
@@ -39,15 +54,16 @@ cat > "$app/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>${version}</string>
   <key>CFBundleVersion</key><string>${version}</string>
+  <key>HBBranch</key><string>${branch}</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
-  <key>NSMicrophoneUsageDescription</key><string>Dictate a message into a chat (the mic button); the recording is turned into text on this Mac.</string>
+  <key>NSMicrophoneUsageDescription</key><string>Dictate into a chat (⇧⌘D) or talk to Hailback (while you hold its key); your speech is turned into text on this Mac.</string>
   <key>NSAppTransportSecurity</key><dict><key>NSAllowsLocalNetworking</key><true/></dict>
 </dict></plist>
 PLIST
 # Sign with your Apple Development certificate when there is one (macOS only allows notifications for a
 # properly signed app); otherwise an ad-hoc signature, which runs but can't notify. Override: SIGN_ID=...
-ents="$(mktemp -t hailback-ents).plist"  # hardened runtime: the mic button needs this to record
+ents="$(mktemp -t hailback-ents).plist"  # hardened runtime: dictation and voice control need this to record
 cat > "$ents" <<ENTS
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

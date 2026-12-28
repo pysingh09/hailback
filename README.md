@@ -12,6 +12,8 @@ running in your terminals in one place, tells you which ones are waiting on you,
 - 🖥️ **The real terminal**: each chat as a live terminal you can type into, not a summary.
 - 🔔 **Alerts that know where you are**: none for the chat you're looking at; they follow you to the phone when you're away.
 - 🎙️ **Talk instead of typing**: dictate replies, transcribed on your Mac by Whisper.
+- 🗣️ **Voice control** (Mac app, off by default): "what needs me?", "tell the docs chat to fix the links", "end the finished ones".
+  Your speech becomes text on your Mac; Claude, through your own Claude Code login, works out which chat you mean.
 - 🔒 **Local-first**: one small Python server on your Mac. No account, no cloud, nothing leaves your Mac unless you turn it on.
 
 Works with **Claude Code, Codex, Gemini CLI, Cursor CLI, Copilot CLI, OpenCode, Aider**, plain shells, and anything
@@ -70,7 +72,7 @@ Runs on **macOS** (full), **Windows** (early) and **Linux** (in tmux).
 
 ## More
 
-- [Setup](docs/SETUP.md): background service, updates, Windows, permissions, voice, push, config, platform table
+- [Setup](docs/SETUP.md): background service, updates, Windows, permissions, voice messages, voice control, push, config, platform table
 - [Remote access](docs/ACCESS.md): phone over Tailscale or Cloudflare, device pairing
 - [Terminal view](docs/TERMINAL.md) · [Roadmap](docs/ROADMAP.md) · [Security](SECURITY.md)
 
