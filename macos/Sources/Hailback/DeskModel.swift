@@ -33,6 +33,7 @@ struct DeskThread {
             case finished(DeskCard)
             case me(String, to: String)   // to: the chat's name, or empty
             case hailback(String)         // Hailback's own answer
+            case note(String)             // why nothing was sent
             case confirm(String)          // Hailback asks before it does something
         }
         enum Sent: Equatable { case going, gone, failed(String) }

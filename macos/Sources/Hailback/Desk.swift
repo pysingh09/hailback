@@ -327,7 +327,7 @@ final class Desk: ObservableObject {
     }
     /// Nothing was sent, and why. More than a yes or no stays in the box.
     private func refuse(_ text: String, _ why: String) {
-        add(.me(text, to: "")); add(.hailback(why)); replied = nil
+        add(.me(text, to: "")); add(.note(why)); replied = nil
         if DeskThread.yesNo(text) != nil { draft = "" }
     }
     private func answer(_ e: DeskThread.Entry, _ c: DeskCard, _ text: String) {
@@ -352,7 +352,7 @@ final class Desk: ObservableObject {
             if let p = d["post"] as? [String: Any] {
                 // for the chat it's about: your own words go, if it still says the same; a permission takes only a clear yes or no
                 if let sid = card?["sid"] as? String, d["sid"] as? String == sid {
-                    if card?["kind"] as? String == "approval" { add(.hailback("It needs a clear yes or no first. Nothing was sent.")); return }
+                    if card?["kind"] as? String == "approval" { add(.note("It needs a clear yes or no first. Nothing was sent.")); return }
                     if p["path"] as? String == "api/voice/send", let view = card?["view"] as? String {
                         run(text, to: name(.chat(sid)), e, bubble: id) { await Self.post("api/voice/send", ["sid": sid, "text": text, "view": view]) }
                         return
@@ -423,19 +423,20 @@ struct DeskView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack {
-                Text("Desk").font(.system(size: 12, weight: .semibold)).foregroundStyle(Look.muted).frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
+                Text("Desk").font(Look.labelStrong).foregroundStyle(Look.ink).frame(maxWidth: .infinity, minHeight: 20, alignment: .leading)
                     .overlay(DeskHandle(does: .move))
                 Button { desk.close() } label: { Image(systemName: "xmark").font(.system(size: 10.5, weight: .semibold)).foregroundStyle(Look.muted).frame(width: 22, height: 20).contentShape(Rectangle()) }
                     .buttonStyle(.plain).help("Close and clear (Esc)").accessibilityLabel("Close")
-            }.padding(.leading, 16).padding(.trailing, 10).padding(.top, 10)
+            }.padding(.leading, 18).padding(.trailing, 10).padding(.vertical, 9)
+            Rectangle().fill(Look.hairline).frame(height: 1)
             if desk.ownAvatar, desk.chosen.height == 0 || desk.size.height >= 420 { DeskAvatar(state: face).frame(width: 96, height: 96).accessibilityHidden(true) }
-            if !desk.trouble.isEmpty { Text(desk.trouble).font(.system(size: 12.5)).foregroundStyle(Look.bad).multilineTextAlignment(.center).padding(.horizontal, 20).padding(.vertical, 6) }
+            if !desk.trouble.isEmpty { Text(desk.trouble).font(Look.label).foregroundStyle(Look.bad).multilineTextAlignment(.center).padding(.horizontal, 20).padding(.vertical, 6) }
             conversation
             bar
         }
         .background(DeskHandle(does: .move))
-        .background(Look.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Look.hairline).allowsHitTesting(false))
+        .background(Look.page, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(Look.edge).allowsHitTesting(false))
         .overlay { DeskEdges(corner: desk.corner) }
         .onGeometryChange(for: Double.self) { $0.size.height } action: { desk.shown = $0 }
         .padding(8)
@@ -460,7 +461,7 @@ struct DeskView: View {
         let room = max(100, desk.size.height - (desk.ownAvatar ? 300 : 190))
         return ScrollViewReader { reader in
             ScrollView {
-                VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 20) {
                     if desk.thread.entries.isEmpty, !talkingHere { empty }
                     ForEach(desk.thread.entries) { e in
                         DeskMessage(desk: desk, e: e).id(e.id)
@@ -469,7 +470,7 @@ struct DeskView: View {
                     live
                     Color.clear.frame(height: 1).id("end")
                 }
-                .padding(.horizontal, 18).padding(.vertical, 12).frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 18).padding(.vertical, 16).frame(maxWidth: .infinity, alignment: .leading)
                 .animation(still ? nil : .easeOut(duration: 0.22), value: desk.thread.entries.count)
                 .background(DeskHandle(does: .move))  // the scroll view keeps clicks from the one behind the card
                 .onGeometryChange(for: Double.self) { $0.size.height } action: { tall = $0 }
@@ -498,13 +499,13 @@ struct DeskView: View {
     private func jump(_ r: ScrollViewProxy) -> some View {
         Button { down(r) } label: {
             Image(systemName: "arrow.down").font(.system(size: 12, weight: .semibold)).foregroundStyle(Look.ink).frame(width: 30, height: 30)
-                .background(Look.raised, in: Circle()).overlay(Circle().strokeBorder(Look.hairline)).contentShape(Circle())
+                .background(Look.lifted, in: Circle()).overlay(Circle().strokeBorder(Look.edge)).contentShape(Circle())
         }.buttonStyle(.plain).padding(.bottom, 8).help("To the latest").accessibilityLabel("To the latest message")
     }
     private var empty: some View {
         VStack(spacing: 6) {
-            Text(desk.loaded ? "Nothing needs you" : "One moment…").font(.system(size: 17, weight: .medium)).foregroundStyle(Look.ink)
-            if desk.loaded { Text("When a chat asks something or finishes, it shows up here.").font(.system(size: 13)).foregroundStyle(Look.muted) }
+            Text(desk.loaded ? "Nothing needs you" : "One moment…").font(.system(size: 18, weight: .medium)).foregroundStyle(Look.ink)
+            if desk.loaded { Text("When a chat asks something or finishes, it shows up here.").font(Look.label).foregroundStyle(Look.muted) }
         }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 28)
     }
 
@@ -512,20 +513,20 @@ struct DeskView: View {
     @ViewBuilder private var live: some View {
         if talkingHere {
             if !voice.heard.isEmpty || voice.phase == .listening { DeskBubble(text: voice.heard.isEmpty ? "Listening…" : voice.heard, faint: voice.heard.isEmpty) }
-            if voice.phase == .thinking { Text("Thinking…").font(.system(size: 14)).foregroundStyle(Look.muted) }
+            if voice.phase == .thinking { Text("Thinking…").font(Look.read).foregroundStyle(Look.muted) }
             if voice.canAnswer {
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(voice.message).font(.system(size: 14)).foregroundStyle(Look.ink).textSelection(.enabled)
+                    Text(voice.message).font(Look.read).lineSpacing(Look.leading).foregroundStyle(Look.ink).textSelection(.enabled)
                     if let c = desk.thread.waiting.last(where: { $0.card?.sid == voice.permissionFor })?.card, let r = c.request, r.choices.isEmpty { DeskCode(text: r.text) }  // what you're agreeing to stays in view
                     HStack(spacing: 8) {
-                        Button("Yes") { voice.click(yes: true) }.buttonStyle(LookButton(main: true))
-                        Button("No") { voice.click(yes: false) }.buttonStyle(LookButton())
+                        Button("Yes") { voice.click(yes: true) }.buttonStyle(DeskButton(main: true))
+                        Button("No") { voice.click(yes: false) }.buttonStyle(DeskButton())
                     }
                 }
             } else if voice.phase == .sending {
-                VStack(alignment: .leading, spacing: 10) { Text(voice.message).font(.system(size: 14)).foregroundStyle(Look.ink); Button("Stop") { voice.dismiss() }.buttonStyle(LookButton()) }
+                VStack(alignment: .leading, spacing: 10) { Text(voice.message).font(Look.read).lineSpacing(Look.leading).foregroundStyle(Look.ink); Button("Stop") { voice.dismiss() }.buttonStyle(DeskButton()) }
             } else if voice.phase == .note || voice.phase == .question, !voice.message.isEmpty, !shown(voice.message) {
-                Text(voice.message).font(.system(size: 14)).foregroundStyle(Look.ink).textSelection(.enabled)
+                Text(voice.message).font(Look.read).lineSpacing(Look.leading).foregroundStyle(Look.ink).textSelection(.enabled)
             }
         }
     }
@@ -540,16 +541,16 @@ struct DeskView: View {
         let to = desk.address.target
         return VStack(spacing: 6) {
             VStack(spacing: 6) {
-                TextField("Answer or ask anything", text: $desk.draft, axis: .vertical).lineLimit(1...6)
-                    .textFieldStyle(.plain).font(.system(size: 14)).focused($typing).onSubmit { desk.send(); typing = true }
+                TextField("Answer or ask anything", text: $desk.draft, prompt: Text("Answer or ask anything").foregroundStyle(Look.muted), axis: .vertical).lineLimit(1...6)
+                    .textFieldStyle(.plain).font(Look.read).lineSpacing(3).foregroundStyle(Look.ink).focused($typing).onSubmit { desk.send(); typing = true }
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 4).padding(.top, 2)
                 HStack(spacing: 8) {
                     Menu {
                         Button("Hailback decides") { desk.target = .anyone }
                         Divider()
                         ForEach(desk.chats, id: \.sid) { c in Button(c.title) { desk.target = .chat(c.sid) } }
-                    } label: { Text("To: \(desk.name(to))").font(.system(size: 12, weight: .medium)).lineLimit(1) }
-                        .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true).frame(maxWidth: 220, alignment: .leading)
+                    } label: { Text("To: \(desk.name(to))").font(Look.label).lineLimit(1) }
+                        .menuStyle(.borderlessButton).fixedSize()
                         .help("Where your words go. Start with a chat's name and a colon to send it there: docs: fix the header")
                     if desk.target != .anyone {
                         Button { desk.target = .anyone } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)).foregroundStyle(Look.muted).frame(width: 18, height: 18).contentShape(Rectangle()) }
@@ -558,7 +559,7 @@ struct DeskView: View {
                     Spacer(minLength: 0)
                     Button { voice.tap() } label: {
                         Image(systemName: voice.phase == .listening && voice.atDesk ? "mic.fill" : "mic").font(.system(size: 14, weight: .medium))
-                            .foregroundStyle(voice.phase == .listening && voice.atDesk ? Look.bad : talkingHere ? Look.news : Look.muted).frame(width: 28, height: 28).contentShape(Rectangle())
+                            .foregroundStyle(voice.phase == .listening && voice.atDesk ? Look.bad : talkingHere ? Look.news : Look.prose).frame(width: 28, height: 28).contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(!voiceOn)
                         .help(!voiceOn ? "Turn on “Talk to Hailback” in Settings first" : voice.talking ? "End the conversation" : "Talk: answer, or ask for anything (⌥`)").accessibilityLabel(voice.talking ? "End the conversation" : "Talk")
                     if desk.busy { ProgressView().controlSize(.small).frame(width: 28, height: 28) }
@@ -570,9 +571,13 @@ struct DeskView: View {
                 }
             }
             .padding(.horizontal, 10).padding(.top, 10).padding(.bottom, 7)
-            .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Look.card))
-            .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Look.hairline))
-            if !status.isEmpty { Text(status).font(.system(size: 11.5)).foregroundStyle(Look.muted).lineLimit(1).help(desk.thread.news.working.map(\.title).joined(separator: ", ")) }
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Look.lifted))
+            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(typing ? Look.muted : Look.edge))
+            HStack(spacing: 5) {
+                Text(status).lineLimit(1).help(desk.thread.news.working.map(\.title).joined(separator: ", "))
+                Spacer(minLength: 8)
+                Text("Send"); Keycap("⏎"); Text("Close").padding(.leading, 6); Keycap("esc")
+            }.font(Look.caption).foregroundStyle(Look.muted).padding(.horizontal, 6).padding(.top, 2)
         }.padding(.horizontal, 12).padding(.bottom, 10).padding(.top, 4)
         .onChange(of: desk.target) { _, _ in typing = true }
     }
@@ -587,17 +592,29 @@ private struct DeskBubble: View {
     let text: String
     var faint = false
     var body: some View {
-        Text(text).font(.system(size: 14)).foregroundStyle(faint ? Look.muted : Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 14).padding(.vertical, 8).background(Look.raised, in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+        Text(text).font(Look.read).lineSpacing(3).foregroundStyle(faint ? Look.muted : Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 14).padding(.vertical, 9).background(Look.bubble, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
             .frame(maxWidth: .infinity, alignment: .trailing).padding(.leading, 56)
     }
 }
+/// A command or an edit, whole: sunk into the message it belongs to.
 private struct DeskCode: View {
     let text: String
     var body: some View {
         ScrollView([.vertical]) {
-            Text(text).font(.system(size: 12.5, design: .monospaced)).foregroundStyle(Look.ink).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
+            Text(text).font(Look.code).lineSpacing(3).foregroundStyle(Look.ink).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12)
         }.frame(maxHeight: 260).fixedSize(horizontal: false, vertical: text.count < 700 && text.filter { $0 == "\n" }.count < 12).deskBox()
+    }
+}
+/// Bigger than the bars' buttons: this is what you came for.
+private struct DeskButton: ButtonStyle {
+    var main = false
+    @Environment(\.isEnabled) private var enabled
+    func makeBody(configuration c: Configuration) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
+        c.label.font(.system(size: 13, weight: .medium)).lineLimit(1).foregroundStyle(main ? Look.onAction : Look.ink)
+            .padding(.horizontal, 16).frame(minHeight: 30).background(shape.fill(main ? Look.action : Look.bubble))
+            .opacity(!enabled ? 0.45 : c.isPressed ? 0.75 : 1).contentShape(shape)
     }
 }
 
@@ -609,66 +626,76 @@ private struct DeskMessage: View {
     var body: some View {
         switch e.what {
         case .me(let t, let to):
-            VStack(alignment: .trailing, spacing: 4) {
+            VStack(alignment: .trailing, spacing: 5) {
                 DeskBubble(text: t)
                 switch e.sent {
-                case .going: Text("Sending…").font(.system(size: 11.5)).foregroundStyle(Look.muted)
-                case .gone: if !to.isEmpty { Text("to \(to)").font(.system(size: 11.5)).foregroundStyle(Look.muted).lineLimit(1) }
-                case .failed(let why): Text(why).font(.system(size: 12)).foregroundStyle(Look.bad).multilineTextAlignment(.trailing).padding(.leading, 56)
+                case .going: Text("Sending…").font(Look.caption).foregroundStyle(Look.muted)
+                case .gone: if !to.isEmpty { Text("to \(to)").font(Look.caption).foregroundStyle(Look.muted).lineLimit(1) }
+                case .failed(let why): Text(why).font(Look.label).foregroundStyle(Look.bad).multilineTextAlignment(.trailing).padding(.leading, 56)
                 }
             }.frame(maxWidth: .infinity, alignment: .trailing)
-        case .hailback(let t):
-            Text(DeskText.marks(t)).font(.system(size: 14)).foregroundStyle(Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        case .hailback(let t): prose(t)
+        case .note(let t):
+            Label { Text(t).fixedSize(horizontal: false, vertical: true) } icon: { Image(systemName: "info.circle") }
+                .font(Look.label).lineSpacing(3).foregroundStyle(Look.muted).textSelection(.enabled)
         case .confirm(let q):
-            VStack(alignment: .leading, spacing: 10) {
-                Text(q).font(.system(size: 14)).foregroundStyle(Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                if e.over.isEmpty {
+            if e.over.isEmpty {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(q).font(Look.strong).lineSpacing(Look.leading).foregroundStyle(Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                     HStack(spacing: 8) {
-                        Button("Yes") { desk.goAhead(true) }.buttonStyle(LookButton(main: true))
-                        Button("No") { desk.goAhead(false) }.buttonStyle(LookButton())
+                        Button("Yes") { desk.goAhead(true) }.buttonStyle(DeskButton(main: true))
+                        Button("No") { desk.goAhead(false) }.buttonStyle(DeskButton())
                     }.disabled(!desk.ready)
-                } else { closed }
-            }
-        case .waits(let c): chat(c)
+                }.frame(maxWidth: .infinity, alignment: .leading).deskLifted(Look.needsDot)
+            } else { VStack(alignment: .leading, spacing: 6) { prose(q); closed } }
+        case .waits(let c): if e.waiting { chat(c).deskLifted(c.kind == "stuck" ? Look.quiet : Look.needsDot) } else { chat(c) }
         case .finished(let c): chat(c)
         }
     }
-    private var closed: some View { Text(e.over).font(.system(size: 12)).foregroundStyle(Look.muted).lineLimit(2) }
+    private func prose(_ t: String) -> some View {
+        Text(DeskText.marks(t)).font(Look.read).lineSpacing(Look.leading).foregroundStyle(Look.prose).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+    }
+    private var closed: some View { Label(e.over, systemImage: "checkmark").font(Look.label).foregroundStyle(Look.muted).lineLimit(2) }
 
     private func chat(_ c: DeskCard) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
-                Circle().fill(!e.waiting ? (e.over.isEmpty ? Look.newsDot : Look.quiet) : c.kind == "stuck" ? Look.quiet : Look.needsDot).frame(width: 7, height: 7)
-                Text(c.title).font(.system(size: 12.5, weight: .semibold)).foregroundStyle(Look.ink)
-                Text(what(c)).font(.system(size: 12.5)).foregroundStyle(Look.muted)
-                Text(Date(timeIntervalSince1970: e.at), style: .time).font(.system(size: 11.5)).foregroundStyle(Look.muted)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                Text(c.title.prefix(1).uppercased()).font(.system(size: 12, weight: .semibold)).foregroundStyle(Look.ink).frame(width: 24, height: 24)
+                    .background(Look.bubble, in: RoundedRectangle(cornerRadius: 6, style: .continuous)).accessibilityHidden(true)
+                Text(c.title).font(Look.strong).foregroundStyle(Look.ink)
+                if let t = tag(c) { Tag(text: t.0, color: t.1) }
+                Spacer(minLength: 8)
+                Text(Date(timeIntervalSince1970: e.at), style: .time).font(Look.caption).foregroundStyle(Look.muted)
             }.lineLimit(1)
             if c.kind == "approval" { request(c) } else { DeskSays(c: c) }
             if e.waiting { buttons(c) } else if !e.over.isEmpty { closed }
             links(c)
             if let w = desk.whole[e.id] {
-                ScrollView { Text(DeskText.marks(w)).font(.system(size: 12.5)).foregroundStyle(Look.ink).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
+                ScrollView { Text(DeskText.marks(w)).font(Look.label).lineSpacing(4).foregroundStyle(Look.prose).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(12) }
                     .frame(height: 220).deskBox()
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
-    private func what(_ c: DeskCard) -> String {
-        if case .finished = e.what { return "finished" }
+    /// What it wants, in the state's colour; nothing once it's answered.
+    private func tag(_ c: DeskCard) -> (String, Color)? {
+        if case .finished = e.what { return ("Finished", Look.news) }
+        guard e.waiting else { return nil }
         switch c.kind {
-        case "approval": return c.request?.choices.isEmpty == false ? "asks you to choose" : "needs your permission"
-        case "stuck": return "may be stuck"
-        case "result": return "has something for you"
-        default: return "has a question"
+        case "approval": return (c.request?.choices.isEmpty == false ? "Your choice" : "Permission", Look.needs)
+        case "stuck": return ("May be stuck", Look.muted)
+        case "result": return ("For you", Look.needs)
+        default: return ("Question", Look.needs)
         }
     }
     @ViewBuilder private func request(_ c: DeskCard) -> some View {
         if let r = c.request {
             if r.choices.isEmpty {
+                if e.waiting { Text("Allow this?").font(Look.read).foregroundStyle(Look.prose) }
                 DeskCode(text: r.text)
-                if let n = r.note, !n.isEmpty { Text(n).font(.system(size: 12)).foregroundStyle(Look.needs) }
-            } else { Text(r.text).font(.system(size: 14)).foregroundStyle(Look.ink).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
+                if let n = r.note, !n.isEmpty { Text(n).font(Look.label).foregroundStyle(Look.needs) }
+            } else { Text(r.text).font(e.waiting ? Look.strong : Look.read).lineSpacing(Look.leading).foregroundStyle(e.waiting ? Look.ink : Look.prose).textSelection(.enabled).fixedSize(horizontal: false, vertical: true) }
         }
-        if c.request?.whole != true, e.waiting { Text("I can't be sure this is all of it, so answer it in the chat.").font(.system(size: 12.5)).foregroundStyle(Look.muted) }
+        if c.request?.whole != true, e.waiting { Text("I can't be sure this is all of it, so answer it in the chat.").font(Look.label).foregroundStyle(Look.muted) }
     }
     @ViewBuilder private func buttons(_ c: DeskCard) -> some View {
         let r = c.request
@@ -676,30 +703,37 @@ private struct DeskMessage: View {
             VStack(spacing: 6) {
                 ForEach(Array(r.choices.enumerated()), id: \.offset) { i, o in
                     Button { desk.pick(e, i) } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("\(i + 1).  \(o.label)").font(.system(size: 13, weight: .medium)).foregroundStyle(Look.ink)
-                            if let a = o.about, !a.isEmpty { Text(a).font(.system(size: 12)).foregroundStyle(Look.muted) }
-                        }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 8).deskBox().contentShape(Rectangle())
+                        HStack(alignment: .firstTextBaseline, spacing: 10) {
+                            Keycap("\(i + 1)")
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(o.label).font(.system(size: 14, weight: .medium)).foregroundStyle(Look.ink)
+                                if let a = o.about, !a.isEmpty { Text(a).font(Look.label).foregroundStyle(Look.muted) }
+                            }
+                        }.multilineTextAlignment(.leading).frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 12).padding(.vertical, 9).deskBox().contentShape(Rectangle())
                     }.buttonStyle(.plain)
                 }
             }.disabled(!desk.ready)
+        } else if c.kind == "approval" || c.kind == "stuck" || !c.yes.isEmpty {
+            HStack(spacing: 8) {
+                if c.kind == "approval", let r, r.whole {
+                    Button("Yes") { desk.permit(e, true) }.buttonStyle(DeskButton(main: true))
+                    Button("No") { desk.permit(e, false) }
+                }
+                if !c.yes.isEmpty { Button("Yes") { desk.agree(e) }.buttonStyle(DeskButton(main: true)).help("Sends: Yes, go ahead.") }
+                if c.kind == "stuck" { Button("Stop It") { desk.stop(e) } }
+                if c.kind == "approval", r?.whole != true { Button("Open Chat") { desk.openChat(c) }.buttonStyle(DeskButton(main: true)) }
+            }.buttonStyle(DeskButton()).disabled(!desk.ready)
         }
-        if !(c.request?.whole == true && c.request?.choices.isEmpty == false), c.kind == "approval" || c.kind == "stuck" || !c.yes.isEmpty { HStack(spacing: 8) {
-            if c.kind == "approval", let r, r.whole, r.choices.isEmpty {
-                Button("Yes") { desk.permit(e, true) }.buttonStyle(LookButton(main: true))
-                Button("No") { desk.permit(e, false) }
-            }
-            if !c.yes.isEmpty { Button("Yes") { desk.agree(e) }.buttonStyle(LookButton(main: true)).help("Sends: Yes, go ahead.") }
-            if c.kind == "stuck" { Button("Stop It") { desk.stop(e) } }
-            if c.kind == "approval", r?.whole != true { Button("Open Chat") { desk.openChat(c) }.buttonStyle(LookButton(main: true)) }
-        }.buttonStyle(LookButton()).disabled(!desk.ready) }
     }
     private func links(_ c: DeskCard) -> some View {
-        HStack(spacing: 14) {
-            if c.kind != "approval" || (e.waiting && c.request?.whole == true) { Button("Reply") { desk.reply(e) }.help("Your next words go to this chat") }
-            if c.kind != "approval", c.kind != "stuck" { Button(desk.whole[e.id] == nil ? "Show all it said" : "Hide") { desk.showWhole(e) } }
-            Button("Open chat") { desk.openChat(c) }
-        }.buttonStyle(.plain).font(.system(size: 12)).foregroundStyle(Look.muted)
+        HStack(spacing: 16) {
+            if c.kind != "approval" || (e.waiting && c.request?.whole == true) { link("Reply", "arrowshape.turn.up.left") { desk.reply(e) }.help("Your next words go to this chat") }
+            if c.kind != "approval", c.kind != "stuck" { link(desk.whole[e.id] == nil ? "Show all it said" : "Hide", "text.alignleft") { desk.showWhole(e) } }
+            link("Open chat", "arrow.up.right") { desk.openChat(c) }
+        }.padding(.top, 2)
+    }
+    private func link(_ t: String, _ icon: String, _ act: @escaping () -> Void) -> some View {
+        Button(action: act) { HStack(spacing: 5) { Image(systemName: icon).font(.system(size: 10.5, weight: .medium)); Text(t) }.font(Look.label).foregroundStyle(Look.muted).contentShape(Rectangle()) }.buttonStyle(.plain)
     }
 }
 
@@ -707,24 +741,31 @@ private struct DeskMessage: View {
 private struct DeskSays: View {
     let c: DeskCard
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 8) {
             if c.summary == "making" {
-                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading what it said…").font(.system(size: 13)).foregroundStyle(Look.muted) }
-                    .frame(minHeight: 34)  // two lines, as the summary mostly is: the button below stays under your pointer
+                HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading what it said…").font(Look.label).foregroundStyle(Look.muted) }
+                    .frame(minHeight: 40)  // two lines, as the summary mostly is: the button below stays under your pointer
             } else {
-                if !c.say.isEmpty { Text(DeskText.marks(c.say)).font(.system(size: 14)).foregroundStyle(Look.ink) }
-                if !c.yes.isEmpty { Text("It asks: “\(c.yes)”").font(.system(size: 14, weight: .semibold)).foregroundStyle(Look.ink) }  // a yes answers these words
-                else if !c.ask.isEmpty { Text(DeskText.marks(c.ask)).font(.system(size: 14, weight: .semibold)).foregroundStyle(Look.ink) }
-                if c.summary == "failed" { Text("I couldn't sum it up. This is the end of what it said.").font(.system(size: 12)).foregroundStyle(Look.muted) }
+                if !c.say.isEmpty { Text(DeskText.marks(c.say)).font(Look.read).foregroundStyle(Look.prose) }
+                if !c.yes.isEmpty { Text("“\(c.yes)”").font(Look.strong).foregroundStyle(Look.ink) }  // its own words: a yes answers exactly these
+                else if !c.ask.isEmpty { Text(DeskText.marks(c.ask)).font(Look.strong).foregroundStyle(Look.ink) }
+                if c.summary == "failed" { Text("I couldn't sum it up. This is the end of what it said.").font(Look.label).foregroundStyle(Look.muted) }
             }
-        }.textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }.lineSpacing(Look.leading).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
     }
 }
 
 private extension View {
+    /// Sunk into what it's on: a command, a choice, a long answer.
     func deskBox() -> some View {
-        background(RoundedRectangle(cornerRadius: Look.box, style: .continuous).fill(Look.card))
-            .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.hairline))
+        background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Look.page))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Look.edge))
+    }
+    /// Raised off the page, with the state's colour down its left side: it waits for you.
+    func deskLifted(_ colour: Color) -> some View {
+        padding(14).background(Look.lifted).overlay(alignment: .leading) { Rectangle().fill(colour).frame(width: 2) }
+            .clipShape(RoundedRectangle(cornerRadius: Look.box, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: Look.box, style: .continuous).strokeBorder(Look.edge))
     }
 }
 
