@@ -85,9 +85,11 @@ struct DeskThread {
         var read = false                  // read aloud
         var root: Int?                    // the task it belongs to: it's in that thread, not in the list
         var words = false                 // a message its chat got, or will get from the queue; a click on Yes isn't one
+        var talk: String?                 // the chat these words went to, when they aren't a task
         var job: Job?                     // these words gave a chat something to do: a task, with a thread
         var card: DeskCard? { switch what { case .waits(let c), .finished(let c): return c; default: return nil } }
         var waiting: Bool { if case .waits = what { return over.isEmpty }; return false }
+        var chat: String? { job.map(\.sid) ?? talk ?? card?.sid }  // whose thread it starts
     }
     struct Job: Codable, Equatable {
         var title: String, sid: String?, tty: String?  // tty: a chat that only just started has no id yet
@@ -131,10 +133,15 @@ struct DeskThread {
         return entries.filter { $0.root == nil }.sorted { at[$0.id]! < at[$1.id]! }
     }
     func thread(_ id: Int) -> [Entry] { entries.filter { $0.root == id } }
+    private func whole(_ id: Int) -> [Entry] { entries.filter { $0.id == id || $0.root == id } }
+    /// A chat you gave no task has one place too: its first message here, and what comes after goes into that one's thread.
+    private func row(_ sid: String?) -> Int? { entries.last { sid != nil && $0.root == nil && $0.job == nil && $0.chat == sid }?.id }
+    /// The newest message of that chat in there: what the list shows of a thread that isn't a task.
+    func newest(_ id: Int) -> Entry? { let all = whole(id); return all.last(where: \.waiting) ?? all.last { $0.card != nil } }
     private func open(_ sid: String) -> [Entry] { entries.filter { $0.job?.sid == sid && $0.job?.open == true && $0.job?.marked == false }.sorted { $0.job!.asked < $1.job!.asked } }
     /// Those that chat has been given; the last `queued` messages are still waiting for it.
     private func waitingFor(_ sid: String) -> Set<Int> {
-        let ids = Set(entries.filter { $0.job?.sid == sid }.map(\.id))
+        let ids = Set(entries.filter { $0.root == nil && $0.chat == sid }.map(\.id))
         return Set(entries.filter { $0.words && ids.contains($0.root ?? $0.id) }.map(\.id).suffix(news.queued?[sid] ?? 0))
     }
     /// When it got the last message of this task that it did get; nil: none since you asked.
@@ -146,7 +153,7 @@ struct DeskThread {
     func status(_ id: Int) -> Status? {
         guard let j = entry(id)?.job else { return nil }
         if j.marked { return .done }
-        let w = thread(id).filter(\.waiting)
+        let w = whole(id).filter(\.waiting)
         if w.contains(where: { $0.card?.kind != "stuck" }) { return .needs }
         if !w.isEmpty { return .stuck }
         if !j.open { return .done }
@@ -154,15 +161,16 @@ struct DeskThread {
         return .working
     }
     var counts: [Status: Int] { Dictionary(entries.filter { $0.job != nil }.compactMap { status($0.id) }.map { ($0, 1) }, uniquingKeysWith: +) }
-    /// The task that news from this chat belongs to.
+    /// Where news from this chat belongs: the task it's about, or else the thread that chat has here.
     private func place(_ c: DeskCard) -> Int? {
-        let mine = entries.filter { $0.job?.sid == c.sid && $0.job?.marked == false && (c.kind == "stuck" || c.since >= $0.job!.asked - 1) }
+        let mine = entries.filter { $0.job?.sid == c.sid && (c.kind == "stuck" || c.since >= $0.job!.asked - 1) }
         let now = given(c.sid).filter { g in mine.contains { $0.id == g.id } }
-        return (now.last ?? mine.filter { $0.job?.open == false }.max { $0.job!.asked < $1.job!.asked })?.id
+        return (now.last ?? mine.filter { $0.job?.open == false || $0.job?.marked == true }.max { $0.job!.asked < $1.job!.asked })?.id ?? row(c.sid)
     }
-    /// The latest one of this chat: what you add to it goes there.
-    func home(_ sid: String?) -> Int? { entries.filter { sid != nil && $0.job?.sid == sid && $0.job?.marked == false }.max { $0.job!.asked < $1.job!.asked }?.id }
-    private mutating func reopen(_ id: Int?) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].job?.open = true } }
+    /// The latest task of this chat, or its thread: what you add to it goes there.
+    func home(_ sid: String?) -> Int? { entries.filter { sid != nil && $0.job?.sid == sid && $0.job?.marked == false }.max { $0.job!.asked < $1.job!.asked }?.id ?? row(sid) }
+    /// It needs you after all, also when you had said it's done.
+    private mutating func reopen(_ id: Int?, _ c: DeskCard) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].job?.open = true; if c.kind != "stuck" { entries[i].job?.marked = false } } }
     /// That chat is done: so are the other tasks it had been given by then.
     private mutating func settle(_ id: Int, _ sid: String, _ now: Double) {
         let title = entry(id)?.job?.title ?? ""
@@ -194,6 +202,17 @@ struct DeskThread {
             entries[i].job?.touched = now; entries[i].job?.open = true; entries[i].job?.marked = false
         }
     }
+    /// What you answered in a chat's thread is work: that thread is a task from now on.
+    mutating func promote(_ root: Int, _ title: String, by id: Int, sid: String, now: Double) {
+        guard let i = entries.firstIndex(where: { $0.id == root }), entries[i].job == nil, let asked = entry(id)?.at else { return }
+        entries[i].job = Job(title: title, sid: sid, tty: nil, asked: asked, touched: now)
+    }
+    /// Words for a chat that has nothing here yet, and no task either: what it says to them comes under them.
+    mutating func talk(_ id: Int, _ sid: String, parts: [Int] = []) {
+        guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
+        entries[i].talk = sid; entries[i].words = true
+        for p in parts { if let k = entries.firstIndex(where: { $0.id == p }) { entries[k].root = id } }
+    }
     /// You say how it stands.
     mutating func mark(_ id: Int, done: Bool, now: Double) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
@@ -213,7 +232,7 @@ struct DeskThread {
     }
     struct Kept: Codable, Equatable { let text: String, to: String, job: Job }
     /// The tasks that aren't done, for when the app starts again.
-    var kept: [Kept] { entries.compactMap { e in guard let j = e.job, j.sid != nil, status(e.id) != .done, case .me(let t, let to) = e.what else { return nil }; return Kept(text: t, to: to, job: j) } }
+    var kept: [Kept] { entries.compactMap { e in guard let j = e.job, j.sid != nil, status(e.id) != .done, case .me(let t, let to)? = whole(e.id).first(where: \.words)?.what else { return nil }; return Kept(text: t, to: to, job: j) } }
     init(kept: [Kept]) { for k in kept { add(.me(k.text, to: k.to), now: k.job.asked); entries[entries.count - 1].job = k.job; entries[entries.count - 1].words = true } }
 
     mutating func update(_ n: DeskNews, now: Double) {
@@ -226,7 +245,7 @@ struct DeskThread {
                 if entries[i].what != .waits(c) { entries[i].what = .waits(c) }  // its summary came
                 if !entries[i].over.isEmpty { entries[i].over = ""; moved = now }
             } else if let i = entries.lastIndex(where: { if case .finished(let o) = $0.what { return Self.stamp(o) == Self.stamp(c) }; return false }) {
-                entries[i].what = .waits(c); entries[i].over = ""; entries[i].read = false; moved = now; reopen(entries[i].root)  // listed as finished until its summary said it asks something
+                entries[i].what = .waits(c); entries[i].over = ""; entries[i].read = false; moved = now; reopen(entries[i].root ?? entries[i].id, c)  // listed as finished until its summary said it asks something
             } else { new.append(.waits(c)) }
         }
         let live = Set(n.cards.map(Self.stamp))
@@ -241,8 +260,8 @@ struct DeskThread {
         func since(_ w: Entry.What) -> Double { switch w { case .waits(let c), .finished(let c): return c.since; default: return 0 } }
         for w in new.sorted(by: { since($0) < since($1) }) {
             switch w {
-            case .waits(let c): let r = place(c); add(w, root: r, now: now); reopen(r)
-            case .finished(let c): let r = place(c); add(w, root: r, now: now); if let r { settle(r, c.sid, now) }
+            case .waits(let c): let r = place(c); add(w, root: r, now: now); reopen(r, c)
+            case .finished(let c): let r = place(c); add(w, root: r, now: now); if let r, entry(r)?.job != nil { settle(r, c.sid, now) }
             default: break
             }
         }
@@ -262,7 +281,7 @@ struct DeskThread {
     @discardableResult mutating func add(_ w: Entry.What, sent: Entry.Sent = .gone, root: Int? = nil, now: Double) -> Int {
         last += 1; moved = now
         entries.append(Entry(id: last, at: now, what: w, sent: sent, root: root))
-        while entries.count > Self.most, let i = entries.firstIndex(where: { !$0.waiting && $0.job == nil }) ?? entries.firstIndex(where: { status($0.id) == .done }) {
+        while entries.count > Self.most, let i = entries.firstIndex(where: { e in !e.waiting && e.job == nil && !entries.contains { $0.root == e.id } }) ?? entries.firstIndex(where: { status($0.id) == .done }) {
             let gone = entries[i].id; entries.removeAll { $0.id == gone || $0.root == gone }
         }
         return last
@@ -302,8 +321,10 @@ struct DeskThread {
     /// `inside`: only what's in that thread, the rest isn't on the screen.
     func toRead(talking: Bool, inside: Int? = nil) -> Entry? {
         if talking, let f = entry(focus), f.waiting, f.read { return nil }
-        return entries.first { e in (inside == nil || e.root == inside) && !e.read && e.card != nil && e.over.isEmpty && e.card?.summary != "making" }
+        return entries.first { e in (inside == nil || e.root == inside || e.id == inside) && !e.read && e.card != nil && e.over.isEmpty && e.card?.summary != "making" }
     }
+    /// You were told in another way.
+    mutating func told() { for i in entries.indices where entries[i].card != nil { entries[i].read = true } }
     mutating func wasRead(_ id: Int) {
         guard let i = entries.firstIndex(where: { $0.id == id }) else { return }
         entries[i].read = true; focus = entries[i].waiting ? id : nil
@@ -313,8 +334,8 @@ struct DeskThread {
     func about(_ now: Double, inside: Int? = nil) -> Entry? {
         guard ready(now) else { return nil }  // it only just came: your words were for the one before
         if let inside {
-            let here = thread(inside)
-            if let f = entry(focus), f.waiting, f.root == inside { return f }
+            let here = whole(inside)
+            if let f = entry(focus), f.waiting, f.root == inside || f.id == inside { return f }
             let w = here.filter(\.waiting)
             return w.isEmpty ? here.last { $0.card != nil } : w.count == 1 && !later.contains(w[0].id) ? w[0] : nil
         }

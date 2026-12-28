@@ -11,13 +11,19 @@ struct ChatStrip: View {
     @EnvironmentObject var store: Store
     static let minW: CGFloat = 44, maxW: CGFloat = 240, height: CGFloat = 34
     @State private var dragging: String?
+    @AppStorage(Prefs.desk) private var desk = false
+    static let deskW: CGFloat = 92
 
     var body: some View {
         let list = store.tabs
         GeometryReader { geo in
-            let avail = geo.size.width - 16 - 32  // side padding, new-tab button
+            let avail = geo.size.width - 16 - 32 - (desk ? Self.deskW + 7 : 0)  // side padding, new-tab button, the Desk
             let w = list.isEmpty ? Self.maxW : min(Self.maxW, max(Self.minW, (avail - 2 * CGFloat(list.count - 1)) / CGFloat(list.count)))
             HStack(spacing: 0) {
+                if desk {
+                    DeskTab().frame(width: Self.deskW).padding(.vertical, 3)
+                    Rectangle().fill(Look.hairline).frame(width: 1, height: 14).padding(.horizontal, 3)
+                }
                 ScrollViewReader { proxy in
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack(spacing: 2) {
@@ -52,6 +58,29 @@ struct ChatStrip: View {
         .frame(height: Self.height)
         .background(Look.surface)
         .overlay(alignment: .bottom) { Rectangle().fill(Look.hairline).frame(height: 1) }
+    }
+}
+
+/// The Desk's own tab: always the first, and it can't be moved or closed.
+private struct DeskTab: View {
+    @EnvironmentObject var store: Store
+    @State private var hover = false
+    var body: some View {
+        let n = store.needsYou.count
+        Button { store.openDesk() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "tray.full").font(.system(size: 11.5, weight: .medium))
+                Text("Desk")
+                if n > 0 { Tag(text: "\(n)", color: Look.needs) }
+            }
+            .font(.system(size: 12.5)).foregroundStyle(store.deskOpen ? Color.primary : Color.secondary)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(RoundedRectangle(cornerRadius: Look.row, style: .continuous).fill(store.deskOpen ? Look.raised : hover ? Look.hover : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).onHover { hover = $0 }
+        .help("All your chats in one place (⌘0)").accessibilityLabel(n > 0 ? "Desk, \(n) need you" : "Desk")
+        .accessibilityAddTraits(store.deskOpen ? .isSelected : [])
     }
 }
 

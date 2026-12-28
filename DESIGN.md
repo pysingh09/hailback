@@ -73,10 +73,11 @@ Taken from the reference's type scale and surface ladder, sized for a Mac panel.
 - Voice History is a plain list split by hairlines, with its buttons in a bar at the bottom.
 
 ## Desk
-- A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app; never a window of its own. Avatar off: it's drawn on the card.
+- A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app. The same Desk is also a tab in Hailback's window, for focused work: always the first tab and the first row of the sidebar, with a count of the chats that need you; there its lines and its box are at most 760 pt wide, in the middle, on `page`, without the card's edge. It's in one place at a time. Avatar off: it's drawn on the card.
 - It works like a chat app: newest at the bottom, it follows along unless you scrolled up (then a round arrow button brings you back). It starts empty each time it opens; only what still waits for you and tasks that aren't done are carried in.
 - Everyone speaks on the left under an initial, a name and the time, as in a team chat: a chat, Hailback, and you (your initial on the `action` colour). A failure is said under your words, in `bad`.
 - **Tasks and threads:** words that gave a chat work are a task: a status pill (amber needs you, blue in progress, grey queued or stuck, green done; click it to change it), its latest news in at most three lines, and a blue line that opens its thread. What waits for you shows whole in the list too. News moves a task to the bottom. The top bar counts tasks by status; a click shows only those. In a thread the box writes to that chat, and Esc goes back.
+- **One place per chat:** news never starts another thread. It goes into the task it's about, or, for a chat you gave no task, into that chat's own thread: the list shows its newest message and a blue line to the ones before. Answer it with work and that thread becomes the task.
 - Answered or outdated messages stay, without buttons, with a `muted` line saying how they ended.
 - The box at the bottom has a 16 corner: words on top, under them **To**, the microphone and a round Send. Under it how many wait and work.
 - A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**. Text that isn't a summary says so.

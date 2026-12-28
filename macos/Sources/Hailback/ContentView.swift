@@ -5,11 +5,18 @@ struct ContentView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage(Prefs.showStrip) private var showStrip = true
     @AppStorage(Prefs.nextBar) private var nextBar = true
+    @AppStorage(Prefs.desk) private var desk = false
 
     var body: some View {
         let calm: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.18)
         return NavigationSplitView {
             List(selection: $store.selected) {
+                if desk {
+                    Button { store.openDesk() } label: {
+                        HStack(spacing: 8) { Image(systemName: "tray.full").font(.system(size: 12, weight: .medium)); Text("Desk"); Spacer(minLength: 0) }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).help("All your chats in one place (⌘0)").accessibilityAddTraits(store.deskOpen ? .isSelected : [])
+                        .listRowBackground(RoundedRectangle(cornerRadius: Look.row, style: .continuous).fill(store.deskOpen ? Look.raised : .clear).padding(.horizontal, 10))
+                }
                 section("Needs you", store.needsYou)
                 section("Finished", store.unread)
                 section("Working", store.working)
@@ -35,7 +42,7 @@ struct ContentView: View {
           VStack(spacing: 0) {
             if showStrip { ChatStrip()
                 .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") + (store.selected ?? "") }) }
-            if nextBar, let n = store.nextUp { NextBar(session: n).id(n.id) }
+            if nextBar, !(desk && store.deskOpen), let n = store.nextUp { NextBar(session: n).id(n.id) }
             if let sid = store.selected, let s = store.sessions.first(where: { $0.id == sid }) {
                 if s.hasTerminal {
                     VStack(spacing: 0) {
@@ -72,6 +79,8 @@ struct ContentView: View {
                     Text("Starting a chat in \(f)…").foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if desk, store.deskOpen {
+                DeskPage().onAppear { store.terminal.close(); store.screen.close() }
             } else {
                 ContentUnavailableView {
                     Label("Pick a chat", systemImage: "terminal")

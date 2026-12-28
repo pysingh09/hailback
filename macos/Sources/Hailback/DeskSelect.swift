@@ -13,15 +13,17 @@ final class DeskSelect: ObservableObject {
     fileprivate func add(_ id: Int, _ v: NSView) { rows[id] = Row(view: v) }
     func clear() { if !picked.isEmpty { picked = [] }; follow?.invalidate(); follow = nil }
 
-    func watch(_ panel: NSPanel) {
+    private let watched = NSHashTable<NSWindow>.weakObjects()
+    func watch(_ w: NSWindow) {
+        watched.add(w)
         guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self, weak panel] e in
-            guard let self, let panel, e.window === panel else { return e }
-            return MainActor.assumeIsolated { self.down(e, panel) } ? nil : e
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] e in
+            guard let self, let w = e.window, self.watched.contains(w) else { return e }
+            return MainActor.assumeIsolated { self.down(e, w) } ? nil : e
         }
     }
     /// True: the click was only for selecting.
-    private func down(_ e: NSEvent, _ panel: NSPanel) -> Bool {
+    private func down(_ e: NSEvent, _ panel: NSWindow) -> Bool {
         let hit = row(at: e.locationInWindow, nearest: false)
         if e.modifierFlags.contains(.shift), let a = anchor, let hit, rows[a]?.view != nil { pick(a, hit); panel.makeFirstResponder(nil); return true }
         guard hit != nil || !inButtons(e) else { return false }  // the Copy button under the box needs what's selected
