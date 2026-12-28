@@ -45,6 +45,32 @@ final class AppleListener: SpeechListener {
     private var feed: AsyncStream<AnalyzerInput>.Continuation?
     private var reader: Task<String, Never>?
     private static var fetching = false
+    private let tape = Tape()
+    /// What this turn sounded like, in memory only, until it's written down. Filled from the audio thread.
+    private final class Tape: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data(), heard = 0
+        func add(_ b: AVAudioPCMBuffer) {
+            let n = Int(b.frameLength); guard n > 0 else { return }
+            var s = [Int16](repeating: 0, count: n)
+            if let i = b.int16ChannelData?[0] { for k in 0..<n { s[k] = i[k * b.stride] } }
+            else if let f = b.floatChannelData?[0] { for k in 0..<n { s[k] = Int16(max(-1, min(1, f[k * b.stride])) * 32767) } } else { return }
+            lock.withLock { s.withUnsafeBytes { data.append(contentsOf: $0) } }
+        }
+        func mark() { lock.withLock { heard = data.count } }  // words came: up to here someone spoke
+        func clear() { lock.withLock { data = Data(); heard = 0 } }
+        /// A WAV up to a moment after the last words: from silence Whisper makes up words.
+        func wav(_ rate: Int) -> Data? {
+            let d = lock.withLock { data.prefix(min(data.count, heard + rate * 2 * 3 / 2)) }
+            guard d.count > rate else { return nil }
+            func n(_ v: Int, _ bytes: Int) -> Data { Data((0..<bytes).map { UInt8(truncatingIfNeeded: v >> (8 * $0)) }) }
+            var w = Data("RIFF".utf8)
+            w += n(36 + d.count, 4); w += Data("WAVEfmt ".utf8)
+            for (v, bytes) in [(16, 4), (1, 2), (1, 2), (rate, 4), (rate * 2, 4), (2, 2), (16, 2)] { w += n(v, bytes) }
+            w += Data("data".utf8); w += n(d.count, 4); w += d
+            return w
+        }
+    }
 
     private init(_ t: SpeechTranscriber, _ f: AVAudioFormat) { transcriber = t; format = f }
 
@@ -65,12 +91,15 @@ final class AppleListener: SpeechListener {
         try? await an.setContext(ctx)
         let (stream, feed) = AsyncStream<AnalyzerInput>.makeStream(); self.feed = feed
         let t = transcriber
+        let tape = self.tape
+        Task { _ = try? await HailbackAPI.shared.post("api/voice/warm", ["only": "speech"]) }
         reader = Task { @MainActor in
             var done = "", live = ""
             do {
                 for try await r in t.results {
                     let s = String(r.text.characters)
                     if r.isFinal { done += s; live = "" } else { live = s }
+                    tape.mark()
                     partial((done + live).trimmingCharacters(in: .whitespaces))
                 }
             } catch {}
@@ -88,19 +117,19 @@ final class AppleListener: SpeechListener {
             let o = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * format.sampleRate / b.format.sampleRate) + 64)!
             var used = false
             c.convert(to: o, error: nil) { _, st in if used { st.pointee = .endOfStream; return nil }; used = true; st.pointee = .haveData; return b }
-            feed.yield(AnalyzerInput(buffer: o))
+            feed.yield(AnalyzerInput(buffer: o)); tape.add(o)
             return
         }
         #endif
         await LiveAudio.shared.settled()
-        if LiveAudio.shared.ready, let push = Self.pusher(from: LiveAudio.shared.format, to: format, feed) {  // in a conversation: without Hailback's own voice
+        if LiveAudio.shared.ready, let push = Self.pusher(from: LiveAudio.shared.format, to: format, feed, tape) {  // in a conversation: without Hailback's own voice
             if let q = Self.silence(0.3, format) { feed.yield(AnalyzerInput(buffer: q)) }
             shared = true; LiveAudio.shared.listen(push)
             try await an.start(inputSequence: stream)
             return
         }
         let e = AVAudioEngine(), from = e.inputNode.outputFormat(forBus: 0), to = format
-        guard from.sampleRate > 0, let push = Self.pusher(from: from, to: to, feed) else { throw SpeechProblem.cantRecord }
+        guard from.sampleRate > 0, let push = Self.pusher(from: from, to: to, feed, tape) else { throw SpeechProblem.cantRecord }
         if let q = Self.silence(0.3, to) { feed.yield(AnalyzerInput(buffer: q)) }  // one-word commands are missed without it
         e.inputNode.installTap(onBus: 0, bufferSize: 2048, format: from) { b, _ in
             if let c = b.floatChannelData?[0], b.frameLength > 0 {
@@ -115,7 +144,7 @@ final class AppleListener: SpeechListener {
     }
 
     /// Hands sound to the recogniser in the format it wants.
-    private static func pusher(from: AVAudioFormat, to: AVAudioFormat, _ feed: AsyncStream<AnalyzerInput>.Continuation) -> ((AVAudioPCMBuffer) -> Void)? {
+    private static func pusher(from: AVAudioFormat, to: AVAudioFormat, _ feed: AsyncStream<AnalyzerInput>.Continuation, _ tape: Tape) -> ((AVAudioPCMBuffer) -> Void)? {
         guard let conv = AVAudioConverter(from: from, to: to) else { return nil }
         return { b in
             guard let o = AVAudioPCMBuffer(pcmFormat: to, frameCapacity: AVAudioFrameCount(Double(b.frameLength) * to.sampleRate / from.sampleRate) + 64) else { return }
@@ -124,7 +153,7 @@ final class AppleListener: SpeechListener {
                 if used { st.pointee = .noDataNow; return nil }
                 used = true; st.pointee = .haveData; return b
             }
-            feed.yield(AnalyzerInput(buffer: o))
+            feed.yield(AnalyzerInput(buffer: o)); tape.add(o)
         }
     }
 
@@ -144,11 +173,22 @@ final class AppleListener: SpeechListener {
         if let q = Self.silence(0.6, format) { feed?.yield(AnalyzerInput(buffer: q)) }
         feed?.finish()
         try? await analyzer?.finalizeAndFinishThroughEndOfInput()
-        return await reader?.value ?? ""
+        let live = await reader?.value ?? "", sound = tape.wav(Int(format.sampleRate))
+        tape.clear()
+        guard HeardTwice.worthIt(live), let sound else { return live }
+        return HeardTwice.better(live: live, whole: await Self.whisper(sound))
+    }
+    /// Once more by the server's Whisper. Not there, or slow: the live words are used.
+    private static func whisper(_ wav: Data) async -> String? {
+        await withTaskGroup(of: String?.self) { g in
+            g.addTask { try? await HailbackAPI.shared.transcribe(wav) }
+            g.addTask { try? await Task.sleep(for: .seconds(6)); return nil }
+            let first = await g.next() ?? nil; g.cancelAll(); return first
+        }
     }
 
     func cancel() {
-        closeMic(); feed?.finish(); reader?.cancel()
+        closeMic(); feed?.finish(); reader?.cancel(); tape.clear()
         let a = analyzer; Task { await a?.cancelAndFinishNow() }
     }
 }

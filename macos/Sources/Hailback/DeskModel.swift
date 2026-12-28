@@ -24,8 +24,22 @@ enum DeskText {
     }
 }
 
-/// The conversation on the Desk, from the moment you open it: what your chats bring you and what you answer, oldest first.
-/// No views here: tools/desk_check tests it.
+/// The same words heard twice: live by macOS, and once more, whole, by Whisper, which knows your project names and copes with noise.
+enum HeardTwice {
+    static func words(_ t: String) -> [String] { t.lowercased().replacingOccurrences(of: "’", with: "'").split { !$0.isLetter && !$0.isNumber && $0 != "'" }.map(String.init) }
+    private static let refusals: Set<String> = ["no", "not", "don't", "dont", "stop", "cancel", "never", "wait", "nope", "nah"]
+    /// One or two words ("yes", "stop") are taken as they were: that's quick, and Whisper makes things up from very short sound.
+    static func worthIt(_ live: String) -> Bool { words(live).count > 2 }
+    /// Whisper's, unless it's clearly something else, or lost a "no" that was heard.
+    static func better(live: String, whole: String?) -> String {
+        guard let w = whole?.trimmingCharacters(in: .whitespacesAndNewlines), worthIt(live) else { return live }
+        let a = words(live), b = words(w)
+        guard b.count * 2 > a.count, b.count <= a.count * 2 + 2 else { return live }
+        if !refusals.isDisjoint(with: a), refusals.isDisjoint(with: b) { return live }
+        return w
+    }
+}
+
 /// Your voice in the Desk's box: words are written after what's there, and nothing is sent. What you type wins.
 struct SpokenDraft {
     let base: String
@@ -40,6 +54,8 @@ struct SpokenDraft {
     }
 }
 
+/// The conversation on the Desk, from the moment you open it: what your chats bring you and what you answer, oldest first.
+/// No views here: tools/desk_check tests it.
 struct DeskThread {
     struct Entry: Identifiable, Equatable {
         enum What: Equatable {

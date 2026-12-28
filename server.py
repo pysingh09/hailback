@@ -1256,6 +1256,27 @@ def voice_decide(heard, open_sid, asked, open_mic=False, tasks=(), earlier=(), s
     return d
 
 
+_whisper_used = 0.0
+
+
+def _warm_whisper():
+    """The first request after a while takes seconds (its model is read back into memory): done while you still speak."""
+    global _whisper_used
+    if time.time() - _whisper_used < 60:
+        return
+    _whisper_used = time.time()
+    import struct
+    import urllib.request
+    n = 16000
+    wav = b"RIFF" + struct.pack("<I", 36 + 2 * n) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 16000, 32000, 2, 16) + b"data" + struct.pack("<I", 2 * n) + bytes(2 * n)
+    form = b'--w\r\nContent-Disposition: form-data; name="file"; filename="a.wav"\r\nContent-Type: audio/wav\r\n\r\n' + wav + b"\r\n--w--\r\n"
+    try:
+        urllib.request.urlopen(urllib.request.Request(CONFIG.get("whisper_url", "http://127.0.0.1:8178/inference"), form,
+                                                      {"Content-Type": "multipart/form-data; boundary=w"}), timeout=30).read()
+    except Exception:
+        pass  # not installed: the live words are used
+
+
 def desk_decide(card, heard, asked, **k):
     """voice_decide for what you said or typed while a Desk card was in front of you."""
     def find(sid):
@@ -4550,7 +4571,7 @@ class H(BaseHTTPRequestHandler):
         return self._send(200, json.dumps({"ok": True, "path": path, "size": n}))
 
     # words Whisper should spell right; add your own project/client names in the config file ("voice_vocabulary")
-    VOCAB = ", ".join(["Claude", "Claude Code", "Cloudflare", "Vercel", "Supabase", "Slack", "GitHub", "PWA"]
+    VOCAB = ", ".join(["Hailback", "Desk", "Claude", "Claude Code", "Cloudflare", "Vercel", "Netlify", "Supabase", "Slack", "GitHub", "PWA"]
                       + CONFIG.get("voice_vocabulary", [])) + "."
 
     def _transcribe(self):
@@ -4640,7 +4661,9 @@ class H(BaseHTTPRequestHandler):
             if not self._local():  # the key is on this computer's keyboard
                 return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
             if self.path == "/api/voice/warm":
-                VOICE.warm()
+                __import__("threading").Thread(target=_warm_whisper, daemon=True).start()
+                if body.get("only") != "speech":
+                    VOICE.warm()
                 return self._send(200, json.dumps({"ok": True}))
             keep = body.get("keep") is True
             if self.path == "/api/voice/clear-history":

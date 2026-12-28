@@ -95,6 +95,13 @@ import Foundation
         ok(refused(t2.route("yes", to: nil, meant: [2, 3], replied: nil, asking: nil)) && t2.route("yes", to: "b", meant: [2, 3], replied: nil, asking: nil) == .entry(t2.entries[2]), "two wait: only when you say which")
         ok(t2.route("what is docs doing", to: nil, meant: [2, 3], replied: nil, asking: nil) == .free && t2.route("hi", to: "z", meant: [], replied: nil, asking: nil) == .free, "anything else is no answer")
 
+        // heard twice: Whisper's words, unless they can't be the same sentence
+        let hv = HeardTwice.better
+        ok(hv("ask the hell back chat about netify", "Ask the Hailback chat about Netlify.") == "Ask the Hailback chat about Netlify.", "Whisper's words are used")
+        ok(hv("yes", "Yes, thank you for watching.") == "yes" && !HeardTwice.worthIt("stop it") && hv("send it to docs", nil) == "send it to docs", "not for one or two words, nor without an answer")
+        ok(hv("fix the header now", "Thank you.") == "fix the header now" && hv("open the shop", "Open the shop and then tell me everything about all of the others too") == "open the shop", "nor when it's much shorter or longer")
+        ok(hv("no don't send that one", "Now do send that one.") == "no don't send that one", "a no that was heard is never lost")
+
         // what happens with what Hailback made of your words
         func nx(_ confirm: String = "", trust: Bool = true, wait: Double? = 0, path: String = "api/voice/send", sid: String = "b") -> DeskThread.Next { t2.next(confirm: confirm, trust: trust, wait: wait, say: "Sending.", text: "", path: path, sid: sid) }
         ok(nx() == .now && nx(wait: nil) == .now && nx(wait: 1.5) == .soon(3) && nx(wait: 14) == .soon(5), "clear: at once; a guess: a few seconds to stop it")
