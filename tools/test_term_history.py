@@ -135,6 +135,8 @@ def check(name, kind, bursts, limit=2000):
 httpd = None
 try:
     tmuxctl._run("new-session", "-d", "-s", "keep", "sleep 600")
+    # tmux as the replaying terminal would copy a cleared screen into its scrollback; xterm.js and SwiftTerm don't
+    tmuxctl._run("set-option", "-gw", "scroll-on-clear", "off")
     httpd = server.ThreadingHTTPServer(("127.0.0.1", 0), server.H)
     PORT = httpd.server_port
     threading.Thread(target=httpd.serve_forever, daemon=True).start()
