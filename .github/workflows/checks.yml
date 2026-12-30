@@ -84,6 +84,7 @@ jobs:
           command -v tmux || (sudo apt-get update -qq && sudo apt-get install -y -qq tmux)
           python tools/test_tmux.py
           python tools/test_term_mirror.py
+          python tools/test_term_history.py
       - name: Access and pairing regression checks
         run: python tools/test_access.py
       - name: A damaged state file loses nothing, and state files are private
@@ -157,7 +158,7 @@ jobs:
       - name: Agent CLIs recognised (macOS system Python)
         run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py && /usr/bin/python3 tools/test_search.py && /usr/bin/python3 tools/test_voice_hook.py && /usr/bin/python3 tools/test_voice_control.py && /usr/bin/python3 tools/test_desk.py && /usr/bin/python3 tools/test_avatar.py && /usr/bin/python3 tools/test_session_handoff.py && /usr/bin/python3 tools/test_hb_sent.py && /usr/bin/python3 tools/test_submit_check.py && /usr/bin/python3 tools/test_queued_prompt.py && /usr/bin/python3 tools/test_phone_push.py && /usr/bin/python3 tools/test_post_idempotency.py && /usr/bin/python3 tools/test_delivery.py && /usr/bin/python3 tools/test_state_file.py && /usr/bin/python3 tools/test_queue_races.py && /usr/bin/python3 tools/test_get_errors.py
       - name: tmux backend on macOS
-        run: (command -v tmux || brew install tmux) && /usr/bin/python3 tools/test_tmux.py && /usr/bin/python3 tools/test_term_mirror.py
+        run: (command -v tmux || brew install tmux) && /usr/bin/python3 tools/test_tmux.py && /usr/bin/python3 tools/test_term_mirror.py && /usr/bin/python3 tools/test_term_history.py
 
   starts-elsewhere:
     name: Starts on ${{ matrix.os }} (no crash)
