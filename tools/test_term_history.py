@@ -2,7 +2,7 @@
 program draws (one update at a time, synchronized updates like Claude Code's, more than a screenful at once).
 The stream's bytes are replayed into a second tmux pane, a real terminal with its own scrollback.
 Runs where tmux >= 3.2 is installed; skipped otherwise. Uses its own tmux server."""
-import base64, http.client, json, os, re, sys, tempfile, threading, time
+import base64, http.client, os, re, sys, tempfile, threading, time
 from unittest.mock import patch
 
 os.environ["TMUX_TMPDIR"] = tempfile.mkdtemp()  # a private tmux server, not the user's
