@@ -203,20 +203,25 @@ def viewer_supported():
     return bool(m) and (int(m.group(1)), int(m.group(2))) >= (3, 2)
 
 
+VIEW_TERM = "hailback-view"  # a new name when its contents change: the compiled file is kept between versions
+
+
 def ensure_terminfo(folder):
-    """Compile a private terminal type `hailback` (xterm-256color without the alternate screen) into `folder`, once.
+    """Compile a private terminal type (xterm-256color without the alternate screen, and without scrolling) into
+    `folder`, once. Without a scroll region tmux repaints lines instead of scrolling the view, so the view's
+    scrollback holds only what HistoryFeed puts there.
     Returns the folder (for TERMINFO), or "" if infocmp or tic isn't available."""
-    if os.path.isdir(folder) and any(os.path.exists(os.path.join(folder, d, "hailback")) for d in os.listdir(folder)):
+    if os.path.isdir(folder) and any(os.path.exists(os.path.join(folder, d, VIEW_TERM)) for d in os.listdir(folder)):
         return folder
     try:
         src = subprocess.run(["infocmp", "-x", "xterm-256color"], capture_output=True, text=True, timeout=10)
         if src.returncode != 0:
             return ""
         body = "\n".join(x for x in src.stdout.splitlines() if not x.startswith("#"))
-        body = re.sub(r"^xterm-256color\|[^,]*,", "hailback|hailback viewer,", body, flags=re.M)
-        body = re.sub(r"\s*(smcup|rmcup)=[^,]*,", "", body)
+        body = re.sub(r"^xterm-256color\|[^,]*,", f"{VIEW_TERM}|hailback viewer,", body, flags=re.M)
+        body = re.sub(r"\s*\b(smcup|rmcup|csr|indn|rin)=[^,]*,", "", body)
         os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, "hailback.src")
+        path = os.path.join(folder, f"{VIEW_TERM}.src")
         with open(path, "w") as f:
             f.write(body + "\n")
         r = subprocess.run(["tic", "-x", "-o", folder, path], capture_output=True, text=True, timeout=10)
@@ -232,6 +237,155 @@ def history(tty, lines=2000):
         return ""
     r = _run("capture-pane", "-e", "-p", "-J", "-S", f"-{int(lines)}", "-E", "-1", "-t", p["id"], timeout=8)
     return r.stdout.rstrip("\n") if r and r.returncode == 0 else ""
+
+
+_SGR_OR_LINK = re.compile(r"\x1b\[([0-9;:]*)m|\x1b\]8;([^\x07\x1b]*)(?:\x07|\x1b\\\\)")
+# an escape sequence that has started and not finished at the end of the bytes
+_OPEN_ESC = re.compile(rb"\x1b(?:\[[0-?]*[ -/]*|[\]PX^_][^\x07\x1b]*\x1b?|[ -/]*)?\Z")
+
+
+def ends_clean(d):
+    """`d` doesn't stop inside an escape sequence or a UTF-8 character, so other output can follow it."""
+    if _OPEN_ESC.search(d[-8192:]):
+        return False
+    for i in range(1, min(4, len(d)) + 1):
+        if d[-i] >= 0xC0:  # the last character's first byte: are all its bytes there?
+            return i >= (2 if d[-i] < 0xE0 else 3 if d[-i] < 0xF0 else 4)
+        if d[-i] < 0x80:
+            break
+    return True
+
+
+# SGR code -> the property it sets; a later code for the same property replaces it
+_SGR_SLOT = {1: "bold", 2: "dim", 3: "italic", 4: "under", 21: "under", 5: "blink", 6: "blink", 7: "reverse", 8: "hidden",
+             9: "strike", 53: "over", 38: "fg", 48: "bg", 58: "ucolor",
+             **{n: "fg" for n in (*range(30, 38), *range(90, 98))}, **{n: "bg" for n in (*range(40, 48), *range(100, 108))}}
+_SGR_OFF = {22: ("bold", "dim"), 23: ("italic",), 24: ("under",), 25: ("blink",), 27: ("reverse",), 28: ("hidden",),
+            29: ("strike",), 39: ("fg",), 49: ("bg",), 55: ("over",), 59: ("ucolor",)}
+
+
+def _sgr_apply(on, params):
+    """Update `on` (property -> the code that set it) with one `ESC [ params m`."""
+    ps, i = params.split(";"), 0
+    while i < len(ps):
+        head = ps[i].split(":")[0]
+        n, code = int(head or 0), ps[i]
+        if n in (38, 48, 58) and ":" not in code:  # 38;5;n or 38;2;r;g;b
+            size = {"5": 3, "2": 5}.get(ps[i + 1] if i + 1 < len(ps) else "", 1)
+            code = ";".join(ps[i:i + size])
+            i += size - 1
+        if n == 0:
+            on.clear()
+        elif n in _SGR_OFF or code == "4:0":
+            for slot in _SGR_OFF.get(n, ("under",)):
+                on.pop(slot, None)
+        elif n in _SGR_SLOT:
+            on[_SGR_SLOT[n]] = code
+        i += 1
+
+
+def _own_styles(lines):
+    """`capture-pane -e` lines, each starting with the colours and link the line before left on."""
+    on, link, out = {}, "", []
+    for line in lines:
+        out.append("".join(f"\x1b[{c}m" for c in on.values()) + link + line)
+        for m in _SGR_OR_LINK.finditer(line):
+            if m.group(1) is None:
+                link = m.group(0) if m.group(2).strip(";") else ""
+            else:
+                _sgr_apply(on, m.group(1))
+    return out
+
+
+class HistoryFeed:
+    """Keeps a view's scrollback equal to the pane's history.
+
+    A tmux client doesn't show every line that scrolls off: for output sent as one synchronized update (Claude
+    Code's bigger repaints), or more than a screenful at once, tmux only repaints the screen. So the view's own
+    scrolling can't be trusted; instead the lines new in the pane's history are put into its scrollback here."""
+    TAIL, ANCHOR = 200, 40  # lines read each time; lines that must match to know where the view's copy ends
+
+    def __init__(self, tty, pane_id=None):
+        self.tty, self.pane_id = tty, pane_id
+        self.size, self.anchor = 0, []
+
+    def _read(self, lines, joined=False):
+        """(history size, the program has the alternate screen, last `lines` lines, joined text), at one moment."""
+        p = pane(self.tty)
+        if not p or (self.pane_id and p["id"] != self.pane_id):
+            return None
+        mark = "hb-" + os.urandom(12).hex()
+        args = ["display-message", "-p", "-t", p["id"], "#{history_size} #{alternate_on}", ";",
+                "capture-pane", "-e", "-p", "-S", f"-{lines}", "-E", "-1", "-t", p["id"]]
+        if joined:
+            args += [";", "display-message", "-p", "-t", p["id"], mark, ";",
+                     "capture-pane", "-e", "-p", "-J", "-S", f"-{lines}", "-E", "-1", "-t", p["id"]]
+        r = _run(*args, timeout=8)
+        if not r or r.returncode != 0:
+            return None
+        head, _, rest = r.stdout.partition("\n")
+        try:
+            size, alt = (int(x or 0) for x in head.split(" "))
+        except ValueError:
+            return None
+        rest, _, text = rest.partition(mark + "\n") if joined else (rest, "", "")
+        got = rest.split("\n")[:-1] if size else []  # with no history tmux gives the screen's first line instead
+        return size, bool(alt), got, text.rstrip("\n") if size else ""
+
+    def _mark(self, size, lines):
+        self.size, self.anchor = size, [plain(x) for x in lines[-self.ANCHOR:]]
+
+    def start(self, lines=2000):
+        """The history to show when the view opens; next() goes on from there."""
+        r = self._read(lines, joined=True)
+        if not r:
+            return ""
+        self._mark(r[0], r[2])
+        return r[3]
+
+    def next(self, lines=2000):
+        """Bytes that add what is new in the history to the scrollback (b"" if nothing is). They blank the view's bottom row: repaint it after (Viewer.repaint)."""
+        r = self._read(self.TAIL)
+        if not r or r[1]:
+            return b""
+        size, _, got, _ = r
+        text = [plain(x) for x in got]
+        if size == self.size and text[-self.ANCHOR:] == self.anchor:
+            return b""
+        at = self._after_anchor(text, size)
+        if at is None and size > len(got):
+            r = self._read(lines)
+            if not r or r[1]:
+                return b""
+            size, _, got, _ = r
+            at = self._after_anchor([plain(x) for x in got], size)
+        new = got if at is None else got[at:]  # None: the history was cleared or rewrapped, so start again
+        out = self._put(_own_styles(got)[len(got) - len(new):], clear=at is None)
+        self._mark(size, got)
+        return out
+
+    def _after_anchor(self, text, size):
+        """Where the lines the view doesn't have yet start in `text`; None if the view's copy isn't in there."""
+        k = len(self.anchor)
+        if not k:
+            return 0 if len(text) == size else None
+        expected = len(text) - (size - self.size)
+        for at in [expected, *range(len(text), k - 1, -1)]:  # tmux drops the oldest lines at its limit: then search
+            if k <= at <= len(text) and text[at - k:at] == self.anchor:
+                return at
+        return None
+
+    @staticmethod
+    def _put(lines, clear=False):
+        """Write each line on a row inserted at the top, then scroll it off: the rest of the screen stays put.
+        Row 9999 is the bottom row, whatever the view's height is right now."""
+        if not lines and not clear:
+            return b""
+        out = ["\x1b[?2026h\x1b7\x1b[?7l", "\x1b[3J" if clear else ""]
+        for line in lines:
+            out.append(f"\x1b[0m\x1b[H\x1b[L{line}\x1b[0m\x1b]8;;\x1b\\\x1b[9999;1H\n")
+        out.append("\x1b[?7h\x1b8\x1b[?2026l")
+        return "".join(out).encode()
 
 
 def send_bytes(tty, data, pane_id=None):
@@ -308,6 +462,7 @@ class Viewer:
         self.pid, self.fd, self.tty = pid, fd, tty
         self.colors = colors  # {"fg": "rrggbb", "bg": "rrggbb"} or None
         self._tail = b""
+        self.client = ""  # its terminal, tmux's name for this client
 
     @classmethod
     def open(cls, tty, cols, rows, terminfo="", colors=None):
@@ -316,7 +471,7 @@ class Viewer:
         b = tmux_bin()
         if not p or not b:
             return None
-        env = dict(os.environ, TERM="hailback" if terminfo else "xterm-256color")
+        env = dict(os.environ, TERM=VIEW_TERM if terminfo else "xterm-256color")
         env.pop("TMUX", None)  # tmux refuses to attach "nested" when these are inherited from a pane
         env.pop("TMUX_PANE", None)
         if terminfo:
@@ -373,6 +528,17 @@ class Viewer:
             os.kill(self.pid, signal.SIGWINCH)
         except OSError:
             pass
+
+    def repaint(self):
+        """Ask tmux to draw this client's whole screen again."""
+        if not self.client:
+            r = _run("list-clients", "-F", "#{client_pid} #{client_tty}")
+            for line in (r.stdout.splitlines() if r and r.returncode == 0 else []):
+                pid, _, t = line.partition(" ")
+                if pid == str(self.pid):
+                    self.client = t
+        if self.client:
+            _run("refresh-client", "-t", self.client)
 
     def close(self):
         if self.fd is None:

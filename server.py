@@ -4342,7 +4342,8 @@ class H(BaseHTTPRequestHandler):
         reason = "closed"
         try:
             colors = {k: q[k][0].lower() for k in ("fg", "bg") if re.fullmatch(r"[0-9A-Fa-f]{6}", q.get(k, [""])[0])}
-            viewer = tmuxctl.Viewer.open(tty, cols, rows, tmuxctl.ensure_terminfo(TERM_DIR), colors or None)
+            terminfo = tmuxctl.ensure_terminfo(TERM_DIR)
+            viewer = tmuxctl.Viewer.open(tty, cols, rows, terminfo, colors or None)
             if not viewer:
                 return self._send(503, json.dumps({"error": "tmux couldn't attach to the session."}))
             with _term_lock:
@@ -4366,10 +4367,14 @@ class H(BaseHTTPRequestHandler):
             event("hello", json.dumps({"vid": vid, "cols": cols, "rows": rows, "mode": mode}))
             # \r\n between lines: the page's terminal (convertEol off, as the live bytes need) would start each
             # line of a bare \n where the previous one ended
-            hist = tmuxctl.history(tty).replace("\r\n", "\n").replace("\n", "\r\n")
+            feed = tmuxctl.HistoryFeed(tty, e["pane"] or None)
+            hist = feed.start().replace("\r\n", "\n").replace("\n", "\r\n")
             event("history", base64.b64encode(hist.encode()).decode())
             last_write = last_check = mode_check = time.time()
             mode_dirty = False
+            # lines that left the screen go into the view's scrollback from tmux's history, not from what the client
+            # drew (see HistoryFeed). Without the private terminal type the view has no scrollback to fill.
+            hist_dirty, hist_check, tail, held = bool(terminfo), 0.0, b"", b""
             while True:
                 if e["want"]:  # a resize from POST /api/term/resize, applied here: only this thread uses the viewer
                     want, e["want"] = e["want"], None
@@ -4385,10 +4390,12 @@ class H(BaseHTTPRequestHandler):
                         if not more:
                             break
                         d += more
+                    tail, mode_dirty, hist_dirty = (tail + d)[-8192:], True, bool(terminfo)
+                if d or held:  # held: new scrollback, sent together with the repaint that follows it
+                    d, held = held + (d or b""), b""
                     for i in range(0, len(d), 65536):
                         event("data", base64.b64encode(d[i:i + 65536]).decode())
                     last_write = time.time()
-                    mode_dirty = True
                 if gone:
                     reason = "The tmux client exited." if tmuxctl.panes(max_age=0).get(tty) else "The chat ended."
                     break
@@ -4399,6 +4406,11 @@ class H(BaseHTTPRequestHandler):
                     last_write = now
                 if self._peer_gone():
                     return
+                if hist_dirty and mode == "local" and now - hist_check >= 0.25 and tmuxctl.ends_clean(tail):
+                    hist_dirty, hist_check = False, now
+                    held = feed.next()
+                    if held:
+                        viewer.repaint()
                 # a program taking or leaving the screen always draws: after output, at most twice a second, tell
                 # the page when the scroll mode changes (the private terminal type shows no screen switch)
                 if mode_dirty and now - mode_check >= 0.5:

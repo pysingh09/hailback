@@ -17,7 +17,7 @@ Use four-space indentation and `snake_case` for Python, and follow the surroundi
 
 ## Testing
 
-Run checks directly with Python, for example `python3 tools/test_folders.py`. Follow the `tools/test_<behavior>.py` pattern for standalone checks. Tests that need tmux (`test_tmux.py`, `test_term_mirror.py`) use a private tmux server and skip when tmux is missing. Every POST from the app carries an `X-Hb-Req` key so a retried request runs once (`test_post_idempotency.py`); keep that when adding POST routes. The Windows CI job also runs `tools/ci_windows_backend_test.py` and related console checks. See `.github/workflows/checks.yml` for the full suite.
+Run checks directly with Python, for example `python3 tools/test_folders.py`. Follow the `tools/test_<behavior>.py` pattern for standalone checks. Tests that need tmux (`test_tmux.py`, `test_term_mirror.py`, `test_term_history.py`) use a private tmux server and skip when tmux is missing. Every POST from the app carries an `X-Hb-Req` key so a retried request runs once (`test_post_idempotency.py`); keep that when adding POST routes. The Windows CI job also runs `tools/ci_windows_backend_test.py` and related console checks. See `.github/workflows/checks.yml` for the full suite.
 
 ## Commits and Pull Requests
 

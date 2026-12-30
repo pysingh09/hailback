@@ -92,10 +92,16 @@ connected, the text goes to the message box in Chat instead, with a "Not typed" 
 - Each open view is one tmux client on its own pty: `tmux attach-session -t <session> -f ignore-size`. It
   isn't `read-only`, because tmux refuses `send-keys` for a session while a read-only client is attached.
   Nothing is ever written to the pty.
-- The client runs with a private terminal type, `hailback` (`xterm-256color` without the alternate screen,
-  compiled with `infocmp` and `tic` into `~/.config/hailback/terminfo`), so the output has scrollback in the
-  browser. If `infocmp` or `tic` is missing it uses `xterm-256color` and has no scrollback.
+- The client runs with a private terminal type, `hailback-view` (`xterm-256color` without the alternate screen and
+  without scrolling, compiled with `infocmp` and `tic` into `~/.config/hailback/terminfo`), so the view has scrollback. If `infocmp` or `tic` is missing it uses `xterm-256color` and has no scrollback.
 - On open, the page gets the history above the screen (`capture-pane -e`, about 2000 lines), then the live bytes.
+- Lines that leave the screen later come from tmux's history too (`tmuxctl.HistoryFeed`), not from what the client
+  scrolls: for a synchronized update (`ESC [ ? 2026 h`, Claude Code's bigger repaints) or more than a screenful at
+  once, tmux only repaints the screen and those lines would never reach the view. After output, at most four times a
+  second, the server reads the end of the history and matches it with the last 40 lines it sent. Each new line goes
+  out as ordinary `data`: written on a row inserted at the top, then scrolled off, so the views need no code for it.
+  If the match fails (history cleared or rewrapped), the view's scrollback is cleared and filled again. A program
+  on the alternate screen has no history, so nothing is read then.
 - Typing is sent as raw bytes with `tmux send-keys -H`. Keys you type before the stream connects wait for it.
 
 ### Scrolling
