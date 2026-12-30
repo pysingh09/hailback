@@ -58,8 +58,11 @@ Talk to Hailback from any app. Off by default: turn on **Settings → General �
 - **Hold ⌥\`** while you speak and let go, or **tap it** and talk; a pause ends what you say. With the avatar on, pressing and
   holding it or its Talk button works too.
 - **What you can say:** "what needs me?", "what is the docs chat doing?", "tell the API one to run the tests", "approve it",
-  "pick the second one", "stop", "end the finished ones", "new chat in shop, fix the header". Bigger requests go to a **main
-  chat**, a Claude Code chat that Hailback starts when it is first needed.
+  "pick the second one", "stop", "end the finished ones", "new chat in shop, fix the header". Work or a question about one
+  project goes to its open chat, or to a new chat in its folder. The **main chat**, a Claude Code chat in your home folder, gets
+  only what needs it: you ask for it, you answer it, the request takes several chats or projects, it's about past work, it belongs
+  to no project, or the project can't be told. Hailback says which of these it was, and starting the main chat waits 3 seconds
+  so you can cancel, unless you asked for it.
 - **Keep the conversation going** (a second switch): after each answer the microphone opens again, so you can just reply. **End**,
   "that's all" or a tap on the key closes it, and so does a long silence (it asks "Anything else?" first); **Mute** keeps the
   conversation with the microphone off. With the natural voice (Kokoro) you can talk over an answer to stop it.
@@ -87,7 +90,8 @@ the card itself and it stays where you leave it (double-click its title: back be
 - **It works like a chat.** Approvals, questions, chats that may be stuck and finished work come in as messages, and your answers
   stay between them. **Each time you open it, it starts empty**: only what still waits for you is brought in. Closing it clears it.
 - **Finished chats** show what came out in a sentence or two, written by Claude (Sonnet, on your plan, once per answer, and only
-  while the Desk is open). **Show all it said** has the full answer.
+  while the Desk is open). **Show all it said** has the full answer of
+  that card, in the chat's own words, also when the chat has moved on. A chat that stopped without an answer says so.
 - **Approvals are never summed up**: the card shows the exact command or file edit. If it can't show all of it, it offers
   **Open Chat** instead of Yes.
 - **Type** to answer or ask. Enter only sends your words; a permission needs a clear yes or no. Press **Reply** under a message,
@@ -95,10 +99,16 @@ the card itself and it stays where you leave it (double-click its title: back be
   plain yes, no or choice goes to the one chat that's waiting; with more than one waiting it asks which; for other words it
   works out the chat and, with `voice_trust` on, does it. A harmless guess shows **Cancel** for a few seconds; it asks only when
   it isn't sure or a mistake would be serious.
+- **Where it goes:** while you type, the line under the box says what Enter will do; after it, the line under your words says what
+  happened: sent, queued, a new chat and its folder, or the main chat and why.
+- **When it can't tell if a message arrived** (the server was slow or stopped), it says so and asks the server by itself. **Try
+  Again** never sends it twice: the server remembers each delivery for 24 hours, also after a restart, and it is sent again only
+  if the server never got it. If the server stopped in the middle, open the chat and look; **Put Words Back** gives you the text.
+- **Waiting for you:** the bar above the box counts permissions, questions and stuck chats; click it for the most urgent one.
 - **Speak into the box:** the microphone there writes your words into the draft as you talk. Correct them, or press it again to
   add more; only Enter sends. It stops by itself after 8 quiet seconds.
 - **Select several messages** by dragging over them (or Shift-click), then ⌘C. **Start a chat** by asking: "start a new chat in shop and fix the header".
-- **Tasks and threads.** Work you give a chat, typed or live, becomes a task with a status: in progress, queued, needs you, may be stuck, done. What its chat brings goes into its thread; open it to read on or reply there (Esc goes back). Click the status to mark it done or not; click a count in the top bar to see only those. Tasks that aren't done are still there when you open the Desk again.
+- **Tasks and threads.** Work you give a chat, typed or live, becomes a task with a status: in progress, queued, needs you, may be stuck, answered, stopped, chat ended, marked done. "Answered" means the chat gave an answer, not that the work was checked; Hailback never calls it verified. What its chat brings goes into its thread; open it to read on or reply there (Esc goes back). Click the status to mark it done or not; click a count in the top bar to see only those. Tasks that aren't done are still there when you open the Desk again.
 - **One thread per chat.** Everything a chat brings goes to one place: the task it's about, or that chat's own thread. Your reply to it goes there too, and becomes a task if it gives the chat work.
 - **Drop everything in the box.** Hailback compares your words with the threads there: an addition, a correction or a question about one goes on in that thread, and to its chat; only a different piece of work starts a new one. When you choose the chat yourself, it goes on with the latest thread of that chat. If one was started anyway, click its status (or **…**) and **Merge into** another thread of the same chat, or merge them all. Threads of different chats can't be merged: each chat has its own memory and folder.
 - **As a tab:** the Desk is also the first tab in Hailback's window and the first row in the sidebar (**⌘0**), for full-screen work. The buttons at its top right move it between the tab and the floating card (**⌘D**) with everything that was said. Going to another tab keeps the conversation for when you come back; the eraser clears it, except for tasks that aren't done.

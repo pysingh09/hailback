@@ -20,9 +20,9 @@ Use the names, not raw colours in views.
 | hairline | 242728 | E2E2E5 | every border and divider |
 | ink / muted | F4F4F6 / 9C9C9D | 1A1A1A / 626266 | text |
 | needs (yellow) | FFC533 | 7A4F00, dots E59A00 | waiting on you, warnings |
-| works (green) | 59D499 | 0A7A3B, dots 22A565 | working, healthy |
+| works (green) | 59D499 | 086A33, dots 22A565 | working, healthy |
 | news (blue) | 57C1FF | 1757AC, dots 2B7DE0 | finished and not seen yet, switched on |
-| bad (red) | FF6161 | B62E30 | failed, critical |
+| bad (red) | FF6161 | AF2A2C | failed, critical |
 
 - Raycast has no light theme. Ours keeps the white page and Claude desktop's text colours, with the same shapes as dark.
 - Text is at least 4.5:1 on its background; terminal text at least 5:1.
@@ -76,10 +76,11 @@ Taken from the reference's type scale and surface ladder, sized for a Mac panel.
 - A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app. The same Desk is also a tab in Hailback's window, for focused work: always the first tab and the first row of the sidebar, with a count of the chats that need you; there its lines and its box are at most 760 pt wide, in the middle, on `page`, without the card's edge. It's in one place at a time. Avatar off: it's drawn on the card.
 - It works like a chat app: newest at the bottom, it follows along unless you scrolled up (then a round arrow button brings you back). It starts empty each time it opens; only what still waits for you and tasks that aren't done are carried in.
 - Everyone speaks on the left under an initial, a name and the time, as in a team chat: a chat, Hailback, and you (your initial on the `action` colour). A failure is said under your words, in `bad`.
-- **Tasks and threads:** words that gave a chat work are a task: a status pill (amber needs you, blue in progress, grey queued or stuck, green done; click it to change it), its latest news in at most three lines, and a blue line that opens its thread. What waits for you shows whole in the list too. News moves a task to the bottom. The top bar counts tasks by status; a click shows only those. In a thread the box writes to that chat, and Esc goes back.
+- **Tasks and threads:** words that gave a chat work are a task: a status pill (amber needs you, blue in progress, grey queued, stuck, stopped or chat ended, blue answered, green only for what you marked done yourself; each has its own icon and words, never colour alone; click it to change it). Never "verified": a chat saying so is no evidence, its latest news in at most three lines, and a blue line that opens its thread. What waits for you shows whole in the list too. News moves a task to the bottom. The top bar counts tasks by status; a click shows only those. In a thread the box writes to that chat, and Esc goes back.
 - **One place per chat:** news never starts another thread. It goes into the task it's about, or, for a chat you gave no task, into that chat's own thread: the list shows its newest message and a blue line to the ones before. Answer it with work and that thread becomes the task. Words that go on with a thread join it; what was split by mistake is merged from the status menu, or from a quiet … when it has no status.
+- Under your words one `muted` line says where they went, and for the main chat why. If that can't be told it says so in `needs`, with **Try Again**, **Open Chat** and **Dismiss**; it is never shown as failed.
 - Answered or outdated messages stay, without buttons, with a `muted` line saying how they ended.
-- The box at the bottom has a 16 corner: words on top, under them **To**, the microphone and a round Send. Under it how many wait and work.
+- The box at the bottom has a 16 corner: words on top, under them **To**, the microphone and a round Send. Under it what Enter will do while you type, otherwise how many work. Above it a bar with what waits for you, the most urgent first.
 - A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**. Text that isn't a summary says so.
 - **Live** is a quiet capsule beside the microphone. While it's on, a call bar stands above the box: whose turn it is, mute, and **End** (red). Each exchange stays as messages.
 - Selected messages have the news colour over them at 18%; **Copy** and ⌘C stand in the bottom line.

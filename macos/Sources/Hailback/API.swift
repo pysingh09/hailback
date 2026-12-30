@@ -114,9 +114,9 @@ final class HailbackAPI: @unchecked Sendable {
         return "\(scheme)://\(host)" + (c.port.map { ":\($0)" } ?? "")
     }
 
-    private func guarded(_ req: inout URLRequest) {
+    private func guarded(_ req: inout URLRequest, key: String? = nil) {
         req.setValue("1", forHTTPHeaderField: "X-Dash")
-        req.setValue("req-" + UUID().uuidString, forHTTPHeaderField: "X-Hb-Req")
+        req.setValue(key ?? "req-" + UUID().uuidString, forHTTPHeaderField: "X-Hb-Req")
         req.setValue(origin, forHTTPHeaderField: "Origin")
     }
 
@@ -145,6 +145,31 @@ final class HailbackAPI: @unchecked Sendable {
         let (data, resp) = try await session.data(from: base.appendingPathComponent("api/desk"))
         try check(resp)
         return try JSONDecoder().decode(DeskNews.self, from: data)
+    }
+
+    /// All of the answer a Desk card is about, not the chat's newest one. Throws why not.
+    func deskAnswer(_ sid: String, reply: String) async throws -> String {
+        var c = URLComponents(url: base.appendingPathComponent("api/desk/answer"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [.init(name: "sid", value: sid), .init(name: "reply", value: reply)]
+        let (data, resp) = try await session.data(from: c.url!)
+        try check(resp)
+        let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+        guard let t = j["text"] as? String else { throw NSError(domain: "HailbackAnswer", code: 0, userInfo: [NSLocalizedDescriptionKey: j["error"] as? String ?? "The server gave no reason."]) }
+        return t
+    }
+    /// What became of a request that got no answer.
+    func fate(_ t: Delivery.Try) async throws -> Delivery.Fate {
+        var c = URLComponents(url: base.appendingPathComponent("api/delivered"), resolvingAgainstBaseURL: false)!
+        c.queryItems = [.init(name: "key", value: t.key), .init(name: "at", value: String(t.at))]
+        var req = URLRequest(url: c.url!); req.timeoutInterval = 5
+        let (data, resp) = try await session.data(for: req)
+        try check(resp)
+        guard let f = Delivery.fate((try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]) else { throw URLError(.badServerResponse) }
+        return f
+    }
+    /// Posts something that must happen exactly once.
+    func deliver(_ path: String, _ body: [String: Any], again: Delivery.Try? = nil) async -> Delivery.End {
+        await Delivery(post: { try await self.post(path, body, key: $0) }, look: { try await self.fate($0) }).send(again)
     }
 
     /// Every Claude chat, for the avatar: quick to answer, so it can be asked every second.
@@ -206,12 +231,13 @@ final class HailbackAPI: @unchecked Sendable {
         return j["voices"] as? [String] ?? []
     }
 
+    /// key: the one of an earlier try of the same request, so the server doesn't do it twice.
     @discardableResult
-    func post(_ path: String, _ body: [String: Any]) async throws -> [String: Any] {
+    func post(_ path: String, _ body: [String: Any], key: String? = nil) async throws -> [String: Any] {
         var req = URLRequest(url: base.appendingPathComponent(path))
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        guarded(&req)
+        guarded(&req, key: key)
         if path == "api/voice/end-many" { req.timeoutInterval = 90 }  // seconds for each chat
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
         let (data, resp) = try await session.data(for: req)

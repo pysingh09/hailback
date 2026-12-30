@@ -207,13 +207,18 @@ def _stuck(s, now):
 SILENT = sha256(b"").hexdigest()[:12]  # the reply_id of a chat that hasn't answered your last message
 
 
+def reply_key(s):
+    """Which answer of a chat this is."""
+    return s.get("reply_id") or sha256((s.get("last_reply") or "").encode("utf-8", "replace")).hexdigest()[:12]
+
+
 def cards(ss, note, ask_for, view, title, now):
     """{"cards", "finished", "working", "chats"}: one card per chat that needs you, the most urgent first."""
     out, finished, working, chats = [], [], [], []
     for s in ss:
         state = s.get("state")
         if s.get("agent") != "shell" and not s.get("archived") and not s.get("starting") and state != "approval":
-            chats.append({"sid": s["session_id"], "title": title(s), "view": view(s)})  # where a typed message can go
+            chats.append({"sid": s["session_id"], "title": title(s), "view": view(s), "main": bool(s.get("main")), "busy": state == "working"})  # where a typed message can go
         if s.get("agent") == "shell" or s.get("archived") or (s.get("starting") and state != "approval") or state not in ("approval", "needs_you", "working", "done"):
             continue
         said_at = max(s.get("claude_ts") or [0]) or s.get("last_activity") or 0
@@ -223,7 +228,7 @@ def cards(ss, note, ask_for, view, title, now):
         if silent and state == "done" and s["last_prompt"].startswith("[Request interrupted"):
             continue  # you stopped it, or said no: not news
         c = {"sid": s["session_id"], "title": title(s), "view": view(s), "print": s.get("pending_print") or "", "since": s.get("since") or 0,
-             "kind": "approval", "say": "", "ask": "", "yes": "", "summary": "none", "request": None}
+             "kind": "approval", "say": "", "ask": "", "yes": "", "summary": "none", "request": None, "reply": "", "silent": False}
         if state == "approval":
             c["request"] = ask_for(s)
         elif state == "working":
@@ -232,12 +237,13 @@ def cards(ss, note, ask_for, view, title, now):
                 working.append({"sid": c["sid"], "title": c["title"], "view": c["view"]})
                 continue
         elif silent:
-            c.update(kind="question" if state == "needs_you" else "result", say="It stopped without an answer.")
+            c.update(kind="question" if state == "needs_you" else "result", say="It stopped without an answer.", silent=True)
             if s.get("needs_mac"):
                 c.update(kind="question", ask=f"At the Mac: {s['needs_mac'].get('reason') or 'it needs you there'}")
         else:
             n, reply = note(s), s.get("last_reply") or ""
             ok = bool(n and not n.get("failed"))
+            c["reply"] = reply_key(s)  # which answer the card is about: "Show all it said" shows that one
             c.update(kind=n["kind"] if ok else "question" if state == "needs_you" else "result", say=n["say"] if ok else reply,
                      ask=n["ask"] if ok else "", summary="ready" if ok else "failed" if n else "making")
             if s.get("needs_mac"):

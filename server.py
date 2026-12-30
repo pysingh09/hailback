@@ -15,6 +15,7 @@ import glob, json, os, re, secrets, signal, subprocess, sys, tempfile, threading
 from hashlib import sha256
 from ssl import SSLSocket
 import desk
+import sentonce
 import feelings
 import voicectl
 import providers
@@ -493,6 +494,12 @@ def _req_claim(key):
         e = {"t": now, "done": __import__("threading").Event()}
         _req_seen[key] = e
         return e, True
+
+
+# What a chat got from you is remembered longer, also after a restart, so the app can ask what became of it and send it again safely.
+SENT = sentonce.Once(os.environ.get("HAILBACK_SENT") or os.path.join(HOME, ".config", "hailback", f"delivered-{PORT}.jsonl"))
+DELIVERS = {"/api/voice/send", "/api/voice/main", "/api/voice/answer", "/api/voice/end", "/api/voice/end-many", "/api/new", "/api/key",
+            "/api/screen-choose", "/api/interrupt", "/api/send"}
 
 
 def _clean_prompt(t):
@@ -1163,7 +1170,70 @@ def _desk_note(s):
             elif answer:
                 break
         return str(turns[at].get("text") or "") if at >= 0 else "", _VOICE_LINE.sub("", "\n\n".join(answer)).strip()
-    return DESK.get(s["session_id"], s.get("reply_id") or sha256((s.get("last_reply") or "").encode("utf-8", "replace")).hexdigest()[:12], source)
+    return DESK.get(s["session_id"], desk.reply_key(s), source)
+
+
+def _answers(lines):
+    """Every answer in a transcript as _scan names it: {reply_id: what it wrote after its last tool}. An answer that went on later
+    is there under each id it had."""
+    said, last, out = [], [], {}
+    for line in lines:
+        try:
+            e = json.loads(line)
+        except ValueError:
+            if line.strip():
+                said.append(line)
+            continue
+        c = (e.get("message") or {}).get("content")
+        if e.get("type") == "assistant":
+            blocks = c if isinstance(c, list) else [{"type": "text", "text": c}] if isinstance(c, str) else []
+            for b in blocks:
+                if isinstance(b, dict) and b.get("type") == "tool_use":
+                    last = []
+                elif isinstance(b, dict) and b.get("type") == "text" and str(b.get("text") or "").strip():
+                    last = [*last, str(b["text"]).strip()]
+            t = c if isinstance(c, str) else " ".join(str(b.get("text")) for b in blocks if isinstance(b, dict) and b.get("type") == "text")
+            if t.strip():
+                said.append(t.strip())
+                out[sha256("\n\n".join(reversed(said)).encode("utf-8", "replace")).hexdigest()[:12]] = "\n\n".join(last)
+        elif e.get("type") == "user" and not e.get("isMeta"):
+            t = _clean_prompt(_text_of(c).strip())
+            if t and not t.startswith(SKIP_PREFIXES) and "tool_result" not in str(c)[:200]:
+                said, last = [], []
+    return out
+
+
+def desk_answer(sid, reply):
+    """All of the answer a Desk card is about, also when that chat has gone on since; never another one in its place."""
+    no = lambda why: {"ok": False, "error": why}
+    if not reply:
+        return no("This card isn't about an answer.")
+    paths = glob.glob(f"{PROJ_DIR}/*/{sid}.jsonl") if SID_RE.match(sid or "") else []
+    if paths:
+        path = max(paths, key=os.path.getmtime)
+        try:
+            for window in (3_000_000, 32_000_000):  # the newest are nearly always asked for
+                with open(path, "rb") as f:
+                    f.seek(max(0, os.path.getsize(path) - window))
+                    text = _answers(f.read().decode("utf-8", "replace").splitlines()).get(reply)
+                if text is not None:
+                    text = _VOICE_LINE.sub("", text).strip()
+                    return {"ok": True, "text": text} if text else no("It ended with a step and wrote nothing after it.")
+                if os.path.getsize(path) <= window:
+                    break
+        except OSError:
+            return no("Its log can't be read right now.")
+    s = _session_of(sid)
+    if s and s.get("agent") != "claude-code" and desk.reply_key(s) == reply:
+        parts = []
+        for t in reversed(providers.conversation(s) or []):
+            if t.get("role") == "claude":
+                parts.insert(0, str(t.get("text") or ""))
+            elif parts or t.get("role") == "you":
+                break
+        if parts:
+            return {"ok": True, "text": "\n\n".join(parts)}
+    return no("That answer isn't in the chat's log any more." if s or paths else "That chat has ended, and its log isn't on this computer.")
 
 
 # the line for reading aloud (tools/voice_hook.py) often leaves out what a yes would do: the summary is made without it
@@ -4204,8 +4274,11 @@ class H(BaseHTTPRequestHandler):
         entry = getattr(self, "_req_entry", None)
         if entry is not None:  # remember the answer for a repeat of this request (see _req_claim)
             self._req_entry = None
-            entry["resp"] = (code, body, ctype)
-            entry["done"].set()
+            if self._req_kept:
+                SENT.finish(self._req_kept, code, body, ctype)
+            else:
+                entry["resp"] = (code, body, ctype)
+                entry["done"].set()
         data = body if isinstance(body, bytes) else body.encode()
         etag = None
         if code == 200 and self.command == "GET":
@@ -4443,6 +4516,20 @@ class H(BaseHTTPRequestHandler):
             if not self._local():
                 return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
             return self._send(200, json.dumps(desk_cards()), cache="no-store")
+        if self.path == "/api/desk/answer":
+            if not self._local():
+                return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
+            q = parse_qs(url.query)
+            return self._send(200, json.dumps(desk_answer(q.get("sid", [""])[0], q.get("reply", [""])[0])), cache="no-store")
+        if self.path == "/api/delivered":  # what became of a POST that got no answer
+            if not self._local():
+                return self._send(403, json.dumps({"ok": False, "error": "only on this computer"}))
+            q = parse_qs(url.query)
+            try:
+                at = float(q.get("at", ["0"])[0])
+            except ValueError:
+                at = 0.0
+            return self._send(200, json.dumps(SENT.look(q.get("key", [""])[0], at)), cache="no-store")
         if self.path == "/api/avatar":
             return self._send(200, json.dumps({"chats": avatar_chats()}), cache="no-store")
         if self.path == "/api/tts/voices":
@@ -4540,7 +4627,10 @@ class H(BaseHTTPRequestHandler):
             entry = getattr(self, "_req_entry", None)
             if entry is not None:  # answered without _send (shouldn't happen): don't keep a repeat waiting
                 self._req_entry = None
-                entry["done"].set()
+                if self._req_kept:
+                    SENT.finish(self._req_kept)
+                else:
+                    entry["done"].set()
 
     UPLOAD_MAX = 25 * 1024 * 1024
 
@@ -4628,13 +4718,14 @@ class H(BaseHTTPRequestHandler):
             return self._send(403, "forbidden", "text/plain")
         key = self.headers.get("X-Hb-Req", "")
         if REQ_RE.match(key):  # the app's own retry of a request (another address after a timeout): do it once
-            entry, new = _req_claim(key)
+            keeps = self.path in DELIVERS
+            entry, new = SENT.claim(key) if keeps else _req_claim(key)
             if not new:
                 entry["done"].wait(REQ_WAIT_S)
                 code, body, ctype = entry.get("resp") or (200, json.dumps({"ok": False, "error": "still working on it"}),
                                                           "application/json")
                 return self._send(code, body, ctype)
-            self._req_entry = entry
+            self._req_entry, self._req_kept = entry, key if keeps else None
         if self.path == "/api/upload":
             return self._upload()
         if self.path == "/api/transcribe":

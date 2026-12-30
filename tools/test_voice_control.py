@@ -643,7 +643,8 @@ for said, wrong in (("enable the login check", "disable the login check"), ("inc
 assert _send("reply to Murtaza", "reply to Murtaja") == "reply to Murtaza"      # a name heard wrong is still put right
 _mn = lambda p: '{"do":"main"}'
 assert v.decide("review it all", A, [shop], None, _mn)["confirm"] and v.decide("review it all", A, [shop], None, _mn, trust=True, open_mic=True)["wait"] == 3.0
-assert "wait" not in v.decide("review it all", A, [shop], None, _mn, trust=True) and v.decide("/clear", A, [shop], None, _mn, trust=True)["post"]["body"]["text"] == "clear"
+_big = {**shop, "session_id": "m" * 8, "main": True}
+assert "wait" not in v.decide("review it all", A, [shop, _big], None, _mn, trust=True) and v.decide("/clear", A, [shop], None, _mn, trust=True)["post"]["body"]["text"] == "clear"
 for sp in "\u2003", "\u00a0", "\u200b", "\u200e", "\u2060", "\ufeff", "\u3000", "\u2028", "\x1b":  # no kind of space hides a sign
     for sign in "!/#":
         for t in (f"{sign}{sp}{sign}ls", f"{sp}{sign}{sp}{sign}{sp}{sign}ls", f"{sp}{sign}ls"):
@@ -720,6 +721,27 @@ assert _h('{"do":"main"}', "ask main for the weather")["post"]["body"]["text"] =
 _r = _h('{"do":"answer","text":"Got it, that is the name I passed on."}'); assert "hasn't been done" in _r["say"] and not _r["post"]
 assert "NOT done" not in (_h('{"do":"answer","text":"Two."}', asked={k: x for k, x in _main.items() if k != "halted"}), _seen[-1])[1]
 print("stopped: ok")
+
+# the main chat: you see why, and starting one can be stopped, unless you asked for it
+def _why(why, ss=None, **k): return v.decide("look into it", A, ss or [shop], None, lambda p: json.dumps({"do": "main", "why": why}), **{"trust": True, **k})
+_r = _why("several"); assert _r["wait"] == 3.0 and _r["say"] == "Starting the main chat for this: it takes more than one chat." and _r["why"] == v.MAIN_WHY["several"], _r
+_r = _why("several", [shop, _big]); assert "wait" not in _r and _r["say"] == "Passed to the main chat: it takes more than one chat", _r   # it's open already
+assert "wait" not in _why("asked") and "you asked for it" in _why("asked")["say"]
+_r = _why("general", trust=False); assert _r["confirm"] == "Start the main chat for this (it isn't about one project): “look into it”?", _r
+for bad in (None, 5, ["several"], "delete everything", ""): _r = _why(bad); assert _r["why"] == "" and "delete" not in _r["say"] and _r["post"]["path"] == "api/voice/main", bad   # never Claude's own words
+_r = v.decide("tell the main one", A, [shop, _big], None, lambda p: '{"do":"send","chat":"c2","text":"x"}', trust=True); assert _r["do"] == "main" and _r["why"] == v.MAIN_WHY["asked"]
+assert "One project is never a reason for main" in v.SYSTEM and all(f"{w} = " in v.SYSTEM for w in v.MAIN_WHY)
+print("main chat, and why: ok")
+
+# a long request goes whole, in your words, or not at all
+_long, _p = "fix the header and " * 60 + "then the footer", []
+def _lg(heard, **a): return v.decide(heard, A, [{**shop, "state": "done"}], None, lambda p: _p.append(p) or json.dumps({"chat": "c1", "text": "", **a}), trust=True, folders=["~/code/storefront"])
+assert _lg(_long, do="send")["post"]["body"]["text"] == _long and "HEARD is long" in _p[-1] and _p[-1].count("then the footer") == 1
+assert _lg(_long, do="new", folder="f1")["post"]["body"]["prompt"] == _long and _lg(_long, do="main")["post"]["body"]["text"] == _long
+_n = len(_p); _r = _lg("word " * 900, do="send"); assert _r["post"] is None and _r["failed"] and "too long" in _r["say"] and len(_p) == _n
+assert "HEARD is long" not in (_lg("fix the header", do="send", text="fix the header"), _p[-1])[1]
+assert go("fix it", RuntimeError("offline"))["failed"] is True and "failed" not in go("fix it", {"do": "none"})   # nobody looked at it: your words come back
+print("long requests: ok")
 
 import hb
 assert hb.pick([shop, docs], A[:8])["session_id"] == A and hb.pick([shop], A[:3]) is None and hb.pick([shop, shop], A[:8]) is None

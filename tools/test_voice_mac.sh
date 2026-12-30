@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
-swiftc -parse-as-library macos/Sources/Hailback/VoiceControl.swift tools/voice_check/talk.swift -o "$out/talk"
+swiftc -parse-as-library macos/Sources/Hailback/VoiceControl.swift macos/Sources/Hailback/Delivery.swift tools/voice_check/talk.swift -o "$out/talk"
 for n in 1 2 3 4 5; do
   mkdir "$out/home$n"; (CFFIXED_USER_HOME="$out/home$n" "$out/talk" $n > "$out/$n" 2>&1 && echo 0 > "$out/$n.rc" || echo 1 > "$out/$n.rc") &
 done

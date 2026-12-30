@@ -228,6 +228,11 @@ for k in ({"reply_whole": False}, {"last_reply": "Send it. Tell me."}, {"last_re
     assert run({**whole, **k})["cards"][0]["yes"] == "", k
 r = run(chat(B, "needs_you", needs_mac={"reason": "Sign in to the mail app"}))["cards"][0]
 assert r["kind"] == "question" and "Sign in to the mail app" in r["ask"]
+_c = lambda **k: {"session_id": A, "agent": "claude-code", "state": "done", "last_prompt": "go", "last_reply": "Done.", "reply_id": "r1", "claude_ts": [time.time()], "since": 1, **k}
+_cards = lambda s: desk.cards([s], lambda s: NOTE, lambda s: None, lambda s: "v", lambda s: "t", time.time())
+_f = _cards(_c())["finished"][0]; assert _f["reply"] == "r1" and _f["silent"] is False                     # which answer it's about
+_f = _cards(_c(reply_id=desk.SILENT))["finished"][0]; assert _f["silent"] is True and _f["reply"] == ""   # it stopped: not an answer
+_f = _cards(_c(state="working", main=True, last_activity=time.time()))["chats"][0]; assert _f["main"] is True and _f["busy"] is True
 print("desk cards: ok")
 
 # --- an answer counts only for its card ---

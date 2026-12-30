@@ -21,9 +21,9 @@ enum Look {
 
     // One meaning each: yellow waits on you, green works, blue has news, red failed.
     static let needs = dyn(0xFFC533, 0x7A4F00)
-    static let works = dyn(0x59D499, 0x0A7A3B)
+    static let works = dyn(0x59D499, 0x086A33)
     static let news = dyn(0x57C1FF, 0x1757AC)
-    static let bad = dyn(0xFF6161, 0xB62E30)
+    static let bad = dyn(0xFF6161, 0xAF2A2C)
     // The same as dots and bars: brighter in light mode, where the text shades look muddy.
     static let needsDot = dyn(0xFFC533, 0xE59A00)
     static let worksDot = dyn(0x59D499, 0x22A565)

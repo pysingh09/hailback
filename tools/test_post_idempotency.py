@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 with tempfile.TemporaryDirectory() as directory:
-    with patch.dict(os.environ, {"HOME": directory, "USERPROFILE": directory, "DASH_CONFIG": os.devnull}):
+    with patch.dict(os.environ, {"HOME": directory, "USERPROFILE": directory, "DASH_CONFIG": os.devnull, "HAILBACK_SENT": os.path.join(directory, "sent.jsonl")}):
         import server
 
 calls = []

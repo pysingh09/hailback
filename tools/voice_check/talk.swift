@@ -52,6 +52,7 @@ enum SpeechProblem: LocalizedError { case noMicrophone }
         did.append(path); try? await Task.sleep(for: .milliseconds(path.hasSuffix("many") ? 900 : 50))
         return path.hasSuffix("many") ? ["ok": true, "said": "Ended 2 chats."] : ["ok": true]
     }
+    func deliver(_ path: String, _ body: [String: Any]) async -> Delivery.End { .answered((try? await post(path, body)) ?? [:]) }
 }
 @MainActor var bad = 0
 @MainActor func check(_ ok: Bool, _ what: String) { if !ok { bad += 1 }; print(ok ? "ok  " : "FAIL", what) }
