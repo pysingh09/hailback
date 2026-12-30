@@ -2,7 +2,7 @@
 import Foundation
 
 @main struct Check {
-    static func main() {
+    static func main() async {
         var failed = 0
         func ok(_ c: Bool, _ what: String) { if !c { failed += 1; print("FAIL \(what)") } }
         func card(_ sid: String, _ kind: String = "question", view: String = "v", print: String = "", since: Double = 0, summary: String = "ready", say: String = "") -> DeskCard {
@@ -104,16 +104,16 @@ import Foundation
         t.update(work([], [card("docs", "approval", print: "p", since: 14)]), now: 14)
         ok(t.status(a1) == .needs && t.thread(a1).count == 1 && t.timeline.last?.id == a1 && t.only?.root == a1, "its question goes into its thread, and it comes to the end of the list")
         t.done(t.thread(a1)[0].id, "You said yes", now: 15); ok(t.status(a1) == .working, "answered: in progress again")
-        t.update(work([], [], [card("docs", "result", view: "n", since: 20, summary: "making")]), now: 20); ok(t.status(a1) == .done && t.thread(a1).count == 2, "finished: done")
+        t.update(work([], [], [card("docs", "result", view: "n", since: 20, summary: "making")]), now: 20); ok(t.status(a1) == .answered && t.thread(a1).count == 2, "finished: done")
         t.update(work([], [card("docs", "question", view: "n", since: 20)]), now: 21); ok(t.status(a1) == .needs && t.thread(a1).count == 2, "its summary says it asks something: needs you")
         let f1 = t.add(.me("the blue one", to: "docs"), root: a1, now: 22); t.done(sid: "docs"); t.follow([f1], a1, now: 22); ok(t.status(a1) == .working && t.timeline.filter { $0.job != nil }.count == 1, "what you add stays in the thread")
         // two for one chat, the second still queued
         let b1 = t.add(.me("and the footer", to: "docs"), now: 30); t.begin(b1, "Footer", sid: "docs", now: 30)
         t.update(work(["docs"], q: ["docs": 1]), now: 31); ok(t.status(b1) == .queued && t.status(a1) == .working, "a queued one says so")
-        t.update(work([], [], [card("docs", "result", view: "x", since: 33)], q: ["docs": 1]), now: 33); ok(t.status(a1) == .done && t.status(b1) == .queued, "the first answer is for the first")
-        t.update(work(["docs"]), now: 34); t.update(work([], [], [card("docs", "result", view: "y", since: 40)]), now: 40); ok(t.status(b1) == .done && t.thread(b1).count == 1, "the next for the second")
+        t.update(work([], [], [card("docs", "result", view: "x", since: 33)], q: ["docs": 1]), now: 33); ok(t.status(a1) == .answered && t.status(b1) == .queued, "the first answer is for the first")
+        t.update(work(["docs"]), now: 34); t.update(work([], [], [card("docs", "result", view: "y", since: 40)]), now: 40); ok(t.status(b1) == .answered && t.thread(b1).count == 1, "the next for the second")
         var u = DeskThread(); for (i, n) in ["one", "two"].enumerated() { let k = u.add(.me(n, to: "d"), now: Double(i)); u.begin(k, n, sid: "d", now: Double(i)) }
-        u.update(work([], [], [card("d", "result", since: 9)]), now: 9); ok(u.status(1) == .done && u.status(2) == .done && u.thread(2).count == 1 && u.thread(1).count == 1, "both given, one answer: both done, the first says where")
+        u.update(work([], [], [card("d", "result", since: 9)]), now: 9); ok(u.status(1) == .answered && u.status(2) == .answered && u.thread(2).count == 1 && u.thread(1).count == 1, "both given, one answer: both done, the first says where")
         // the first asks for a permission while the second is queued: your yes doesn't put it behind that one
         var y = DeskThread(); for i in 1...2 { let k = y.add(.me("job \(i)", to: "d"), now: Double(i)); y.begin(k, "Job \(i)", sid: "d", now: Double(i)) }
         y.update(work([], [card("d", "approval", print: "p", since: 3)], q: ["d": 1]), now: 3); ok(y.status(1) == .needs && y.status(2) == .queued, "the first asks, the second waits")
@@ -122,8 +122,8 @@ import Foundation
         let more = y.add(.me("in blue", to: "d"), root: 1, now: 6); y.follow([more], 1, now: 6)
         y.update(work([], [], [card("d", "result", view: "r1", since: 8)], q: ["d": 2]), now: 8)
         ok(y.thread(1).last?.card != nil && y.status(1) == .queued && y.status(2) == .queued, "its answer is in its thread, and what you added is still to come")
-        y.update(work([], [], [card("d", "result", view: "r2", since: 12)], q: ["d": 1]), now: 12); ok(y.status(2) == .done && y.status(1) == .queued, "then the second")
-        y.update(work([], [], [card("d", "result", view: "r3", since: 15)]), now: 15); ok(y.status(1) == .done && y.thread(1).filter { $0.card?.kind == "result" }.count == 2, "then what you added")
+        y.update(work([], [], [card("d", "result", view: "r2", since: 12)], q: ["d": 1]), now: 12); ok(y.status(2) == .answered && y.status(1) == .queued, "then the second")
+        y.update(work([], [], [card("d", "result", view: "r3", since: 15)]), now: 15); ok(y.status(1) == .answered && y.thread(1).filter { $0.card?.kind == "result" }.count == 2, "then what you added")
         // in a thread your voice is only for what's in it, and not for what only just came
         var v = DeskThread(); let v1 = v.add(.me("job", to: "d"), now: 1); v.begin(v1, "Job", sid: "d", now: 1)
         v.update(work(["d"], [card("other", "approval", print: "p", since: 2)]), now: 2)
@@ -133,10 +133,10 @@ import Foundation
         let nj = DeskThread.Job(title: "n", sid: nil, tty: "t1", asked: 100)
         ok(nj.isIt(tty: "t1", started: 101, now: 110) && !nj.isIt(tty: "t1", started: 40, now: 110) && !nj.isIt(tty: "t1", started: 500, now: 505) && !nj.isIt(tty: "t1", started: nil, now: 110) && !nj.isIt(tty: "t2", started: 101, now: 110), "a new chat is only the one that began just after you asked")
         // by hand, across openings, and a chat that brings nothing
-        t.mark(b1, done: false, now: 50); ok(t.status(b1) == .working, "you can say it isn't done"); t.mark(b1, done: true, now: 51); ok(t.status(b1) == .done, "or that it is")
+        t.mark(b1, done: false, now: 50); ok(t.status(b1) == .working, "you can say it isn't done"); t.mark(b1, done: true, now: 51); ok(t.status(b1) == .marked, "or that it is")
         var o = DeskThread(); let o1 = o.add(.me("build it", to: "d"), now: 1); o.begin(o1, "Build", sid: "d", now: 1); o.add(.hailback("hi"), now: 1)
         var n2 = DeskThread(finished: [card("d", "result", since: 5), card("e", "result", since: 5)], opened: 9, from: o); n2.update(work([], [], [card("d", "result", since: 5), card("e", "result", since: 5)]), now: 9)
-        ok(n2.timeline.count == 1 && n2.status(o1) == .done, "opened again: only tasks not done are kept, with what came of them meanwhile")
+        ok(n2.timeline.count == 1 && n2.status(o1) == .answered, "opened again: only tasks not done are kept, with what came of them meanwhile")
         ok(DeskThread(from: n2).entries.isEmpty && DeskThread(kept: o.kept).status(1) == .working, "a done one is gone next time; one that isn't outlives a restart")
         o.update(work(["d"]), now: 60); ok(o.quiet(60).isEmpty, "busy isn't quiet"); o.update(work(), now: 61); ok(o.quiet(61).map(\.id) == [o1], "answered elsewhere: noticed")
         // one place for each chat: news never starts another thread
@@ -147,8 +147,8 @@ import Foundation
         ok(h.about(9, inside: 1)?.card?.sid == "d" && h.about(9, inside: 2)?.id == 2 && h.toRead(talking: true, inside: 2)?.id == 2, "in its thread, the first message counts too")
         let h1 = h.add(.me("now fix the footer too", to: "d"), root: 1, now: 10); h.follow([h1], 1, now: 10); h.promote(1, "Fix the footer", by: h1, sid: "d", now: 10)
         h.update(work(["d"], [card("e", "question", since: 2)]), now: 11); ok(h.status(1) == .working && h.timeline.count == 2, "answered with work: that thread is the task")
-        h.update(work([], [card("e", "question", since: 2)], [card("d", "result", view: "r2", since: 15)]), now: 15); ok(h.status(1) == .done && h.thread(1).last?.card?.view == "r2" && h.timeline.count == 2, "and its result comes there")
-        h.mark(1, done: true, now: 16); h.update(work([], [], [card("d", "result", view: "r3", since: 17)]), now: 17); ok(h.status(1) == .done && h.thread(1).last?.card?.view == "r3", "more after you marked it done: same thread, still done")
+        h.update(work([], [card("e", "question", since: 2)], [card("d", "result", view: "r2", since: 15)]), now: 15); ok(h.status(1) == .answered && h.thread(1).last?.card?.view == "r2" && h.timeline.count == 2, "and its result comes there")
+        h.mark(1, done: true, now: 16); h.update(work([], [], [card("d", "result", view: "r3", since: 17)]), now: 17); ok(h.status(1) == .marked && h.thread(1).last?.card?.view == "r3", "more after you marked it done: same thread, still done")
         h.update(work([], [card("d", "approval", print: "p9", since: 18)]), now: 18); ok(h.status(1) == .needs && h.timeline.count == 2, "it asks after all: same thread, needs you")
         ok(h.kept.map(\.text) == ["now fix the footer too"] && DeskThread(from: h).entries.contains { $0.id == h1 }, "such a task is kept as well, by your words")
         var g = DeskThread(); let g1 = g.add(.me("how far is it?", to: "d"), now: 1); g.talk(g1, "d"); ok(g.home("d") == g1, "a question isn't a task")
@@ -162,10 +162,70 @@ import Foundation
         ok(k.alike(1).map(\.id) == [foot] && k.merge(1, into: other, now: 14) == nil && k.merge(1, into: 1, now: 14) == nil, "only threads of the same chat")
         ok(k.brief.map { $0["title"] as? String } == ["header", "footer", "deploy"] && k.brief[0]["state"] as? String == "done", "what Hailback sees of them")
         ok(k.merge(1, into: foot, now: 14) == 1 && k.timeline.count == 2 && k.entry(1)?.job?.title == "footer" && k.status(1) == .working && k.thread(1).count == 2, "a done one into one in progress: one thread, in progress")
-        k.update(work(["e"], [], [card("d", "result", view: "f", since: 20)]), now: 20); ok(k.status(1) == .done && k.thread(1).last?.card?.view == "f", "its answer comes there")
+        k.update(work(["e"], [], [card("d", "result", view: "f", since: 20)]), now: 20); ok(k.status(1) == .answered && k.thread(1).last?.card?.view == "f", "its answer comes there")
         let on = k.add(.me("and make it blue", to: "d"), now: 21); k.follow([on], 1, now: 21); ok(k.status(1) == .working && k.timeline.count == 2, "related words go on with a done one")
         ok(DeskThread.work("yes do it") == nil && DeskThread.work("fix the header on pricing") != nil, "a word or three isn't work")
 
+        }
+
+        // how a task ended: an answer, a stop, a closed chat and your own mark are four different things, and none says "verified"
+        do {
+            func one(_ id: String) -> DeskThread { var t = DeskThread(); let i = t.add(.me("fix it", to: id), now: 1); t.begin(i, "Fix it", sid: id, now: 1); return t }
+            var a = one("d"); a.update(news([], [card("d", "result", since: 5)]), now: 5); ok(a.status(1) == .answered, "it answered")
+            var quiet = card("d", "result", view: "s", since: 5); quiet.silent = true
+            var b = one("d"); b.update(news([], [quiet]), now: 5); ok(b.status(1) == .stopped && DeskThread.announce(b.thread(1)[0]) == "d stopped without an answer", "it stopped without an answer: that isn't an answer")
+            var c = one("d"); c.over(1, .gone, .note("closed"), now: 9); ok(c.status(1) == .gone, "its chat was closed")
+            var d = one("d"); d.mark(1, done: true, now: 9); ok(d.status(1) == .marked, "you said so")
+            b.follow([b.add(.me("go on", to: "d"), root: 1, now: 10)], 1, now: 10); b.update(DeskNews(working: [DeskChat(sid: "d", title: "d", view: "v")]), now: 11); ok(b.status(1) == .working, "and it goes on when you do")
+            for s in DeskThread.Status.allCases { ok(!(s.name + s.counted(2)).lowercased().contains("verif") && !s.means.isEmpty, "\(s) never says it was verified") }
+            ok(DeskThread.Status.answered.means.contains("Nobody has checked") && DeskThread.Status.allCases.filter(\.over).count == 4, "an answer says that nobody checked it")
+            let old = #"{"title":"t","asked":1,"touched":1,"open":true,"marked":false}"#
+            ok((try? JSONDecoder().decode(DeskThread.Job.self, from: Data(old.utf8)))?.title == "t", "tasks kept by an older version are still read")
+        }
+
+        // where it goes, before and after
+        do {
+            var t = DeskThread(); let w = t.add(.me("a", to: ""), sent: .going, now: 1), g = t.add(.hailback("x"), now: 1)
+            t.sent(w, .unsure("?", again: true)); t.add(.me("in a thread", to: ""), sent: .unsure("?", again: false), root: g, now: 2)
+            let n = DeskThread(from: t); ok(n.entries.count == 2 && n.timeline.count == 2, "words nobody knows the fate of are still there when it's opened again")
+            func pre(_ r: DeskThread.Route, _ name: String? = nil, busy: Bool = false, main: Bool = false) -> String { DeskThread.preview(r, card: nil, to: name, busy: busy, main: main) }
+            ok(pre(.free).hasPrefix("Hailback picks the chat") && pre(.free, "docs") == "Enter sends this to docs" && pre(.free, "docs", busy: true).contains("queue"), "said before you press Enter")
+            ok(pre(.free, main: true) == "Enter starts the main chat with this" && pre(.refuse("Why.")) == "Enter won't send this. Why.", "also when it starts the main chat, or nothing will go")
+            let p = DeskCard(sid: "p", title: "docs", view: "v", print: "1", kind: "approval", say: "", ask: "", yes: "", summary: "none", since: 0, request: .init(text: "ls", whole: true, choices: []))
+            ok(pre(.entry(entry(p))) == "Enter answers the permission request of docs" && pre(.entry(entry(card("b")))) == "Enter answers b", "an answer to a permission says so")
+            let r = DeskThread.route
+            ok(r("api/voice/send", "docs", false, false, "") == "Sent to docs" && r("api/voice/send", "docs", true, false, "").hasPrefix("Queued for docs"), "queued isn't sent")
+            ok(r("api/voice/main", "", false, true, "it's about older chats") == "Started the main chat for this: it's about older chats" && r("api/voice/main", "", false, false, "") == "Passed to the main chat", "the main chat, and why")
+            // what waits, all of it, the most urgent first
+            var q = DeskThread(); q.update(news([card("s", "stuck", since: 1), card("b", since: 2), card("a", "approval", print: "p", since: 9)]), now: 9)
+            ok(q.urgent?.card?.sid == "a" && q.waits == "1 permission, 1 question, 1 chat may be stuck", "a permission before a question that waited longer")
+            q.update(news([card("b", since: 2)]), now: 10); ok(q.waits == "1 question" && q.urgent?.card?.sid == "b", "one is counted too")
+            ok(DeskThread().urgent == nil && DeskThread().waits.isEmpty, "none: nothing")
+        }
+
+        // sent once: every try has the same key, and nothing goes again that may have arrived
+        do {
+            final class Fake { var posts: [String] = [], looks = 0; var fates: [Delivery.Fate?] = []; var fails: [Error] = [] }
+            func delivery(_ f: Fake) -> Delivery {
+                Delivery(post: { k in f.posts.append(k); if !f.fails.isEmpty { throw f.fails.removeFirst() }; return ["ok": true] },
+                         look: { _ in f.looks += 1; guard let x = f.fates.isEmpty ? nil : f.fates.removeFirst() else { throw URLError(.timedOut) }; return x }, pause: { _ in })
+            }
+            func opened(_ e: Delivery.End) -> (Delivery.Try, String, Bool)? { if case .open(let t, let w, let a) = e { return (t, w, a) }; return nil }
+            func answered(_ e: Delivery.End) -> Bool { if case .answered(let r) = e { return r["ok"] as? Bool == true }; return false }
+            func refused(_ e: Delivery.End) -> Bool { if case .refused = e { return true }; return false }
+            var f = Fake(); var e = await delivery(f).send(); ok(answered(e) && f.looks == 0 && f.posts.count == 1, "an answer is an answer")
+            f = Fake(); f.fails = [URLError(.timedOut)]; f.fates = [.working, .done(["ok": true])]; e = await delivery(f).send(); ok(answered(e) && f.posts.count == 1, "only the answer was lost: found out by itself, nothing sent twice")
+            f = Fake(); f.fails = [URLError(.networkConnectionLost)]; e = await delivery(f).send()
+            let lost = opened(e); ok(lost?.2 == true && f.posts.count == 1 && f.looks == 3, "nobody answers: it says so, and can be tried again")
+            f.fates = [.unknown]; e = await delivery(f).send(lost!.0); ok(answered(e) && f.posts.count == 2 && f.posts[0] == f.posts[1], "tried again: with the same key")
+            f.fates = [.done(["ok": true])]; e = await delivery(f).send(lost!.0); ok(answered(e) && f.posts.count == 2, "it had arrived after all: not posted again")
+            for x in [Delivery.Fate.cut, .expired] { f.fates = [x]; let o = opened(await delivery(f).send(lost!.0)); ok(o?.2 == false && f.posts.count == 2 && o?.1.contains("may have arrived") == true, "it may have arrived: never sent again by itself") }
+            f.fates = [nil]; ok(opened(await delivery(f).send(lost!.0))?.2 == true && f.posts.count == 2, "a server that can't say: nothing is posted")
+            f.fates = [.working]; ok(opened(await delivery(f).send(lost!.0))?.2 == true && f.posts.count == 2, "still at it: waited for")
+            f = Fake(); f.fails = [URLError(.cannotConnectToHost)]; ok(refused(await delivery(f).send()) && f.looks == 0, "no server at all: surely not sent")
+            f = Fake(); f.fails = [NSError(domain: "Hailback", code: 403)]; ok(refused(await delivery(f).send()), "turned away: not sent")
+            f = Fake(); f.fails = [NSError(domain: "Hailback", code: 500)]; f.fates = [.cut]; ok(opened(await delivery(f).send())?.2 == false, "it broke on the way: may have arrived")
+            ok(Delivery.fate(["state": "huh"]) == nil && Delivery.fate([:]) == nil, "an answer it doesn't know isn't a yes")
         }
 
         // heard twice: Whisper's words, unless they can't be the same sentence

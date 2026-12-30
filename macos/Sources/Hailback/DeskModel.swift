@@ -10,8 +10,10 @@ struct DeskCard: Decodable, Equatable {
     let say: String, ask: String, yes: String, summary: String                 // summary: ready, making, failed, none
     let since: Double
     let request: DeskRequest?
+    var reply: String? = nil   // which answer it's about
+    var silent: Bool? = nil    // it stopped without an answer
 }
-struct DeskChat: Decodable, Equatable { let sid: String, title: String, view: String }
+struct DeskChat: Decodable, Equatable { let sid: String, title: String, view: String; var main: Bool? = nil, busy: Bool? = nil }
 struct DeskNews: Decodable, Equatable { var cards: [DeskCard] = [], finished: [DeskCard] = [], working: [DeskChat] = [], chats: [DeskChat] = []; var queued: [String: Int]? = nil }
 
 /// A chat's words with their bold, code and links. Only web links work: a chat could write one that opens a file or an app.
@@ -77,11 +79,12 @@ struct DeskThread {
             case doing(String)            // about to happen by itself, while `over` is empty: you can stop it
             case confirm(String)          // Hailback asks before it does something
         }
-        enum Sent: Equatable { case going, gone, failed(String) }
+        enum Sent: Equatable { case going, gone, failed(String), unsure(String, again: Bool) }  // unsure: no answer came; again: it can be tried again without doing it twice
         let id: Int, at: Double
         var what: What
         var over = ""                     // why there is nothing to answer any more
         var sent = Sent.gone
+        var route = ""                    // where your words went and what was done with them, or is being done
         var read = false                  // read aloud
         var root: Int?                    // the task it belongs to: it's in that thread, not in the list
         var words = false                 // a message its chat got, or will get from the queue; a click on Yes isn't one
@@ -96,10 +99,30 @@ struct DeskThread {
         var asked: Double                              // when you gave it, or took it up again after it was done
         var touched = 0.0                              // when you last did something about it
         var open = true, marked = false                // marked: you said it's done
+        var ended: End? = nil                          // how it stopped being open
         /// Is this the chat that was started for it? Another one may use the same terminal later: it must have begun just after you asked.
         func isIt(tty t: String?, started: Double?, now: Double) -> Bool { open && sid == nil && tty != nil && t == tty && now - asked < 180 && (started ?? 0) >= asked - 5 && (started ?? 0) < asked + 60 }
     }
-    enum Status: CaseIterable { case needs, stuck, working, queued, done }
+    /// answered: its chat gave an answer, which nobody checked. stopped: it stopped without one. gone: the chat was closed.
+    enum End: String, Codable { case answered, stopped, gone }
+    /// The last four are over. None of them means that somebody checked the work: Hailback has no way to know that, so it never says so.
+    enum Status: CaseIterable {
+        case needs, stuck, working, queued, answered, stopped, gone, marked
+        var over: Bool { [.answered, .stopped, .gone, .marked].contains(self) }
+        var name: String { switch self { case .needs: "Needs you"; case .stuck: "May be stuck"; case .working: "In progress"; case .queued: "Queued"; case .answered: "Answered"; case .stopped: "Stopped"; case .gone: "Chat ended"; case .marked: "Marked done" } }
+        var means: String { switch self {
+            case .needs: "This chat waits for your answer"
+            case .stuck: "Nothing has happened in this chat for a while"
+            case .working: "This chat is working on it"
+            case .queued: "This chat gets it when it's done with what it's doing"
+            case .answered: "The chat gave its answer. Nobody has checked the result"
+            case .stopped: "The chat stopped without an answer"
+            case .gone: "The chat was closed before it answered here"
+            case .marked: "You marked it done"
+        } }
+        /// After a number, above the list.
+        func counted(_ n: Int) -> String { switch self { case .needs: n == 1 ? "needs you" : "need you"; case .stuck: "stuck?"; case .gone: "ended"; case .marked: "marked done"; default: name.lowercased() } }
+    }
     static let settle = 0.6  // seconds after something comes in before buttons work: the click was meant for what was there before
     static let most = 200
     private(set) var news = DeskNews(), entries: [Entry] = []
@@ -117,8 +140,12 @@ struct DeskThread {
     /// still waits for you isn't, nor is what came of those tasks.
     init(finished: [DeskCard] = [], opened: Double = 0, from old: DeskThread? = nil) {
         if let old {
-            let keep = Set(old.entries.filter { $0.job != nil && old.status($0.id) != .done }.map(\.id))
-            entries = old.entries.filter { keep.contains($0.id) || $0.root.map(keep.contains) == true }
+            let keep = Set(old.entries.filter { $0.job != nil && old.status($0.id)?.over == false }.map(\.id))
+            entries = old.entries.filter { e in  // words nobody knows the fate of stay too
+                if case .unsure = e.sent { return true }
+                return keep.contains(e.id) || e.root.map(keep.contains) == true || e.sent == .going
+            }
+            for i in entries.indices { if let r = entries[i].root, !keep.contains(r) { entries[i].root = nil } }
             last = old.last; answered = old.answered
         }
         past = Set(finished.filter { c in c.since < opened && !entries.contains { $0.job?.sid == c.sid && c.since >= $0.job!.asked - 1 } }.map(Self.stamp))
@@ -152,11 +179,11 @@ struct DeskThread {
     }
     func status(_ id: Int) -> Status? {
         guard let j = entry(id)?.job else { return nil }
-        if j.marked { return .done }
+        if j.marked { return .marked }
         let w = whole(id).filter(\.waiting)
         if w.contains(where: { $0.card?.kind != "stuck" }) { return .needs }
         if !w.isEmpty { return .stuck }
-        if !j.open { return .done }
+        if !j.open { return j.ended == .stopped ? .stopped : j.ended == .gone ? .gone : .answered }
         if let sid = j.sid, news.queued?[sid] != nil, !given(sid).contains(where: { $0.id == id }) { return .queued }
         return .working
     }
@@ -172,19 +199,19 @@ struct DeskThread {
     /// It needs you after all, also when you had said it's done.
     private mutating func reopen(_ id: Int?, _ c: DeskCard) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].job?.open = true; if c.kind != "stuck" { entries[i].job?.marked = false } } }
     /// That chat is done: so are the other tasks it had been given by then.
-    private mutating func settle(_ id: Int, _ sid: String, _ now: Double) {
+    private mutating func settle(_ id: Int, _ sid: String, _ how: End, _ now: Double) {
         let title = entry(id)?.job?.title ?? ""
         let later = waitingFor(sid)
         for g in given(sid) where g.id != id {
-            finish(g.id, later); add(.note("That chat answered this together with “\(title)”. Its answer is there."), root: g.id, now: now)
+            finish(g.id, later, how); add(.note(how == .stopped ? "That chat stopped before it answered this." : "That chat answered this together with “\(title)”. Its answer is there."), root: g.id, now: now)
         }
-        finish(id, later)
+        finish(id, later, how)
     }
     /// Done, unless you've said more that the chat still has to get.
-    private mutating func finish(_ id: Int, _ later: Set<Int>) {
-        if let next = entries.first(where: { ($0.id == id || $0.root == id) && later.contains($0.id) }), let i = entries.firstIndex(where: { $0.id == id }) { entries[i].job?.asked = next.at } else { close(id) }
+    private mutating func finish(_ id: Int, _ later: Set<Int>, _ how: End) {
+        if let next = entries.first(where: { ($0.id == id || $0.root == id) && later.contains($0.id) }), let i = entries.firstIndex(where: { $0.id == id }) { entries[i].job?.asked = next.at } else { close(id, how) }
     }
-    private mutating func close(_ id: Int) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].job?.open = false } }
+    private mutating func close(_ id: Int, _ how: End) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].job?.open = false; entries[i].job?.ended = how } }
     /// Your words became a task. `parts`: what was said around them (a question first, your yes) goes into its thread.
     mutating func begin(_ id: Int, _ title: String, sid: String?, tty: String? = nil, parts: [Int] = [], now: Double) {
         guard let i = entries.firstIndex(where: { $0.id == id }), sid != nil || tty != nil else { return }
@@ -198,7 +225,7 @@ struct DeskThread {
         for id in ids where id != root { if let i = entries.firstIndex(where: { $0.id == id }), entries[i].job == nil { entries[i].root = root } }
         if let i = entries.firstIndex(where: { $0.id == root }) {
             let again = entry(ids.first)?.at ?? now
-            if status(root) == .done { entries[i].job?.asked = again }
+            if status(root)?.over == true { entries[i].job?.asked = again }
             entries[i].job?.touched = now; entries[i].job?.open = true; entries[i].job?.marked = false
         }
     }
@@ -229,7 +256,7 @@ struct DeskThread {
             var said = ""
             if case .me(let t, _)? = whole(e.id).last(where: \.words)?.what { said = t }
             let c = newest(e.id)?.card
-            return ["id": e.id, "sid": sid, "title": name(e), "words": said, "latest": c.map { [$0.say, $0.ask].joined(separator: " ") } ?? "", "state": status(e.id).map { "\($0)" } ?? ""]
+            return ["id": e.id, "sid": sid, "title": name(e), "words": said, "latest": c.map { [$0.say, $0.ask].joined(separator: " ") } ?? "", "state": status(e.id).map { $0.over ? "done" : "\($0)" } ?? ""]
         }
     }
     /// Two threads of one chat become one, called as `into` is; the older one's first message leads. Returns its id.
@@ -242,7 +269,7 @@ struct DeskThread {
             // still going on if either is; from the first words that have no answer yet
             job?.asked = live(x) && live(y) ? min(x.asked, y.asked) : live(x) ? x.asked : y.asked
             job?.open = live(x) || live(y) || (x.open && y.open); job?.marked = !live(x) && !live(y) && (x.marked || y.marked)
-            job?.touched = max(x.touched, y.touched)
+            job?.touched = max(x.touched, y.touched); job?.ended = b.job?.ended ?? a.job?.ended
         }
         for i in entries.indices {
             if entries[i].root == other || entries[i].id == other { entries[i].root = first }
@@ -263,7 +290,7 @@ struct DeskThread {
         let busy = Set(news.working.map(\.sid) + news.cards.map(\.sid)).union((news.queued ?? [:]).keys)
         return entries.filter { e in guard let j = e.job, j.open, !j.marked else { return false }; return j.sid.map { !busy.contains($0) && now - j.touched > 20 } ?? (now - j.touched > 180) }
     }
-    mutating func over(_ id: Int, _ w: Entry.What, now: Double) { close(id); add(w, root: id, now: now) }
+    mutating func over(_ id: Int, _ how: End, _ w: Entry.What, now: Double) { close(id, how); add(w, root: id, now: now) }
     /// A message straight to a chat, nobody to ask what it is: a sentence is work, a word or three is an answer.
     static func work(_ t: String) -> String? {
         let w = t.split(whereSeparator: \.isWhitespace)
@@ -271,7 +298,7 @@ struct DeskThread {
     }
     struct Kept: Codable, Equatable { let text: String, to: String, job: Job }
     /// The tasks that aren't done, for when the app starts again.
-    var kept: [Kept] { entries.compactMap { e in guard let j = e.job, j.sid != nil, status(e.id) != .done, case .me(let t, let to)? = whole(e.id).first(where: \.words)?.what else { return nil }; return Kept(text: t, to: to, job: j) } }
+    var kept: [Kept] { entries.compactMap { e in guard let j = e.job, j.sid != nil, status(e.id)?.over == false, case .me(let t, let to)? = whole(e.id).first(where: \.words)?.what else { return nil }; return Kept(text: t, to: to, job: j) } }
     init(kept: [Kept]) { for k in kept { add(.me(k.text, to: k.to), now: k.job.asked); entries[entries.count - 1].job = k.job; entries[entries.count - 1].words = true } }
 
     mutating func update(_ n: DeskNews, now: Double) {
@@ -300,7 +327,7 @@ struct DeskThread {
         for w in new.sorted(by: { since($0) < since($1) }) {
             switch w {
             case .waits(let c): let r = place(c); add(w, root: r, now: now); reopen(r, c)
-            case .finished(let c): let r = place(c); add(w, root: r, now: now); if let r, entry(r)?.job != nil { settle(r, c.sid, now) }
+            case .finished(let c): let r = place(c); add(w, root: r, now: now); if let r, entry(r)?.job != nil { settle(r, c.sid, c.silent == true ? .stopped : .answered, now) }
             default: break
             }
         }
@@ -314,20 +341,68 @@ struct DeskThread {
     }
     mutating func fill(_ id: Int, _ say: String) {
         guard let i = entries.firstIndex(where: { $0.id == id }), let c = entries[i].card, c.summary == "making" else { return }
-        let n = DeskCard(sid: c.sid, title: c.title, view: c.view, print: c.print, kind: c.kind, say: say, ask: c.ask, yes: c.yes, summary: "none", since: c.since, request: c.request)
+        let n = DeskCard(sid: c.sid, title: c.title, view: c.view, print: c.print, kind: c.kind, say: say, ask: c.ask, yes: c.yes, summary: "none", since: c.since, request: c.request, reply: c.reply, silent: c.silent)
         if case .waits = entries[i].what { entries[i].what = .waits(n) } else { entries[i].what = .finished(n) }
     }
     @discardableResult mutating func add(_ w: Entry.What, sent: Entry.Sent = .gone, root: Int? = nil, now: Double) -> Int {
         last += 1; moved = now
         entries.append(Entry(id: last, at: now, what: w, sent: sent, root: root))
-        while entries.count > Self.most, let i = entries.firstIndex(where: { e in !e.waiting && e.job == nil && !entries.contains { $0.root == e.id } }) ?? entries.firstIndex(where: { status($0.id) == .done }) {
+        while entries.count > Self.most, let i = entries.firstIndex(where: { e in !e.waiting && e.job == nil && !entries.contains { $0.root == e.id } }) ?? entries.firstIndex(where: { status($0.id)?.over == true }) {
             let gone = entries[i].id; entries.removeAll { $0.id == gone || $0.root == gone }
         }
         return last
     }
     /// Where your words turned out to go.
     mutating func went(_ id: Int, to: String) { if let i = entries.firstIndex(where: { $0.id == id }), case .me(let t, _) = entries[i].what { entries[i].what = .me(t, to: to) } }
-    mutating func sent(_ id: Int, _ how: Entry.Sent) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].sent = how } }
+    mutating func sent(_ id: Int, _ how: Entry.Sent, route: String? = nil) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].sent = how; if let route { entries[i].route = route } } }
+    /// The line under your words: where they went and what happened to them, never more than the server said.
+    static func route(_ path: String, to name: String, queued: Bool = false, started: Bool = false, why: String = "") -> String {
+        let because = why.isEmpty ? "" : ": \(why)"
+        switch path {
+        case "api/voice/send": return queued ? "Queued for \(name): it gets this when it's done with what it's doing" : "Sent to \(name)"
+        case "api/voice/main": return (started ? "Started the main chat for this" : queued ? "Queued for the main chat" : "Passed to the main chat") + because
+        case "api/new": return "Started a new chat in \(name)"
+        case "api/interrupt": return "Told \(name) to stop"
+        case "api/key", "api/screen-choose", "api/voice/answer": return "Answered \(name)"
+        default: return ""
+        }
+    }
+    /// What Enter would do with what's in the box, said before you press it.
+    static func preview(_ r: Route, card: DeskCard?, to name: String?, busy: Bool, main: Bool, thread: Bool = false) -> String {
+        switch r {
+        case .refuse(let why): return "Enter won't send this. " + why
+        case .confirm(let yes): return "Enter answers Hailback's question with \(yes ? "yes" : "no")"
+        case .entry(let e):
+            guard let c = e.card else { return "" }
+            guard c.kind == "approval" else { return "Enter answers \(c.title)" }
+            return c.request?.choices.isEmpty == false ? "Enter makes this choice in \(c.title)" : "Enter answers the permission request of \(c.title)"
+        case .free:
+            if main { return "Enter starts the main chat with this" }
+            guard let name else { return "Hailback picks the chat, or starts one, and says which. It asks when it isn't sure" }
+            return busy ? "\(name) is working: Enter puts this in its queue" : "Enter sends this to \(name)"
+        }
+    }
+
+    // MARK: what waits for you
+
+    /// The one to look at first: a permission stops a chat's work, so it goes before a question; then the one that waits longest.
+    var urgent: Entry? {
+        func rank(_ e: Entry) -> Int { switch e.card?.kind { case "approval": 0; case "stuck": 2; default: 1 } }
+        return waiting.min { (rank($0), $0.card?.since ?? 0, $0.id) < (rank($1), $1.card?.since ?? 0, $1.id) }
+    }
+    /// "1 permission, 2 questions": everything that waits, a task or not.
+    var waits: String {
+        func n(_ c: Int, _ one: String, _ more: String) -> String? { c == 0 ? nil : "\(c) \(c == 1 ? one : more)" }
+        let all = waiting.compactMap(\.card), asks = all.filter { $0.kind == "approval" }, picks = asks.filter { $0.request?.choices.isEmpty == false }.count
+        let stuck = all.filter { $0.kind == "stuck" }.count, read = all.filter { $0.kind == "result" }.count
+        return [n(asks.count - picks, "permission", "permissions"), n(picks, "choice", "choices"), n(all.count - asks.count - stuck - read, "question", "questions"), n(read, "answer to read", "answers to read"), n(stuck, "chat may be stuck", "chats may be stuck")].compactMap { $0 }.joined(separator: ", ")
+    }
+    /// What VoiceOver says when it comes in.
+    static func announce(_ e: Entry) -> String? {
+        guard let c = e.card else { return nil }
+        if case .finished = e.what { return c.silent == true ? "\(c.title) stopped without an answer" : "\(c.title) answered" }
+        switch c.kind { case "approval": return "\(c.title) needs \(c.request?.choices.isEmpty == false ? "a choice" : "a permission")"; case "stuck": return "\(c.title) may be stuck"; default: return "\(c.title) has a question" }
+    }
     /// Answered: closed at once, not only when the server's next list says so. The chat comes back when it asks something new.
     mutating func done(_ id: Int, _ how: String, now: Double = Date().timeIntervalSince1970) {
         guard let i = entries.firstIndex(where: { $0.id == id }), entries[i].over.isEmpty else { return }

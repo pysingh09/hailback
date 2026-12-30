@@ -3,5 +3,5 @@
 set -eu
 cd "$(dirname "$0")/.."
 out="$(mktemp -d)"; trap 'rm -rf "$out"' EXIT
-swiftc -parse-as-library macos/Sources/Hailback/DeskModel.swift tools/desk_check/queue.swift -o "$out/queue"
+swiftc -parse-as-library macos/Sources/Hailback/DeskModel.swift macos/Sources/Hailback/Delivery.swift tools/desk_check/queue.swift -o "$out/queue"
 "$out/queue"

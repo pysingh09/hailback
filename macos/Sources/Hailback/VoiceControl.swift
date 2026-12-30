@@ -21,7 +21,7 @@ final class VoiceControl: ObservableObject {
 
     /// The Desk's part in a conversation that is held there: your words belong to its card, and it shows the conversation itself.
     struct DeskLink {
-        struct Job { let task: String?, sid: String?, tty: String?; var thread: Int? = nil }  // your words gave a chat something to do; task: its name, "" when it's no new one
+        struct Job { let task: String?, sid: String?, tty: String?; var thread: Int? = nil; var path = "", queued = false, started = false, why = "" }  // your words gave a chat something to do; task: its name, "" when it's no new one
         var front: () -> Bool
         var card: () -> [String: Any]?               // sid, view, print, say, kind of the card you see
         var own: (String) -> String?                 // "later", "got it": the Desk does those itself, and says this
@@ -484,8 +484,9 @@ final class VoiceControl: ObservableObject {
         if atDesk, Self.risky.contains(path), let here = desk?.open(), here != body["sid"] as? String { outcome("cancelled"); if me == turn { say("That permission is for another chat, not this thread. I did nothing.") }; return }
         if path == "api/voice/end-many" { note("Ending them…") }
         if path.hasPrefix("api/voice/") { body["keep"] = Self.keep }
-        let r = try? await HailbackAPI.shared.post(path, body)
-        if !path.hasPrefix("api/voice/") {  // the server notes its own
+        var r: [String: Any]?, lost = ""
+        switch await HailbackAPI.shared.deliver(path, body) { case .answered(let a): r = a; case .refused(let why), .open(_, let why, _): lost = why }
+        if !path.hasPrefix("api/voice/"), lost.isEmpty {  // the server notes its own
             outcome(r?["ok"] as? Bool != true ? "failed" : path == "api/new" ? "started" : "done")
         }
         store?.refresh()
@@ -496,7 +497,7 @@ final class VoiceControl: ObservableObject {
         }
         if atDesk, r?["ok"] as? Bool == true { 
             let sid = path == "api/voice/main" ? r?["sid"] as? String : body["sid"] as? String, gives = ["api/voice/send", "api/voice/main", "api/new"].contains(path)
-            desk?.done(words, d["say"] as? String ?? "Done.", body["sid"] as? String, gives ? .init(task: d["task"] as? String, sid: sid, tty: sid == nil ? r?["tty"] as? String : nil, thread: d["thread"] as? Int) : nil)
+            desk?.done(words, d["say"] as? String ?? "Done.", body["sid"] as? String, gives ? .init(task: d["task"] as? String, sid: sid, tty: sid == nil ? r?["tty"] as? String : nil, thread: d["thread"] as? Int, path: path, queued: r?["queued"] as? Bool == true, started: path == "api/voice/main" && r?["tty"] is String, why: d["why"] as? String ?? "") : nil)
             if me == turn { onDesk = true } }
         guard me == turn else { return }
         if let said = r?["said"] as? String { say(said) }
@@ -506,6 +507,7 @@ final class VoiceControl: ObservableObject {
             if visited != nil { try? await Task.sleep(for: .milliseconds(700)); if me == turn { walk(me) } }
         }
         else if r?["error"] as? String == "changed" { say("That chat has moved on since I asked, so I did nothing. Take another look.") }
+        else if !lost.isEmpty { say(lost) }  // it may have gone: never "that didn't work"
         else { say("That didn't work: \(r?["error"] as? String ?? "no answer from the server").") }
     }
 
