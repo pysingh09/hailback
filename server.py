@@ -769,6 +769,26 @@ def parse_choices(text):
     return []
 
 
+def _ends_turn(kind, msg):
+    """The newest message of a transcript is the end of a turn: Claude's closing text, or your Esc."""
+    c = msg.get("content")
+    if kind == "user":
+        return "[Request interrupted" in str(c)[:200]
+    if msg.get("stop_reason", "end_turn") in (None, "tool_use", "pause_turn"):
+        return False
+    return isinstance(c, str) or any(isinstance(b, dict) and b.get("type") == "text" for b in c or [])
+
+
+SETTLE = 2.0  # seconds a finished chat may still show as working while its last text is being saved
+
+
+def _settling(s, tr):
+    """Claude Code marks a chat idle a moment before its closing text is in the transcript. Until it is, the newest
+    reply there is an older one, so the chat isn't finished yet for anyone who reads, announces or judges it by that."""
+    return (s.get("status") in ("idle", "shell") and not tr.get("settled", True)
+            and 0 <= time.time() - (s.get("statusUpdatedAt") or 0) / 1000 < SETTLE)
+
+
 def _scan(lines, info):
     seen_assistant, said = False, []  # said: everything the agent wrote since your last message, newest first
     for line in reversed(lines):
@@ -779,6 +799,8 @@ def _scan(lines, info):
                 said.append(line)  # unreadable: then last_reply isn't known to be all of it
             continue
         msg = e.get("message") or {}
+        if "settled" not in info and e.get("type") in ("assistant", "user") and not e.get("isSidechain") and not e.get("isMeta"):
+            info["settled"] = _ends_turn(e["type"], msg)
         if e.get("type") == "assistant":
             content = msg.get("content") or []
             if not seen_assistant:
@@ -1544,10 +1566,23 @@ def voice_send(sid, text, seen):
     return {"ok": res == "ok", "error": None if res == "ok" else res}
 
 
+def _status_files():
+    """Changes when a Claude Code chat starts, ends, or goes busy or idle (it rewrites its small file only then)."""
+    out = []
+    for f in glob.glob(f"{SESS_DIR}/*.json"):
+        try:
+            out.append((f, os.stat(f).st_mtime_ns))
+        except OSError:
+            pass
+    return sorted(out)
+
+
 def sessions(max_age=1.0):
-    """Session list, computed at most once per `max_age` seconds however many clients poll."""
+    """Session list, computed at most once per `max_age` seconds however many clients poll, and at once when a
+    Claude Code chat's status changed, so a finished reply is noticed (and read aloud) without that wait."""
     with _sess_lock:
-        if _sess_cache["v"] is not None and time.time() - _sess_cache["t"] < max_age:
+        seen = _status_files()
+        if _sess_cache["v"] is not None and time.time() - _sess_cache["t"] < max_age and seen == _sess_cache.get("seen"):
             return _sess_cache["v"]
         v = _sessions_uncached()
         note_starting(v)
@@ -1555,7 +1590,9 @@ def sessions(max_age=1.0):
             v = _sessions_uncached()
         for s in v:
             s["pending_print"] = pending_print(s)
-        _sess_cache.update(t=time.time(), v=v)
+        if any([s.pop("settling", False) for s in v]):
+            seen = None  # look again next time: its last text can be there any moment
+        _sess_cache.update(t=time.time(), v=v, seen=seen)
         return v
 
 
@@ -1705,6 +1742,9 @@ def _sessions_uncached():
         mk = marker(sid)
         pending = mk is not None
         mine = st["sessions"].get(sid, {})
+        settling = _settling(s, tr)
+        if settling:
+            s["status"] = "busy"
         state = classify(s.get("status"), pending, tr.get("last_reply", ""))
         parked = mine.get("parked")
         if parked and state in ("working", "approval"):
@@ -1735,6 +1775,7 @@ def _sessions_uncached():
             "name": s.get("name", ""),
             "cwd": s.get("cwd", "").replace(HOME, "~"),
             "raw_status": s.get("status", ""),
+            "settling": settling,
             "state": state,
             "priority": mine.get("priority") or (mk or {}).get("priority") or "",
             "escalation_reason": (mk or {}).get("reason", ""),

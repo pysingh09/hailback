@@ -180,14 +180,15 @@ final class Speaker: NSObject, ObservableObject, AVSpeechSynthesizerDelegate, AV
         return out
     }
 
-    /// Text -> parts of whole sentences, short at first (so speech starts fast), then up to about 600 characters.
+    /// Text -> parts of whole sentences: the first sentence alone (so speech starts fast; two when it's as short as
+    /// "Done."), then bigger ones, each short enough to be ready before the one playing ends.
     static func chunks(_ text: String) -> [String] {
         var sentences = text.sentences()
         if sentences.isEmpty { sentences = [text] }
         var out: [String] = [], cur = ""
         for s in sentences {
-            let limit = out.isEmpty ? 160 : 600
-            if !cur.isEmpty && cur.count + s.count + 1 > limit { out.append(cur); cur = "" }
+            let full = out.isEmpty ? cur.count >= 40 : cur.count + s.count + 1 > [160, 320, 600][min(out.count, 3) - 1]
+            if !cur.isEmpty && full { out.append(cur); cur = "" }
             cur += (cur.isEmpty ? "" : " ") + s
         }
         if !cur.isEmpty { out.append(cur) }
