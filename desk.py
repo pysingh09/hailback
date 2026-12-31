@@ -212,6 +212,18 @@ def _stuck(s, now):
     return ""
 
 
+VERBS = {"Read": "Reading", "Edit": "Editing", "Write": "Writing", "NotebookEdit": "Editing", "Grep": "Searching for", "Glob": "Looking for"}
+
+
+def doing(s):
+    """The step a working chat is on, in a few plain words; "" while it's thinking."""
+    name, _, what = (s.get("last_tool") or "").partition(": ")
+    what = " ".join(what.split())
+    if name in VERBS:
+        return f"{VERBS[name]} {what.rstrip('/').rsplit('/', 1)[-1] if name not in ('Grep', 'Glob') else what}".strip()
+    return what or name
+
+
 SILENT = sha256(b"").hexdigest()[:12]  # the reply_id of a chat that hasn't answered your last message
 
 
@@ -242,7 +254,7 @@ def cards(ss, note, ask_for, view, title, now):
         elif state == "working":
             c.update(kind="stuck", say=_stuck(s, now))
             if not c["say"]:
-                working.append({"sid": c["sid"], "title": c["title"], "view": c["view"]})
+                working.append({"sid": c["sid"], "title": c["title"], "view": c["view"], "doing": doing(s), "since": c["since"]})
                 continue
         elif silent:
             c.update(kind="question" if state == "needs_you" else "result", say="It stopped without an answer.", silent=True)

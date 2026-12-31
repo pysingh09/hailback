@@ -207,7 +207,10 @@ assert r["summary"] == "failed" and r["say"] == "The last paragraph."
 notes[E] = NOTE
 
 work = lambda **k: run(chat(D, "working", **k))
-assert work(ago=899)["cards"] == [] and work(ago=899)["working"] == [{"sid": D, "title": "d", "view": view(chat(D, "working"))}]
+assert work(ago=899)["cards"] == [] and work(ago=899)["working"] == [{"sid": D, "title": "d", "view": view(chat(D, "working")), "doing": "", "since": work(ago=899)["working"][0]["since"]}]
+says = lambda t: desk.doing({"last_tool": t})
+assert says("Bash: Run the unit tests") == "Run the unit tests" and says("Read: /a/b/shop.py") == "Reading shop.py" and says("Edit: /a/b/shop.py") == "Editing shop.py"
+assert says("Grep: total") == "Searching for total" and says("playwright browser_click") == "playwright browser_click" and says("") == says(None) == ""
 assert "15 minutes" in work(ago=901)["cards"][0]["say"] and work(ago=901)["cards"][0]["kind"] == "stuck"
 assert "No activity" in work(ago=901)["cards"][0]["say"]
 assert work(ago=170, tool_failed_at=NOW - 170)["cards"] == []

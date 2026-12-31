@@ -28,7 +28,7 @@ struct DeskCard: Decodable, Equatable {
     }
     var points: [String] { summary == "ready" ? say.split(separator: "\n").map(String.init) : [say] }
 }
-struct DeskChat: Decodable, Equatable { let sid: String, title: String, view: String; var main: Bool? = nil, busy: Bool? = nil }
+struct DeskChat: Decodable, Equatable { let sid: String, title: String, view: String; var main: Bool? = nil, busy: Bool? = nil, doing: String? = nil, since: Double? = nil }  // doing: the step it's on, while it works
 struct DeskNews: Decodable, Equatable { var cards: [DeskCard] = [], finished: [DeskCard] = [], working: [DeskChat] = [], chats: [DeskChat] = []; var queued: [String: Int]? = nil }
 
 /// A chat's words with their bold, code and links. Only web links work: a chat could write one that opens a file or an app.
@@ -155,6 +155,70 @@ struct DeskThread {
         let w = waiting.filter { $0.card?.kind != "stuck" }; return w.count == 1 ? w[0] : nil
     }
 
+    // MARK: what came of your answers
+
+    /// Something you sent to a chat from here, until you've seen what came of it. One for each chat: the last.
+    struct Follow: Codable, Equatable, Identifiable {
+        var sid: String?, tty: String?     // tty: a chat that was only just started
+        var title: String
+        let words: String, at: Double
+        var said: [String] = [], ended: End? = nil
+        var id: String { sid ?? tty ?? title }
+    }
+    /// Never more than is known: `quiet` is a chat that isn't working and brought no answer here.
+    enum Step: Equatable { case sent, queued, working(String, Double?), asks(Int), stuck(Int), ended(End), quiet }
+    private(set) var follows: [Follow] = []
+    private(set) var open: Int?           // the outcome you clicked on
+    private(set) var closed: Set<Int> = []  // outcomes you've seen: not listed as finished any more
+    static let slow = 20.0                // seconds a chat may take to begin
+
+    mutating func track(sid: String?, tty: String?, title: String, words: String, at: Double) {
+        guard sid != nil || tty != nil else { return }
+        follows.removeAll { (sid != nil && $0.sid == sid) || (tty != nil && $0.tty == tty) }
+        follows.append(Follow(sid: sid, tty: tty, title: title, words: words, at: at))
+    }
+    mutating func recall(_ f: [Follow], now: Double) { follows = f.filter { now - $0.at < 86400 } }
+    mutating func began(_ id: String, sid: String, title: String) {
+        guard let i = follows.firstIndex(where: { $0.id == id }) else { return }
+        if follows.contains(where: { $0.sid == sid }) { follows.remove(at: i) } else { follows[i].sid = sid; follows[i].title = title }
+    }
+    mutating func drop(_ id: String, now: Double) {
+        let was = cover?.id, showed = reading?.id
+        if let f = follows.first(where: { $0.id == id }), let e = outcome(f) { closed.insert(e.id) }
+        follows.removeAll { $0.id == id }; open = nil
+        uncover(was, now); if showed != reading?.id { moved = now }
+    }
+    mutating func read(_ id: Int?, now: Double) { let was = cover?.id; open = id; uncover(was, now) }
+    /// The answer that came after your words.
+    func outcome(_ f: Follow) -> Entry? {
+        entries.last { e in if case .finished(let c) = e.what { return f.sid != nil && c.sid == f.sid && c.since >= f.at - 1 }; return false }
+    }
+    func follow(of e: Entry) -> Follow? { follows.first { outcome($0)?.id == e.id } }
+    func step(_ f: Follow, now: Double) -> Step {
+        guard let sid = f.sid else { return now - f.at < 180 ? .sent : .quiet }
+        if let e = waiting.last(where: { $0.card?.sid == sid }) { return e.card?.kind == "stuck" ? .stuck(e.id) : .asks(e.id) }
+        if news.queued?[sid] != nil { return .queued }
+        if let w = news.working.first(where: { $0.sid == sid }) { return .working(w.doing ?? "", w.since) }
+        if let how = f.ended { return .ended(how) }
+        if now - f.at < Self.slow { return .sent }
+        return news.chats.contains { $0.sid == sid } ? .quiet : .ended(.gone)
+    }
+    /// The outcome on the screen: the one you clicked, or, when nothing waits for you, the first there is.
+    var reading: Entry? {
+        guard focused else { return nil }
+        if let c = cover { if case .finished = c.what { return c }; return nil }
+        return front == nil ? follows.lazy.compactMap { outcome($0) }.first : nil
+    }
+    /// What your words are about when you begin to type.
+    var facing: Int? { reading?.id ?? front }
+    private mutating func latch() {
+        for i in follows.indices {
+            guard let c = outcome(follows[i])?.card else { continue }
+            follows[i].ended = c.silent == true ? .stopped : .answered
+            if c.summary != "making" { follows[i].said = c.points }
+        }
+    }
+
     // MARK: one at a time
 
     var focused = false                   // only `front` is on the screen, not the whole conversation
@@ -171,6 +235,7 @@ struct DeskThread {
             case .confirm, .doing: return e.over.isEmpty
             case .me: if case .unsure = e.sent { return true }; return false
             case .hailback: return e.id == said
+            case .finished: return e.id == open
             default: return false
             }
         }
@@ -178,6 +243,7 @@ struct DeskThread {
     /// You can see it now. A question back, or what's about to be done, stands above the card; anything else takes its place.
     func onScreen(_ e: Entry) -> Bool {
         guard focused else { return true }
+        if e.id == open { return true }
         switch cover?.what { case nil, .confirm?, .doing?: return e.id == front; default: return false }
     }
     /// The next card, when the one in front was answered or put off. Its buttons wait a moment: your click was for the one before.
@@ -209,9 +275,9 @@ struct DeskThread {
                 return keep.contains(e.id) || e.root.map(keep.contains) == true || e.sent == .going
             }
             for i in entries.indices { if let r = entries[i].root, !keep.contains(r) { entries[i].root = nil } }
-            last = old.last; answered = old.answered; focused = old.focused
+            last = old.last; answered = old.answered; focused = old.focused; follows = old.follows
         }
-        past = Set(finished.filter { c in c.since < opened && !entries.contains { $0.job?.sid == c.sid && c.since >= $0.job!.asked - 1 } }.map(Self.stamp))
+        past = Set(finished.filter { c in c.since < opened && !follows.contains { $0.sid == c.sid && c.since >= $0.at - 1 } && !entries.contains { $0.job?.sid == c.sid && c.since >= $0.job!.asked - 1 } }.map(Self.stamp))
     }
 
     // MARK: tasks
@@ -395,6 +461,7 @@ struct DeskThread {
             }
         }
         if let f = focus, entry(f)?.waiting != true { focus = nil }
+        latch()
         refront(now)
     }
     /// Still waiting for a summary that can't come any more: the server no longer lists that answer (it was opened, answered
@@ -406,11 +473,11 @@ struct DeskThread {
     mutating func fill(_ id: Int, _ say: String) {
         guard let i = entries.firstIndex(where: { $0.id == id }), let c = entries[i].card, c.summary == "making" else { return }
         let n = DeskCard(sid: c.sid, title: c.title, view: c.view, print: c.print, kind: c.kind, say: say, ask: c.ask, yes: c.yes, summary: "none", since: c.since, request: c.request, reply: c.reply, silent: c.silent)
-        if case .waits = entries[i].what { entries[i].what = .waits(n) } else { entries[i].what = .finished(n) }
+        if case .waits = entries[i].what { entries[i].what = .waits(n) } else { entries[i].what = .finished(n); latch() }
     }
     @discardableResult mutating func add(_ w: Entry.What, sent: Entry.Sent = .gone, root: Int? = nil, now: Double) -> Int {
         last += 1; moved = now
-        if case .me = w { said = nil }
+        if case .me = w { said = nil; open = nil }
         entries.append(Entry(id: last, at: now, what: w, sent: sent, root: root))
         while entries.count > Self.most, let i = entries.firstIndex(where: { e in !e.waiting && e.job == nil && !entries.contains { $0.root == e.id } }) ?? entries.firstIndex(where: { status($0.id)?.over == true }) {
             let gone = entries[i].id; entries.removeAll { $0.id == gone || $0.root == gone }
@@ -526,6 +593,7 @@ struct DeskThread {
             let w = here.filter(\.waiting)
             return w.isEmpty ? here.last { $0.card != nil } : w.count == 1 && !later.contains(w[0].id) ? w[0] : nil
         }
+        if let r = reading { return r }
         if focused, cover != nil { return nil }
         if focused, let f = entry(front) { return f }
         if !focused, let f = entry(focus), f.waiting { return f }

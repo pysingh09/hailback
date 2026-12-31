@@ -10,7 +10,7 @@ final class Desk: ObservableObject {
     static let shared = Desk()
     enum Target: Equatable { case chat(String), anyone, main }  // main: start the main chat with it; an open one is in the list like any other
 
-    @Published private(set) var thread = DeskThread() { didSet { if thread.front != oldValue.front || thread.cover?.id != oldValue.cover?.id { wake() } } }
+    @Published private(set) var thread = DeskThread() { didSet { if thread.front != oldValue.front || thread.cover?.id != oldValue.cover?.id || thread.facing != oldValue.facing { wake() } } }
     /// The whole conversation, instead of one card at a time.
     @Published var history = false { didSet { sync() } }
     var focusing: Bool { !history && inside == nil }
@@ -23,7 +23,7 @@ final class Desk: ObservableObject {
     @Published private(set) var whole: [Int: Whole] = [:]                    // everything a chat said, when you asked for it
     @Published var target = Target.anyone { didSet { replied = nil } }  // Hailback decides, until you pick a chat
     @Published private(set) var avatar = AvatarState()
-    @Published var draft = "" { didSet { if oldValue.isEmpty != draft.isEmpty { meant = draft.isEmpty ? [] : inView; began = thread.front } } }
+    @Published var draft = "" { didSet { if oldValue.isEmpty != draft.isEmpty { meant = draft.isEmpty ? [] : inView; began = thread.facing } } }
     private var inView: Set<Int> { Set(thread.waiting.map(\.id) + [asking?.id].compactMap { $0 }) }
     private var began: Int?                       // the card in front when you began to type
     private var meant: Set<Int> = []              // what was waiting when you began to type: only those can be answered by it
@@ -101,7 +101,7 @@ final class Desk: ObservableObject {
     }
     /// One step back: the microphone, what's selected, the thread. False: there was nothing to go back from.
     func back() -> Bool {
-        if dictation.phase != .idle { dictation.cancel() } else if !select.picked.isEmpty { select.clear() } else if inside != nil { enter(nil) } else if history { history = false } else { return false }
+        if dictation.phase != .idle { dictation.cancel() } else if !select.picked.isEmpty { select.clear() } else if inside != nil { enter(nil) } else if history { history = false } else if thread.open != nil { thread.read(nil, now: now) } else { return false }
         return true
     }
     /// Out of the way of a chat you open; the conversation is still here when you come back.
@@ -110,11 +110,14 @@ final class Desk: ObservableObject {
     /// Whatever was still being worked out is dropped with it (`round`): nothing happens after you closed the Desk.
     func close() { halt(); history = false; inside = nil; only = nil; round += 1; asking = nil; busy = false; seen(all: true); pause(); panel?.orderOut(nil); alive = false; docked = false; floating = false }
     private var recalled = false, saved: [DeskThread.Kept] = []
-    private func keep() { let k = thread.kept; if k != saved { saved = k; UserDefaults.standard.set(try? JSONEncoder().encode(k), forKey: Prefs.deskTasks) } }
+    private func keep() { let k = thread.kept; if k != saved { saved = k; UserDefaults.standard.set(try? JSONEncoder().encode(k), forKey: Prefs.deskTasks) }
+        if thread.follows != savedFollows { savedFollows = thread.follows; UserDefaults.standard.set(try? JSONEncoder().encode(savedFollows), forKey: Prefs.deskFollows) } }
+    private var savedFollows: [DeskThread.Follow] = []
     /// An empty page: what was said before is gone, but for tasks that aren't done.
     private func fresh() {
         select.clear(); inside = nil; only = nil; rescuing = []; marked = []
         if !recalled, let d = UserDefaults.standard.data(forKey: Prefs.deskTasks), let k = try? JSONDecoder().decode([DeskThread.Kept].self, from: d) { thread = DeskThread(kept: k) }
+        if !recalled, let d = UserDefaults.standard.data(forKey: Prefs.deskFollows), let f = try? JSONDecoder().decode([DeskThread.Follow].self, from: d) { thread.recall(f, now: now) }
         recalled = true; thread = DeskThread(from: thread); history = false; sync(); receipt = nil; hushed = nil; looked = 0
         pending = pending.filter { thread.entry($0.key) != nil }
         loaded = false; asking = nil; if going != nil { going = nil; busy = false }; whole = [:]; target = .anyone; draft = ""; trouble = ""; round += 1; opened = now; asked = 0; catchUp = false
@@ -133,7 +136,7 @@ final class Desk: ObservableObject {
     }
 
     private var looked = 0.0  // when finished answers were last on the screen
-    private var lists: Bool { !focusing || (thread.front == nil && thread.cover == nil) }
+    private var lists: Bool { !focusing || (thread.front == nil && thread.cover == nil && thread.reading == nil) }
 
     @Published private(set) var chosen = DeskSize()
     @Published private(set) var size = DeskSize.usual  // its window; the card is 8 points smaller on each side
@@ -239,6 +242,9 @@ final class Desk: ObservableObject {
                 guard mine == round else { asked = 0; return }  // closed and opened again meanwhile
                 if !loaded { thread = DeskThread(finished: n.finished, opened: opened, from: thread) }
                 for e in thread.entries { if let j = e.job, j.tty != nil, let s = store?.sessions.first(where: { $0.isClaude && $0.starting != true && j.isIt(tty: $0.tty, started: $0.started, now: now) }) { thread.found(e.id, sid: s.id) } }
+                for f in thread.follows where f.sid == nil {
+                    if let s = store?.sessions.first(where: { $0.starting != true && $0.tty != nil && $0.tty == f.tty && ($0.started ?? 0) >= f.at - 5 && ($0.started ?? 0) < f.at + 60 }) { thread.began(f.id, sid: s.id, title: s.title) }
+                }
                 // one "seen" for the whole app: a finished chat you've opened isn't news here
                 if let s = store { n.finished.removeAll { c in s.sessions.contains { $0.id == c.sid && !s.finishedUnseen($0) } } }
                 if n != thread.news || !loaded {
@@ -348,7 +354,7 @@ final class Desk: ObservableObject {
         guard !VoiceControl.shared.talking else { return }  // Live has the microphone
         guard dictation.phase == .idle else { dictation.finish(write); return }
         spoken = SpokenDraft(draft)
-        heardFor = draft.isEmpty ? inView : meant; heardFront = draft.isEmpty ? thread.front : began
+        heardFor = draft.isEmpty ? inView : meant; heardFront = draft.isEmpty ? thread.facing : began
         dictation.start(hints: VoiceControl.shared.hints(), write: write)
     }
     private var heardFor: Set<Int> = [], heardFront: Int?
@@ -405,6 +411,25 @@ final class Desk: ObservableObject {
     func step(_ by: Int) { guard !busy else { return }; thread.step(by, now: now) }
     func bringBack() { thread.bringBack(now: now) }
     func gotIt() { thread.say(nil) }
+    /// You've seen what came of it: it isn't news anywhere else either.
+    func done(_ f: DeskThread.Follow) {
+        if thread.outcome(f) != nil, let sid = f.sid { store?.waitingSince[sid] = nil; Task { _ = try? await HailbackAPI.shared.post("api/mark", ["sid": sid, "seen": true]) } }
+        thread.drop(f.id, now: now); keep()
+    }
+    func close(outcome e: DeskThread.Entry) { thread.read(nil, now: now) }
+    /// A click on its line: what it asks, what came of it, or the chat itself.
+    func look(_ f: DeskThread.Follow) {
+        switch thread.step(f, now: now) {
+        case .asks(let id), .stuck(let id): thread.read(nil, now: now); thread.look(id, now: now)
+        case .ended: if let e = thread.outcome(f) { thread.read(e.id, now: now) } else if let sid = f.sid { openChat(sid) }
+        default: if let sid = f.sid { openChat(sid) }
+        }
+    }
+    /// From now on you see what that chat does with it.
+    private func track(_ words: String, path: String, sid: String?, tty: String?, title: String, at: Double) {
+        guard Self.gives.contains(path) || DeskThread.presses.contains(path) else { return }
+        thread.track(sid: sid, tty: tty, title: title.isEmpty ? "Main chat" : title, words: words, at: at); keep()
+    }
     /// What became of your last words, for a few seconds; a failure stays until you close it.
     @Published private var receipt: Int?
     @Published private var hushed: Int?
@@ -419,7 +444,9 @@ final class Desk: ObservableObject {
     private func own(_ t: String) -> String? {
         switch DeskThread.own(t, aboutNow) {
         case .later?: later(); return "Okay, later."
-        case .gotIt?: return "Okay."
+        case .gotIt?:
+            if focusing, let r = thread.reading, let f = thread.follow(of: r) { done(f) }
+            return "Okay."
         case .again?: thread.again(); return "Okay."
         case nil: return nil
         }
@@ -430,7 +457,9 @@ final class Desk: ObservableObject {
         if let sid, thread.waiting.contains(where: { $0.card?.sid == sid }) { DeskUse.note("answered", thread.waiting.last { $0.card?.sid == sid }?.card?.kind); thread.done(sid: sid) }
         let id = add(.me(me, to: job?.sid.map { name(.chat($0)) } ?? ""), root: was), said = it.isEmpty ? [] : [add(.hailback(it), root: was)]
         if sid == nil, job == nil, !VoiceControl.shared.talking { thread.say(said.first) }
-        show(id)
+        if let to = job?.sid ?? sid, DeskThread.yesNo(me) != false { track(me, path: "api/voice/send", sid: to, tty: nil, title: name(.chat(to)), at: now - 1) }
+        else if let job, let tty = job.tty { track(me, path: job.path, sid: nil, tty: tty, title: job.path == "api/new" ? "New chat" : "", at: now - 1) }
+        else { show(id) }
         if let job { thread.sent(id, .gone, route: DeskThread.route(job.path, to: job.path == "api/new" ? "" : name(job.sid.map { .chat($0) } ?? .anyone), queued: job.queued, started: job.started, why: job.why)) }
         if let job { filed(id, me, task: job.task, sid: job.sid, tty: job.tty, parts: said, into: job.thread) }
         asked = now - 1
@@ -502,7 +531,11 @@ final class Desk: ObservableObject {
             o.then(r)
             let started = o.path == "api/voice/main" && r["tty"] is String
             thread.sent(id, .gone, route: DeskThread.route(o.path, to: o.to, queued: r["queued"] as? Bool == true, started: started, why: o.why))
-            show(id)
+            let to = o.body["sid"] as? String ?? r["sid"] as? String, tty = to == nil ? r["tty"] as? String : nil
+            // a no to a permission stops the chat: nothing comes of it
+            if to != nil || tty != nil, !(o.path == "api/key" && o.how == "You said no"), Self.gives.contains(o.path) || DeskThread.presses.contains(o.path) {
+                track(o.me, path: o.path, sid: to, tty: tty, title: o.path == "api/new" ? "New chat in \(o.to)" : o.to, at: thread.entry(id)?.at ?? now)
+            } else { show(id) }
             if let e = o.e { DeskUse.note("answered", e.card?.kind); thread.done(e.id, o.how) }
             if let r = thread.entry(id)?.root { thread.follow([], r, now: now); keep() }
             store?.refresh(); asked = now - 1  // look again in a second
@@ -618,7 +651,7 @@ final class Desk: ObservableObject {
         return (r, named)
     }
     /// Another card took the place of the one you began to type at.
-    private var swapped: Bool { focusing && began != thread.front }
+    private var swapped: Bool { focusing && began != thread.facing }
     /// The same in words, shown while you type.
     var preview: String {
         guard !address.text.isEmpty else { return "" }
@@ -931,7 +964,7 @@ struct DeskView: View {
 
     /// One thing at a time, in the middle of the page.
     private var focus: some View {
-        let room = max(100, desk.size.height - (desk.ownAvatar ? 300 : 190) - (isLive ? 56 : 0))
+        let room = max(100, desk.size.height - (desk.ownAvatar ? 300 : 190) - (isLive ? 56 : 0) - Double(min(2, desk.thread.follows.count)) * 48)
         return ScrollView {
             VStack(alignment: .leading, spacing: 20) { DeskFocus(desk: desk, docked: docked); live }
                 .padding(.horizontal, docked ? 12 : 16).padding(.vertical, 16)
@@ -1052,6 +1085,7 @@ struct DeskView: View {
         return VStack(spacing: 6) {
             if isLive { liveBar }
             if !desk.thread.waiting.isEmpty, !desk.focusing { waits }
+            if desk.focusing { DeskFollows(desk: desk, most: docked ? 3 : 2) }
             VStack(spacing: 6) {
                 TextField("", text: $desk.draft, axis: .vertical).lineLimit(1...6).accessibilityLabel("Answer or ask anything")
                     .textFieldStyle(.plain).font(Look.read).lineSpacing(3).foregroundStyle(Look.ink)
@@ -1487,7 +1521,7 @@ private struct DeskSays: View {
     }
 }
 
-private extension View {
+extension View {
     /// Sunk into what it's on: a command, a choice, a long answer.
     func deskBox() -> some View {
         background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Look.page))
