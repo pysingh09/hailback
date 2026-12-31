@@ -73,6 +73,11 @@ Taken from the reference's type scale and surface ladder, sized for a Mac panel.
 - Voice History is a plain list split by hairlines, with its buttons in a bar at the bottom.
 
 ## Desk
+- **One thing at a time:** opened, the Desk is a calm page with one `lifted` card (16 corner, at most 640 wide) in the middle, its question at 22 semibold and its points at 17 (18 and 15 on the floating card), buttons 38 high: Yes and No for a plain question, **Answer** for an open one, and always **Later**. Cards behind it show as edges under it, with "1 of 2" and arrows on top. In Hailback's window there is no chat list, no tabs and no Next bar: only **Back to chats** (⌘[).
+- The card stays until you answer it or put it off; a more urgent one waits behind it. What you type or say is for the card you see, never for one behind it. Yes after a summary sends the question along.
+- What became of your words is one line above the card, for 6 seconds; a failure stays until closed. Hailback's own answer takes the card's place until **Okay**.
+- Nothing left: "All clear", what finished meanwhile, and the way back. Working, finished and put-off chats are only numbers under the box; **History** is the conversation described below.
+- Read aloud: only the card in front, once, also after a restart. Opened with nothing new: "Two chats are waiting for you."
 - A floating card beside the avatar (480 pt wide and as high as its content, until you drag its edge; drag it anywhere to move it), over any app. The same Desk is also a tab in Hailback's window, for focused work: always the first tab and the first row of the sidebar, with a count of the chats that need you; there its lines and its box are at most 760 pt wide, in the middle, on `page`, without the card's edge. It's in one place at a time. Avatar off: it's drawn on the card.
 - It works like a chat app: newest at the bottom, it follows along unless you scrolled up (then a round arrow button brings you back). It starts empty each time it opens; only what still waits for you and tasks that aren't done are carried in.
 - Everyone speaks on the left under an initial, a name and the time, as in a team chat: a chat, Hailback, and you (your initial on the `action` colour). A failure is said under your words, in `bad`.

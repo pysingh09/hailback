@@ -13,6 +13,17 @@ struct DeskCard: Decodable, Equatable {
     var reply: String? = nil   // which answer it's about
     var silent: Bool? = nil    // it stopped without an answer
     /// A summary's points, one a line; a chat's own words stay in one piece.
+    /// Its question can only be answered with yes or no: one question, no choice in it, and nothing to fill in.
+    var plain: Bool {
+        guard yes.isEmpty, kind == "question", summary == "ready", ask.hasSuffix("?"), ask.filter({ $0 == "?" }).count == 1 else { return false }
+        let w = Set(DeskThread.plain(ask).split(separator: " ").map(String.init))
+        return w.isDisjoint(with: ["or", "either", "what", "what's", "which", "who", "who's", "whom", "whose", "when", "where", "where's", "why", "how"])
+    }
+    /// What Yes and No send. After a summary the question goes along: the chat then knows exactly what you agreed to.
+    func reply(_ y: Bool) -> String {
+        let t = y ? "Yes, go ahead." : "No, don't do that."
+        return plain ? "\(t) (My answer to: “\(ask)”)" : t
+    }
     var points: [String] { summary == "ready" ? say.split(separator: "\n").map(String.init) : [say] }
 }
 struct DeskChat: Decodable, Equatable { let sid: String, title: String, view: String; var main: Bool? = nil, busy: Bool? = nil }
@@ -131,12 +142,53 @@ struct DeskThread {
     private(set) var focus: Int?          // the one being talked about aloud
     private var last = 0, moved = 0.0, past: Set<String> = [], later: Set<Int> = [], answered: [String: String] = [:]
 
-    private static func stamp(_ c: DeskCard) -> String { c.sid + c.view + c.print }
+    static func stamp(_ c: DeskCard) -> String { c.sid + c.view + c.print }
     func ready(_ now: Double) -> Bool { now - moved >= Self.settle }
     func entry(_ id: Int?) -> Entry? { entries.first { $0.id == id } }
     var waiting: [Entry] { entries.filter(\.waiting) }
     /// The one a plain "yes" can only mean. With two waiting there is none: you say which.
-    var only: Entry? { let w = waiting.filter { $0.card?.kind != "stuck" }; return w.count == 1 ? w[0] : nil }
+    /// One at a time: that one is the card on the screen, unless something else is in front of it.
+    var only: Entry? {
+        if focused { return cover == nil && entry(front)?.card?.kind != "stuck" ? entry(front) : nil }
+        let w = waiting.filter { $0.card?.kind != "stuck" }; return w.count == 1 ? w[0] : nil
+    }
+
+    // MARK: one at a time
+
+    var focused = false                   // only `front` is on the screen, not the whole conversation
+    private(set) var front: Int?          // the card you're looking at: it stays until it's answered or put off, also when a more urgent one comes in
+    private(set) var said: Int?           // Hailback's answer to you, until you've read it
+    private static func rank(_ e: Entry) -> Int { switch e.card?.kind { case "approval": 0; case "stuck": 2; default: 1 } }
+    /// What waits for you and isn't put off: permissions first, then the one that waits longest.
+    var queue: [Entry] { waiting.filter { !later.contains($0.id) }.sorted { (Self.rank($0), $0.card?.since ?? 0, $0.id) < (Self.rank($1), $1.card?.since ?? 0, $1.id) } }
+    var aside: Int { waiting.filter { later.contains($0.id) }.count }
+    /// Something about your own words comes first: a question back, what's about to happen, words nobody knows the fate of, an answer.
+    var cover: Entry? {
+        entries.last { e in
+            switch e.what {
+            case .confirm, .doing: return e.over.isEmpty
+            case .me: if case .unsure = e.sent { return true }; return false
+            case .hailback: return e.id == said
+            default: return false
+            }
+        }
+    }
+    /// The next card, when the one in front was answered or put off. Its buttons wait a moment: your click was for the one before.
+    mutating func refront(_ now: Double) {
+        let q = queue
+        if let f = front, q.contains(where: { $0.id == f }) { return }
+        front = q.first?.id; if front != nil { moved = now }
+    }
+    mutating func look(_ id: Int, now: Double) { later.remove(id); if front != id { front = id; focus = nil; moved = now }; refront(now) }
+    mutating func step(_ by: Int, now: Double) {
+        let q = queue
+        guard q.count > 1, let i = q.firstIndex(where: { $0.id == front }) else { return }
+        look(q[(i + by + q.count) % q.count].id, now: now)
+    }
+    mutating func bringBack(now: Double) { later = []; refront(now) }
+    mutating func say(_ id: Int?) { said = id }
+    /// Read out before, in another opening or by something else.
+    mutating func knew(after id: Int, _ heard: (DeskCard) -> Bool) { for i in entries.indices where entries[i].id > id { if let c = entries[i].card, heard(c) { entries[i].read = true } } }
 
     /// Opened: an empty page, but for the tasks that aren't done yet (`from`). What had finished before that is the past; what
     /// still waits for you isn't, nor is what came of those tasks.
@@ -148,7 +200,7 @@ struct DeskThread {
                 return keep.contains(e.id) || e.root.map(keep.contains) == true || e.sent == .going
             }
             for i in entries.indices { if let r = entries[i].root, !keep.contains(r) { entries[i].root = nil } }
-            last = old.last; answered = old.answered
+            last = old.last; answered = old.answered; focused = old.focused
         }
         past = Set(finished.filter { c in c.since < opened && !entries.contains { $0.job?.sid == c.sid && c.since >= $0.job!.asked - 1 } }.map(Self.stamp))
     }
@@ -334,6 +386,7 @@ struct DeskThread {
             }
         }
         if let f = focus, entry(f)?.waiting != true { focus = nil }
+        refront(now)
     }
     /// Still waiting for a summary that can't come any more: the server no longer lists that answer (it was opened, answered
     /// or marked as seen meanwhile). They get the chat's own words instead, or they would say "Reading…" for ever.
@@ -348,6 +401,7 @@ struct DeskThread {
     }
     @discardableResult mutating func add(_ w: Entry.What, sent: Entry.Sent = .gone, root: Int? = nil, now: Double) -> Int {
         last += 1; moved = now
+        if case .me = w { said = nil }
         entries.append(Entry(id: last, at: now, what: w, sent: sent, root: root))
         while entries.count > Self.most, let i = entries.firstIndex(where: { e in !e.waiting && e.job == nil && !entries.contains { $0.root == e.id } }) ?? entries.firstIndex(where: { status($0.id)?.over == true }) {
             let gone = entries[i].id; entries.removeAll { $0.id == gone || $0.root == gone }
@@ -389,8 +443,7 @@ struct DeskThread {
 
     /// The one to look at first: a permission stops a chat's work, so it goes before a question; then the one that waits longest.
     var urgent: Entry? {
-        func rank(_ e: Entry) -> Int { switch e.card?.kind { case "approval": 0; case "stuck": 2; default: 1 } }
-        return waiting.min { (rank($0), $0.card?.since ?? 0, $0.id) < (rank($1), $1.card?.since ?? 0, $1.id) }
+        waiting.min { (Self.rank($0), $0.card?.since ?? 0, $0.id) < (Self.rank($1), $1.card?.since ?? 0, $1.id) }
     }
     /// "1 permission, 2 questions": everything that waits, a task or not.
     var waits: String {
@@ -412,6 +465,7 @@ struct DeskThread {
         if case .waits(let c) = entries[i].what { answered[c.sid] = Self.stamp(c) }
         if let r = entries[i].root, let j = entries.firstIndex(where: { $0.id == r }) { entries[j].job?.touched = now }
         if focus == id { focus = nil }
+        refront(now)
     }
     /// These messages as plain text, in order, each with who said it.
     func text(of ids: Set<Int>) -> String {
@@ -437,6 +491,13 @@ struct DeskThread {
     /// `inside`: only what's in that thread, the rest isn't on the screen.
     func toRead(talking: Bool, inside: Int? = nil) -> Entry? {
         if talking, let f = entry(focus), f.waiting, f.read { return nil }
+        if focused {  // the card on the screen; the ones behind it when they come to the front
+            if let f = entry(front) {
+                if !f.read, cover == nil, f.card?.summary != "making" { return f }
+                if talking { return nil }
+            }
+            return entries.first { e in if case .finished(let c) = e.what { return !e.read && c.summary != "making" }; return false }
+        }
         return entries.first { e in (inside == nil || e.root == inside || e.id == inside) && !e.read && e.card != nil && e.over.isEmpty && e.card?.summary != "making" }
     }
     /// You were told in another way.
@@ -455,13 +516,17 @@ struct DeskThread {
             let w = here.filter(\.waiting)
             return w.isEmpty ? here.last { $0.card != nil } : w.count == 1 && !later.contains(w[0].id) ? w[0] : nil
         }
-        if let f = entry(focus), f.waiting { return f }
+        if focused, cover != nil { return nil }
+        if focused, let f = entry(front) { return f }
+        if !focused, let f = entry(focus), f.waiting { return f }
         if !waiting.isEmpty { return only.flatMap { later.contains($0.id) ? nil : $0 } }
         // also when that chat has gone on since: the server is told what you saw, and decides what can still be done with your words
         return entries.last { if case .finished = $0.what { return true }; return false }
     }
-    mutating func putOff(_ id: Int? = nil) { if let f = id ?? focus ?? only?.id { later.insert(f) }; focus = nil }
-    mutating func again() { if let id = focus ?? entries.last(where: { $0.card != nil && $0.read && $0.over.isEmpty })?.id, let i = entries.firstIndex(where: { $0.id == id }) { entries[i].read = false } }
+    mutating func putOff(_ id: Int? = nil, now: Double = Date().timeIntervalSince1970) { if let f = id ?? (focused ? front : nil) ?? focus ?? only?.id { later.insert(f) }; focus = nil; refront(now) }
+    /// A conversation begins: what's on the screen is said in it, also when you heard it before.
+    mutating func sayFront() { if focused, let i = entries.firstIndex(where: { $0.id == front }) { entries[i].read = false } }
+    mutating func again() { if let id = focus ?? (focused ? front : nil) ?? entries.last(where: { $0.card != nil && $0.read && $0.over.isEmpty })?.id, let i = entries.firstIndex(where: { $0.id == id }) { entries[i].read = false } }
 
     // MARK: what is said
 
@@ -477,6 +542,13 @@ struct DeskThread {
         guard let r = c.request, r.whole else { return "A permission is needed that I can't show in full. Open the chat to answer it." }
         if r.choices.isEmpty { return "A permission is needed. It's on the screen. Say approve, or no." }
         return end(plain(r.text)) + " " + end(r.choices.map(\.label).joined(separator: ", "))
+    }
+    /// Opened, and you've heard the card in front: how many there are. Nil when it's new, so it is read, or when nothing waits.
+    var greeting: String? {
+        let q = queue
+        guard entry(front)?.read == true else { return nil }
+        let f = NumberFormatter(); f.numberStyle = .spellOut; f.locale = Locale(identifier: "en")
+        return q.count == 1 ? "One chat is waiting for you." : "\((f.string(from: q.count as NSNumber) ?? "\(q.count)").capitalized) chats are waiting for you."
     }
     enum Own { case later, gotIt, again }
     /// What you say to the Desk itself, not to a chat.
@@ -532,7 +604,7 @@ struct DeskThread {
     static let presses: Set<String> = ["api/voice/answer", "api/key", "api/screen-choose"]  // these answer a permission or a choice
     /// Is exactly this request in view, all of it? The same chat may be asking something else by now.
     func shows(_ sid: String?, _ print: String) -> Bool {
-        !print.isEmpty && waiting.contains { $0.card?.sid == sid && $0.card?.print == print && $0.card?.request?.whole == true }
+        !print.isEmpty && waiting.contains { (!focused || $0.id == front) && $0.card?.sid == sid && $0.card?.print == print && $0.card?.request?.whole == true }
     }
     enum Route: Equatable { case confirm(Bool), entry(Entry), free, refuse(String) }
     /// What typed words answer. Never a guess: a yes counts only for something that was there when you began to type (`meant`),
@@ -543,6 +615,7 @@ struct DeskThread {
             return meant.contains(e.id) ? .entry(e) : .refuse("This came in while you were typing, so nothing was sent. Answer again if you mean it.")
         }
         if let sid {
+            if focused, let e = waiting.last(where: { $0.card?.sid == sid }), e.id != front, e.card?.kind == "approval" { return .refuse("That chat needs a permission first. Look at it with the arrows, then answer it.") }  // never one you can't see
             if let e = waiting.last(where: { $0.card?.sid == sid }) { return check(e) }
             if let r = entry(replied), case .waits = r.what { return .refuse("That chat has moved on since you pressed Reply. Nothing was sent.") }
             return .free
@@ -550,9 +623,9 @@ struct DeskThread {
         if let yes = Self.yesNo(t) {
             if let asking {
                 guard meant.contains(asking) else { return .refuse("I asked you something while you were typing, so nothing was done. Answer again if you mean it.") }
-                return waiting.isEmpty ? .confirm(yes) : .refuse("I asked you something, and a chat is waiting too. Use the buttons, so it's clear which one you mean.")
+                return waiting.isEmpty || focused ? .confirm(yes) : .refuse("I asked you something, and a chat is waiting too. Use the buttons, so it's clear which one you mean.")
             }
-            if waiting.count > 1 { return .refuse("More than one chat is waiting. Use the buttons, or press Reply under the one you mean.") }
+            if waiting.count > 1, only == nil || !focused { return .refuse("More than one chat is waiting. Use the buttons, or press Reply under the one you mean.") }
         }
         if asking == nil, let e = only, Self.answers(t, e) { return check(e) }
         return .free

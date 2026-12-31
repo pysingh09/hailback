@@ -286,6 +286,43 @@ import Foundation
         let low = DeskSpot(CGRect(x: 100, y: -50, width: 464, height: 300), in: screen), far = DeskSpot(CGRect(x: 1300, y: 700, width: 464, height: 300), in: screen)
         ok(low.at == CGPoint(x: 100, y: 8) && low.corner == .bottomLeading && low.origin(DeskSize.usual) == CGPoint(x: 92, y: 0), "moved: kept on the screen, grows up from the bottom")
         ok(far.at == CGPoint(x: 1392, y: 892) && far.corner == .topTrailing && DeskSpot(saved: far.saved) == far && DeskSpot(saved: [1]) == nil, "moved: grows away from the corner, and is remembered")
+        // one at a time: a yes is only ever for the card on the screen
+        var f = DeskThread(); f.focused = true
+        f.update(news([card("q1", since: 5), card("q2", since: 9)]), now: 10)
+        func top(_ t: DeskThread) -> String { t.entry(t.front)?.card?.sid ?? "-" }
+        ok(top(f) == "q1" && f.only?.card?.sid == "q1" && f.about(11)?.card?.sid == "q1", "the one that waits longest is in front, and it's what you talk about")
+        let both = Set(f.waiting.map(\.id)), one1 = f.front!
+        ok(f.route("yes", to: nil, meant: both, replied: nil, asking: nil) == .entry(f.entry(one1)!), "two wait, one is on the screen: yes is for that one")
+        ok(refused(f.route("yes", to: nil, meant: both.subtracting([one1]), replied: nil, asking: nil)), "it took another's place while you typed: nothing is sent")
+        f.update(news([card("ok", "approval", print: "p", since: 11), card("q1", since: 5), card("q2", since: 9)]), now: 20)
+        ok(top(f) == "q1" && f.queue.map { $0.card!.sid } == ["ok", "q1", "q2"], "a more urgent one doesn't take its place under your pointer")
+        ok(refused(f.route("yes", to: "ok", meant: Set(f.waiting.map(\.id)), replied: nil, asking: nil)) && !f.shows("ok", "p"), "a permission you can't see can't be given")
+        f.step(-1, now: 30); ok(top(f) == "ok" && !f.ready(30.3) && f.ready(31), "looking at another: its buttons wait a moment")
+        f.putOff(now: 40); ok(top(f) == "q1" && f.aside == 1 && f.waiting.count == 3, "later: the next one comes, and it still waits")
+        f.done(f.front!, "You said yes", now: 50); ok(top(f) == "q2" && !f.ready(50.2), "answered: the next one")
+        f.putOff(now: 60); ok(f.front == nil && f.only == nil && f.aside == 2 && f.about(61) == nil, "all put off: a yes is for nobody")
+        f.bringBack(now: 70); ok(top(f) == "ok", "and back")
+        let hb = f.add(.hailback("Two are working."), now: 80); f.say(hb)
+        ok(f.cover?.id == hb && f.only == nil && f.about(90) == nil, "Hailback's answer is in front of the card: a yes isn't for the card behind it")
+        f.add(.me("and now?", to: ""), now: 91); ok(f.cover == nil, "your next words close it")
+        let cf = f.add(.confirm("Shall I?"), now: 92); ok(f.cover?.id == cf && f.route("yes", to: nil, meant: [cf], replied: nil, asking: cf) == .confirm(true), "a question back is what your yes answers")
+
+        // Yes and No on a summary: only when nothing else could be the answer, and the question goes along
+        func asks(_ a: String, kind: String = "question", summary: String = "ready") -> DeskCard { DeskCard(sid: "s", title: "s", view: "v", print: "", kind: kind, say: "", ask: a, yes: "", summary: summary, since: 0, request: nil) }
+        ok(asks("Move the site to the new server and publish it?").plain && asks("Rebuild the index now?").reply(true) == "Yes, go ahead. (My answer to: “Rebuild the index now?”)", "a plain question has a Yes that says what it's for")
+        ok(!asks("Netlify or Vercel?").plain && !asks("Which day?").plain && !asks("Publish it? And delete the old one?").plain && !asks("At the Mac: log in").plain && !asks("Go?", summary: "failed").plain && !asks("Go?", kind: "result").plain, "a choice, an open question, two at once or no summary: no Yes")
+
+        // read out once
+        var rd = DeskThread(); rd.focused = true
+        rd.update(news([card("a1", since: 1, say: "One."), card("a2", since: 2, say: "Two.")]), now: 10)
+        ok(rd.toRead(talking: false)?.card?.sid == "a1" && rd.greeting == nil, "something new: it's read, no count")
+        rd.wasRead(rd.front!); ok(rd.toRead(talking: false) == nil, "the one behind it isn't, until it's in front")
+        rd.putOff(now: 20); ok(rd.toRead(talking: false)?.card?.sid == "a2", "then it is")
+        var back = DeskThread(from: rd); back.update(news([card("a1", since: 1), card("a2", since: 2)]), now: 30); back.knew(after: 0) { _ in true }
+        ok(back.toRead(talking: false) == nil && back.greeting == "Two chats are waiting for you.", "opened again: only how many")
+        back.sayFront(); ok(back.toRead(talking: true)?.card?.sid == "a1", "a live conversation begins with the card on the screen")
+        rd.wasRead(rd.front!); rd.update(news([card("a1", since: 1), card("a2", since: 2)], [card("z", "result", since: 40, say: "Built.")]), now: 41); ok(rd.toRead(talking: false)?.card?.sid == "z", "what finishes is read as well")
+
         print(failed == 0 ? "desk: ok" : "desk: \(failed) failed"); exit(failed == 0 ? 0 : 1)
     }
 }

@@ -6,10 +6,16 @@ struct ContentView: View {
     @AppStorage(Prefs.showStrip) private var showStrip = true
     @AppStorage(Prefs.nextBar) private var nextBar = true
     @AppStorage(Prefs.desk) private var desk = false
+    @State private var columns = NavigationSplitViewVisibility.automatic  // kept while the Desk has the window
 
     var body: some View {
         let calm: Animation? = reduceMotion ? nil : .easeInOut(duration: 0.18)
-        return NavigationSplitView {
+        return Group {
+          if desk, store.deskOpen, store.selected == nil, store.starting == nil {  // on its own: no list, no tabs, nothing to switch to
+            DeskPage().onAppear { store.terminal.close(); store.screen.close() }
+                .toolbarBackground(Look.page, for: .windowToolbar).toolbarBackground(.visible, for: .windowToolbar)
+          } else {
+        NavigationSplitView(columnVisibility: $columns) {
             List(selection: $store.selected) {
                 if desk {
                     Button { store.openDesk() } label: {
@@ -42,7 +48,7 @@ struct ContentView: View {
           VStack(spacing: 0) {
             if showStrip { ChatStrip()
                 .animation(calm, value: store.sessions.map { $0.id + ($0.state ?? "") + (store.selected ?? "") }) }
-            if nextBar, !(desk && store.deskOpen), let n = store.nextUp { NextBar(session: n).id(n.id) }
+            if nextBar, let n = store.nextUp { NextBar(session: n).id(n.id) }
             if let sid = store.selected, let s = store.sessions.first(where: { $0.id == sid }) {
                 if s.hasTerminal {
                     VStack(spacing: 0) {
@@ -79,8 +85,6 @@ struct ContentView: View {
                     Text("Starting a chat in \(f)…").foregroundStyle(.secondary)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if desk, store.deskOpen {
-                DeskPage().onAppear { store.terminal.close(); store.screen.close() }
             } else {
                 ContentUnavailableView {
                     Label("Pick a chat", systemImage: "terminal")
@@ -98,6 +102,8 @@ struct ContentView: View {
           .background(Look.canvas)
           .toolbarBackground(Look.surface, for: .windowToolbar)
           .toolbarBackground(.visible, for: .windowToolbar)  // solid when it slides down over the tabs in full screen
+        }
+          }
         }
         .sheet(isPresented: $store.showSearch) { SearchView().environmentObject(store) }
     }
