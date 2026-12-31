@@ -312,6 +312,19 @@ import Foundation
         ok(asks("Move the site to the new server and publish it?").plain && asks("Rebuild the index now?").reply(true) == "Yes, go ahead. (My answer to: “Rebuild the index now?”)", "a plain question has a Yes that says what it's for")
         ok(!asks("Netlify or Vercel?").plain && !asks("Which day?").plain && !asks("Publish it? And delete the old one?").plain && !asks("At the Mac: log in").plain && !asks("Go?", summary: "failed").plain && !asks("Go?", kind: "result").plain, "a choice, an open question, two at once or no summary: no Yes")
 
+        ok(!asks("Delete the **old** one?").plain && !asks("Send it\u{202E} now?").plain && !asks("Send it\u{200B} now?").plain, "nor when what you'd read isn't exactly what would be sent")
+        // a permission behind Hailback's answer
+        var hid = DeskThread(); hid.focused = true
+        let perm = DeskCard(sid: "p", title: "p", view: "v", print: "p1", kind: "approval", say: "", ask: "", yes: "", summary: "none", since: 1, request: DeskRequest(text: "rm x", whole: true, choices: []))
+        hid.update(news([perm]), now: 10); let pid = hid.front!
+        ok(hid.shows("p", "p1") && hid.route("yes", to: "p", meant: [pid], replied: nil, asking: nil) == .entry(hid.entry(pid)!), "a permission you see can be given")
+        let over = hid.add(.hailback("Two are working."), now: 11); hid.say(over, now: 11)
+        ok(!hid.shows("p", "p1") && refused(hid.route("yes", to: "p", meant: [pid], replied: nil, asking: nil)), "not while an answer is in front of it, also when you named the chat")
+        hid.say(nil, now: 20); ok(hid.shows("p", "p1") && !hid.ready(20.3) && hid.ready(21), "seen again: its buttons wait a moment")
+        let lost = hid.add(.me("hi", to: "z"), sent: .unsure("?", again: true), now: 30); ok(!hid.shows("p", "p1"), "nor behind words nobody knows the fate of")
+        hid.sent(lost, .failed("closed"), now: 40); ok(hid.shows("p", "p1") && !hid.ready(40.3), "and it waits a moment after those too")
+        hid.add(.confirm("Shall I?"), now: 50); ok(hid.shows("p", "p1"), "a question back leaves the card in view")
+
         // read out once
         var rd = DeskThread(); rd.focused = true
         rd.update(news([card("a1", since: 1, say: "One."), card("a2", since: 2, say: "Two.")]), now: 10)

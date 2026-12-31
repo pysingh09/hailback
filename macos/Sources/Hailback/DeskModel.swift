@@ -15,6 +15,8 @@ struct DeskCard: Decodable, Equatable {
     /// A summary's points, one a line; a chat's own words stay in one piece.
     /// Its question can only be answered with yes or no: one question, no choice in it, and nothing to fill in.
     var plain: Bool {
+        // what you read must be exactly what is sent: nothing invisible, and no marks that show differently
+        guard String(DeskText.marks(ask).characters) == ask, !ask.unicodeScalars.contains(where: { [.control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned].contains($0.properties.generalCategory) }) else { return false }
         guard yes.isEmpty, kind == "question", summary == "ready", ask.hasSuffix("?"), ask.filter({ $0 == "?" }).count == 1 else { return false }
         let w = Set(DeskThread.plain(ask).split(separator: " ").map(String.init))
         return w.isDisjoint(with: ["or", "either", "what", "what's", "which", "who", "who's", "whom", "whose", "when", "where", "where's", "why", "how"])
@@ -173,6 +175,11 @@ struct DeskThread {
             }
         }
     }
+    /// You can see it now. A question back, or what's about to be done, stands above the card; anything else takes its place.
+    func onScreen(_ e: Entry) -> Bool {
+        guard focused else { return true }
+        switch cover?.what { case nil, .confirm?, .doing?: return e.id == front; default: return false }
+    }
     /// The next card, when the one in front was answered or put off. Its buttons wait a moment: your click was for the one before.
     mutating func refront(_ now: Double) {
         let q = queue
@@ -186,7 +193,9 @@ struct DeskThread {
         look(q[(i + by + q.count) % q.count].id, now: now)
     }
     mutating func bringBack(now: Double) { later = []; refront(now) }
-    mutating func say(_ id: Int?) { said = id }
+    mutating func say(_ id: Int?, now: Double = Date().timeIntervalSince1970) { let was = cover?.id; said = id; uncover(was, now) }
+    /// The card behind it can be seen again: its buttons wait a moment, your click was for what was there before.
+    private mutating func uncover(_ was: Int?, _ now: Double) { if cover?.id != was { moved = now } }
     /// Read out before, in another opening or by something else.
     mutating func knew(after id: Int, _ heard: (DeskCard) -> Bool) { for i in entries.indices where entries[i].id > id { if let c = entries[i].card, heard(c) { entries[i].read = true } } }
 
@@ -410,7 +419,7 @@ struct DeskThread {
     }
     /// Where your words turned out to go.
     mutating func went(_ id: Int, to: String) { if let i = entries.firstIndex(where: { $0.id == id }), case .me(let t, _) = entries[i].what { entries[i].what = .me(t, to: to) } }
-    mutating func sent(_ id: Int, _ how: Entry.Sent, route: String? = nil) { if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].sent = how; if let route { entries[i].route = route } } }
+    mutating func sent(_ id: Int, _ how: Entry.Sent, route: String? = nil, now: Double = Date().timeIntervalSince1970) { let was = cover?.id; defer { uncover(was, now) }; if let i = entries.firstIndex(where: { $0.id == id }) { entries[i].sent = how; if let route { entries[i].route = route } } }
     /// The line under your words: where they went and what happened to them, never more than the server said.
     static func route(_ path: String, to name: String, queued: Bool = false, started: Bool = false, why: String = "") -> String {
         let because = why.isEmpty ? "" : ": \(why)"
@@ -461,7 +470,8 @@ struct DeskThread {
     /// Answered: closed at once, not only when the server's next list says so. The chat comes back when it asks something new.
     mutating func done(_ id: Int, _ how: String, now: Double = Date().timeIntervalSince1970) {
         guard let i = entries.firstIndex(where: { $0.id == id }), entries[i].over.isEmpty else { return }
-        entries[i].over = how
+        let was = cover?.id
+        entries[i].over = how; uncover(was, now)
         if case .waits(let c) = entries[i].what { answered[c.sid] = Self.stamp(c) }
         if let r = entries[i].root, let j = entries.firstIndex(where: { $0.id == r }) { entries[j].job?.touched = now }
         if focus == id { focus = nil }
@@ -604,7 +614,7 @@ struct DeskThread {
     static let presses: Set<String> = ["api/voice/answer", "api/key", "api/screen-choose"]  // these answer a permission or a choice
     /// Is exactly this request in view, all of it? The same chat may be asking something else by now.
     func shows(_ sid: String?, _ print: String) -> Bool {
-        !print.isEmpty && waiting.contains { (!focused || $0.id == front) && $0.card?.sid == sid && $0.card?.print == print && $0.card?.request?.whole == true }
+        !print.isEmpty && waiting.contains { onScreen($0) && $0.card?.sid == sid && $0.card?.print == print && $0.card?.request?.whole == true }
     }
     enum Route: Equatable { case confirm(Bool), entry(Entry), free, refuse(String) }
     /// What typed words answer. Never a guess: a yes counts only for something that was there when you began to type (`meant`),
@@ -615,7 +625,7 @@ struct DeskThread {
             return meant.contains(e.id) ? .entry(e) : .refuse("This came in while you were typing, so nothing was sent. Answer again if you mean it.")
         }
         if let sid {
-            if focused, let e = waiting.last(where: { $0.card?.sid == sid }), e.id != front, e.card?.kind == "approval" { return .refuse("That chat needs a permission first. Look at it with the arrows, then answer it.") }  // never one you can't see
+            if focused, let e = waiting.last(where: { $0.card?.sid == sid }), !onScreen(e), e.card?.kind == "approval" { return .refuse("That chat needs a permission first. Look at its card, then answer it.") }  // never one you can't see
             if let e = waiting.last(where: { $0.card?.sid == sid }) { return check(e) }
             if let r = entry(replied), case .waits = r.what { return .refuse("That chat has moved on since you pressed Reply. Nothing was sent.") }
             return .free

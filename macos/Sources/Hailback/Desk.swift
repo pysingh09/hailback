@@ -10,7 +10,7 @@ final class Desk: ObservableObject {
     static let shared = Desk()
     enum Target: Equatable { case chat(String), anyone, main }  // main: start the main chat with it; an open one is in the list like any other
 
-    @Published private(set) var thread = DeskThread() { didSet { if thread.front != oldValue.front, thread.front != nil { wake() } } }
+    @Published private(set) var thread = DeskThread() { didSet { if thread.front != oldValue.front || thread.cover?.id != oldValue.cover?.id { wake() } } }
     /// The whole conversation, instead of one card at a time.
     @Published var history = false { didSet { sync() } }
     var focusing: Bool { !history && inside == nil }
@@ -544,7 +544,7 @@ final class Desk: ObservableObject {
     func look(_ id: Int) { if let sid = canReach(id) { openChat(sid) } }
     func isWords(_ id: Int) -> Bool { pending[id].map { ["api/voice/send", "api/voice/main", "api/new"].contains($0.path) } ?? false }
     /// Words that didn't go are back in the box, for the same chat. They can't answer anything that waits until you type again.
-    private func restore(_ text: String, _ to: (Target, Int?)) { draft = text; target = to.0; replied = to.1; meant = []; began = nil }
+    private func restore(_ text: String, _ to: (Target, Int?)) { draft = text; target = to.0; replied = to.1; meant = []; began = thread.front }
     private static func wrong(_ r: [String: Any]) -> String? {
         if r["ok"] as? Bool == true { return nil }
         let e = r["error"] as? String ?? "It didn't work."
@@ -611,11 +611,13 @@ final class Desk: ObservableObject {
         if to == .main { return (.free, nil) }
         if let inside, thread.entry(inside)?.chat == nil { return (.refuse("That chat is still starting. Try again in a moment."), nil) }
         // one at a time: a yes is for the card you saw when you began, not for one that took its place
-        let changed = focusing && named == nil && began != thread.front
+        let changed = swapped && (named == nil || thread.waiting.last { $0.card?.sid == named }?.card?.kind == "approval")
         let r = thread.route(text, to: named, meant: changed ? meant.subtracting([thread.front].compactMap { $0 }) : meant, replied: replied, asking: asking?.id)
         if r == .free, let named, chat(named) == nil { return (.refuse("That chat is asking for an approval, or has ended."), nil) }
         return (r, named)
     }
+    /// Another card took the place of the one you began to type at.
+    private var swapped: Bool { focusing && began != thread.front }
     /// The same in words, shown while you type.
     var preview: String {
         guard !address.text.isEmpty else { return "" }
@@ -641,7 +643,7 @@ final class Desk: ObservableObject {
             if c.kind == "approval" { answer(e, c, text); return }
             run(text, to: c.title, e, typed: true, "api/voice/send", ["sid": c.sid, "text": text, "view": c.view])
         case .free:
-            guard let sid = named else { decide(text); return }
+            guard let sid = named else { decide(text, card: !swapped); return }
             guard let view = chat(sid)?.view else { refuse(text, "That chat is asking for an approval, or has ended."); return }
             let said = thread.entry(replied)  // Reply under a message: it goes on in that one's thread
             let id = add(.me(text, to: name(to)), sent: .going, root: inside ?? (said?.card?.sid == sid ? Self.root(said) : nil))
@@ -661,10 +663,11 @@ final class Desk: ObservableObject {
     }
     /// No chat named: Hailback works out what you mean and does it. A harmless guess waits a few seconds so you can stop it;
     /// it asks only when it isn't sure, or a mistake would be serious.
-    private func decide(_ text: String) {
+    /// `card`: the one on the screen is still the one you were writing about; else it doesn't go along.
+    private func decide(_ text: String, card seen: Bool = true) {
         busy = true
         if let a = asking { thread.done(a.id, "Not done"); asking = nil }
-        let e = thread.about(now), card = Self.about(e), id = add(.me(text, to: ""), sent: .going), mine = round
+        let e = seen ? thread.about(now) : nil, card = Self.about(e), id = add(.me(text, to: ""), sent: .going), mine = round
         thread.sent(id, .going, route: "Working out where this goes…")
         draft = ""
         Task {
@@ -1472,7 +1475,7 @@ private struct DeskSays: View {
             } else {
                 if !c.say.isEmpty { said }
                 if !c.yes.isEmpty { Text("“\(c.yes)”").font(question).foregroundStyle(Look.ink) }  // its own words: a yes answers exactly these
-                else if !c.ask.isEmpty { Text(DeskText.marks(c.ask)).font(question).foregroundStyle(Look.ink) }
+                else if !c.ask.isEmpty { (c.plain ? Text(verbatim: c.ask) : Text(DeskText.marks(c.ask))).font(question).foregroundStyle(Look.ink) }
                 if c.summary == "ready", c.say.isEmpty, c.ask.isEmpty, c.yes.isEmpty { Text("There is no summary of this one. Open the chat to read it.").font(Look.label).foregroundStyle(Look.muted) }
                 else if c.summary == "ready", big == nil { Label("Hailback's summary of its answer", systemImage: "sparkles").font(Look.caption).foregroundStyle(Look.muted) }
                 else if c.summary == "none", c.reply?.isEmpty == false { Text("From the chat's own words").font(Look.caption).foregroundStyle(Look.muted) }
