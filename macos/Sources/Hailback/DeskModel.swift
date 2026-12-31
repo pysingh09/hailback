@@ -12,6 +12,8 @@ struct DeskCard: Decodable, Equatable {
     let request: DeskRequest?
     var reply: String? = nil   // which answer it's about
     var silent: Bool? = nil    // it stopped without an answer
+    /// A summary's points, one a line; a chat's own words stay in one piece.
+    var points: [String] { summary == "ready" ? say.split(separator: "\n").map(String.init) : [say] }
 }
 struct DeskChat: Decodable, Equatable { let sid: String, title: String, view: String; var main: Bool? = nil, busy: Bool? = nil }
 struct DeskNews: Decodable, Equatable { var cards: [DeskCard] = [], finished: [DeskCard] = [], working: [DeskChat] = [], chats: [DeskChat] = []; var queued: [String: Int]? = nil }

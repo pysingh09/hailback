@@ -265,6 +265,8 @@ import Foundation
         let rm = DeskThread.aloud(ask(DeskRequest(text: "rm secret", whole: true, choices: [])))
         ok(rm == "A permission is needed. It's on the screen. Say approve, or no.", "neither a command nor the chat's name is read aloud")
         ok(DeskThread.aloud(ask(DeskRequest(text: "ls", whole: false, choices: []))).contains("Open the chat"), "one that isn't whole asks for no yes")
+        func sum(_ say: String, _ how: String) -> DeskCard { DeskCard(sid: "s", title: "s", view: "v", print: "", kind: "result", say: say, ask: "", yes: "", summary: how, since: 0, request: nil) }
+        ok(sum("It's installed.\nCall Sam.", "ready").points == ["It's installed.", "Call Sam."] && sum("Its own\nwords", "none").points == ["Its own\nwords"], "a summary shows as points, a chat's own words as they are")
         ok(DeskThread.aloud(ask(DeskRequest(text: "Which **colour**?", whole: true, choices: [DeskChoice(label: "Blue"), DeskChoice(label: "Red")]))) == "Which colour? Blue, Red.", "choices are read")
         let a1 = entry(card("a")), f1 = entry(card("a"), finished: true)
         ok(DeskThread.own("Later.", a1) == .later && DeskThread.own("got it", f1) == .gotIt, "said to the Desk itself")

@@ -24,7 +24,10 @@ assert desk.clip("short") == "short"
 assert desk.clip(long).startswith("START") and desk.clip(long).endswith("END") and len(desk.clip(long)) < 20200
 assert desk.parse('Sure: {"kind": "question", "say": " Two  left. ", "ask": "Go on?"}') == {"kind": "question", "say": "Two left.", "ask": "Go on?"}
 assert desk.parse('{"kind": "result", "say": "Done."}')["ask"] == ""
-for bad in ("no idea", '{"kind": "result", "say": ""}', '{"kind": "party", "say": "x"}', '{"kind": "result", "say": 5}', '{"kind": ', '["a"]', '{"kind": [], "say": "x"}'):
+# short points, one a line, each a sentence of its own; none is cut off
+assert desk.parse('{"kind": "result", "say": ["It\'s  installed", "", 5, "The Mac check never ran."], "ask": ""}')["say"] == "It's installed.\nThe Mac check never ran."
+assert desk.parse(json.dumps({"kind": "result", "say": list("abcd")}))["say"].count("\n") == 3
+for bad in ("no idea", '{"kind": "result", "say": ""}', '{"kind": "party", "say": "x"}', '{"kind": "result", "say": 5}', '{"kind": ', '["a"]', '{"kind": [], "say": "x"}', '{"kind": "result", "say": []}', '{"kind": "result", "say": [" ", 1]}'):
     assert fails(desk.parse, bad), bad
 
 
@@ -56,7 +59,7 @@ with tempfile.TemporaryDirectory() as d:
         assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     assert desk.Notes(lambda t: 1 / 0, path).get(A, "k1", src)["say"] == "Tests pass."  # after a restart, without asking
     until(lambda: n.get(A, "k2", src)); assert len(asked) == 2                 # a new answer, a new summary
-    old = json.load(open(path)); old[f"{A}:k1"]["at"] = time.time() - 8 * 86400
+    old = json.load(open(path)); old[f"{A}:k1:{desk.STYLE}"]["at"] = time.time() - 8 * 86400
     json.dump(old, open(path, "w"))
     assert f"{A}:k1" not in desk.Notes(ask, path).kept                        # older than 7 days
     open(path, "w").write("{broken"); assert desk.Notes(ask, path).kept == {}
@@ -70,7 +73,7 @@ with tempfile.TemporaryDirectory() as d:
     for _ in range(5):
         n.get(A, "k", src)
     assert len(tries) == 1
-    n.failed[f"{A}:k"] -= 601; n.get(A, "k", src); until(lambda: len(tries) == 2)  # again after 10 minutes
+    n.failed[f"{A}:k:{desk.STYLE}"] -= 601; n.get(A, "k", src); until(lambda: len(tries) == 2)  # again after 10 minutes
     n = desk.Notes(ask, os.path.join(d, "z.json"))
     n.get(A, "k", lambda: ("", "")); assert until(lambda: n.get(A, "k", src)) == {"failed": True}  # no answer to read
 
