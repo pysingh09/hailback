@@ -230,6 +230,76 @@ private struct WaitClock: View {
     }
 }
 
+/// Every chat, a row each: what it's about, where it stands and since when. The filter is for now; the order is kept.
+struct DeskList: View {
+    @ObservedObject var desk: Desk
+    @AppStorage(Prefs.deskOrder) private var order = DeskThread.Order.urgent
+    var body: some View {
+        let all = desk.thread.rows, only = desk.listed
+        let rows = DeskThread.sorted(all.filter { only == nil || $0.place == only }, by: order)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .top, spacing: 8) {
+                WrapRow(spacing: 4) {
+                    chip("All", nil, all.count)
+                    ForEach(DeskThread.Place.allCases, id: \.self) { p in let n = all.filter { $0.place == p }.count; if n > 0 || only == p { chip(p.name, p, n) } }
+                }
+                Spacer(minLength: 0)
+                Menu { Picker("Sort", selection: $order) { ForEach(DeskThread.Order.allCases, id: \.self) { Text($0.name).tag($0) } }.pickerStyle(.inline).labelsHidden() } label: {
+                    HStack(spacing: 4) { Image(systemName: "arrow.up.arrow.down").font(.system(size: 10, weight: .semibold)); Text(order.name) }.font(Look.caption).foregroundStyle(Look.muted).frame(height: 24).contentShape(Rectangle())
+                }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help("How the list is sorted").accessibilityLabel("Sorted by \(order.name)")
+            }
+            if rows.isEmpty { Text(only == nil ? "No chats are open." : "No chats like that now.").font(Look.label).foregroundStyle(Look.muted).frame(maxWidth: .infinity).padding(.vertical, 24) }
+            else {
+                VStack(spacing: 0) {
+                    ForEach(rows) { r in
+                        if r.id != rows.first?.id { Rectangle().fill(Look.hairline).frame(height: 1).padding(.leading, 30) }
+                        row(r)
+                    }
+                }.deskBox()
+            }
+        }
+    }
+    private func chip(_ t: String, _ p: DeskThread.Place?, _ n: Int) -> some View {
+        let on = desk.listed == p
+        return Button { desk.listed = on ? nil : p } label: {
+            HStack(spacing: 5) { if let p { Circle().fill(dot(p)).frame(width: 6, height: 6) }; Text("\(t) \(n)").font(Look.caption).foregroundStyle(on ? Look.ink : Look.muted) }
+                .padding(.horizontal, 9).frame(height: 24).background(on ? Look.bubble : .clear, in: Capsule()).contentShape(Capsule())
+        }.buttonStyle(.plain).fixedSize().accessibilityLabel("\(t), \(n)").accessibilityAddTraits(on ? .isSelected : [])
+    }
+    private func dot(_ p: DeskThread.Place) -> Color { switch p { case .needs: Look.needsDot; case .later: Look.needsDot.opacity(0.45); case .working: Look.worksDot; case .finished: Look.newsDot; case .idle: Look.muted.opacity(0.5) } }
+    private func row(_ r: DeskThread.Row) -> some View {
+        Button { desk.pick(r) } label: {
+            HStack(spacing: 10) {
+                Circle().fill(dot(r.place)).frame(width: 7, height: 7)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(r.title).font(Look.labelStrong).foregroundStyle(Look.ink).lineLimit(1)
+                    Text(DeskText.marks(r.detail.isEmpty ? r.place.name : r.detail)).font(Look.label).foregroundStyle(Look.muted).lineLimit(1)
+                }
+                Spacer(minLength: 8)
+                if r.since > 0 { TimelineView(.periodic(from: .now, by: 30)) { ctx in Text(ago(ctx.date.timeIntervalSince1970 - r.since)).font(Look.caption.monospacedDigit()).foregroundStyle(Look.muted).fixedSize() } }
+            }.padding(.horizontal, 12).padding(.vertical, 8).contentShape(Rectangle())
+        }.buttonStyle(.plain).help(r.entry == nil ? "Opens the chat" : r.place == .finished ? "Shows what it said" : "Shows its card")
+            .accessibilityLabel("\(r.title), \(r.place.name). \(r.detail)")
+    }
+    private func ago(_ s: Double) -> String { s < 60 ? "now" : s < 3600 ? "\(Int(s / 60))m" : s < 86400 ? "\(Int(s / 3600))h" : "\(Int(s / 86400))d" }
+}
+/// Side by side, on as many lines as it takes.
+private struct WrapRow: Layout {
+    var spacing: Double
+    private func place(_ width: Double, _ v: Subviews) -> ([CGPoint], CGSize) {
+        var at: [CGPoint] = [], x = 0.0, y = 0.0, high = 0.0, wide = 0.0
+        for s in v.map({ $0.sizeThatFits(.unspecified) }) {
+            if x > 0, x + s.width > width { x = 0; y += high + spacing; high = 0 }
+            at.append(CGPoint(x: x, y: y)); x += s.width + spacing; high = max(high, s.height); wide = max(wide, x - spacing)
+        }
+        return (at, CGSize(width: wide, height: y + high))
+    }
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize { place(proposal.width ?? .infinity, subviews).1 }
+    func placeSubviews(in b: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        for (p, s) in zip(place(b.width, subviews).0, subviews) { s.place(at: CGPoint(x: b.minX + p.x, y: b.minY + p.y), proposal: .unspecified) }
+    }
+}
+
 /// Where you are among what waits, with a way to look at the others without answering.
 struct DeskPlace: View {
     @ObservedObject var desk: Desk
@@ -261,7 +331,7 @@ struct DeskCounts: View {
                     .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().help(working.map(\.title).joined(separator: ", "))
             }
             if done > 0 { Button { desk.history = true } label: { count("\(done) finished", Look.newsDot) }.buttonStyle(.plain).help("What finished since you opened the Desk") }
-            if desk.thread.aside > 0, desk.thread.front != nil { Button { desk.bringBack() } label: { count("\(desk.thread.aside) for later", Look.needsDot) }.buttonStyle(.plain).help("Bring them back") }
+            if desk.thread.aside > 0, desk.thread.front != nil { Button { desk.list(true, only: .later) } label: { count("\(desk.thread.aside) for later", Look.needsDot) }.buttonStyle(.plain).help("Shows what you put aside") }
             Button { desk.history = true } label: { Text("History").contentShape(Rectangle()) }.buttonStyle(.plain).help("Everything said here since you opened the Desk, and your tasks")
         }.fixedSize()
     }

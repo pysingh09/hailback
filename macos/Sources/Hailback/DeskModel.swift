@@ -151,6 +151,7 @@ struct DeskThread {
     /// The one a plain "yes" can only mean. With two waiting there is none: you say which.
     /// One at a time: that one is the card on the screen, unless something else is in front of it.
     var only: Entry? {
+        if listing { return nil }
         if focused { return cover == nil && entry(front)?.card?.kind != "stuck" ? entry(front) : nil }
         let w = waiting.filter { $0.card?.kind != "stuck" }; return w.count == 1 ? w[0] : nil
     }
@@ -188,7 +189,7 @@ struct DeskThread {
         follows.removeAll { $0.id == id }; open = nil
         uncover(was, now); if showed != reading?.id { moved = now }
     }
-    mutating func read(_ id: Int?, now: Double) { let was = cover?.id; open = id; uncover(was, now) }
+    mutating func read(_ id: Int?, now: Double) { if id != nil, Self.pending(cover) { return }; let was = cover?.id; open = id; uncover(was, now) }
     /// The answer that came after your words.
     func outcome(_ f: Follow) -> Entry? {
         entries.last { e in if case .finished(let c) = e.what { return f.sid != nil && c.sid == f.sid && c.since >= f.at - 1 }; return false }
@@ -210,12 +211,57 @@ struct DeskThread {
         return front == nil ? follows.lazy.compactMap { outcome($0) }.first : nil
     }
     /// What your words are about when you begin to type.
-    var facing: Int? { reading?.id ?? front }
+    var facing: Int? { listing ? nil : reading?.id ?? front }
     private mutating func latch() {
         for i in follows.indices {
             guard let c = outcome(follows[i])?.card else { continue }
             follows[i].ended = c.silent == true ? .stopped : .answered
             if c.summary != "making" { follows[i].said = c.points }
+        }
+    }
+
+    // MARK: all your chats, in a list
+
+    enum Place: String, CaseIterable { case needs, later, working, finished, idle
+        var name: String { switch self { case .needs: "Needs you"; case .later: "Later"; case .working: "Working"; case .finished: "Finished"; case .idle: "Idle" } }
+    }
+    enum Order: String, CaseIterable { case urgent, longest, latest, name
+        var name: String { switch self { case .urgent: "Needs you first"; case .longest: "Waiting longest"; case .latest: "Latest change"; case .name: "Name" } }
+    }
+    struct Row: Equatable, Identifiable { let sid: String, title: String, place: Place, detail: String, since: Double; var entry: Int? = nil, rank = 0; var id: String { sid } }
+    /// In front of the card. A row isn't the whole request, so a "yes" said here is for none of them.
+    private(set) var listing = false
+    mutating func list(_ on: Bool, now: Double) { guard on != listing, !(on && Self.pending(cover)) else { return }; listing = on; moved = now }
+    /// Each chat once, where it stands now.
+    var rows: [Row] {
+        var out: [Row] = [], had = Set<String>()
+        func put(_ r: Row) { if had.insert(r.sid).inserted { out.append(r) } }
+        for e in waiting.reversed() { if let c = e.card { put(Row(sid: c.sid, title: c.title, place: later.contains(e.id) ? .later : .needs, detail: c.kind == "approval" ? "Asks your permission" : c.kind == "stuck" ? c.say : c.ask.isEmpty ? c.points.first ?? "" : c.ask, since: c.since, entry: e.id, rank: Self.rank(e))) } }
+        for w in news.working { put(Row(sid: w.sid, title: w.title, place: .working, detail: w.doing ?? "", since: w.since ?? 0)) }
+        for c in news.finished {
+            let e = entries.last { if case .finished(let o) = $0.what { return Self.stamp(o) == Self.stamp(c) }; return false }
+            if let e, closed.contains(e.id) { continue }
+            put(Row(sid: c.sid, title: c.title, place: .finished, detail: c.summary == "making" ? "" : c.points.first ?? "", since: c.since, entry: e?.id))
+        }
+        for c in news.chats { put(Row(sid: c.sid, title: c.title, place: c.busy == true ? .working : .idle, detail: "", since: c.since ?? 0)) }
+        return out
+    }
+    static func sorted(_ r: [Row], by o: Order) -> [Row] {
+        func at(_ p: Place) -> Int { Place.allCases.firstIndex(of: p)! }
+        return r.sorted { a, b in
+            let same = a.title.localizedStandardCompare(b.title)
+            let tie = same == .orderedSame ? a.sid < b.sid : same == .orderedAscending
+            switch o {
+            case .name: return tie
+            case .latest: return a.since == b.since ? tie : a.since > b.since
+            case .longest:  // those that wait for you, then the rest
+                let x = a.entry != nil && a.place != .finished, y = b.entry != nil && b.place != .finished
+                return x != y ? x : a.since == b.since ? tie : a.since < b.since
+            case .urgent:
+                if a.place != b.place { return at(a.place) < at(b.place) }
+                if a.rank != b.rank { return a.rank < b.rank }
+                return a.since == b.since ? tie : a.place == .needs || a.place == .later ? a.since < b.since : a.since > b.since
+            }
         }
     }
 
@@ -230,20 +276,23 @@ struct DeskThread {
     var aside: Int { waiting.filter { later.contains($0.id) }.count }
     /// Something about your own words comes first: a question back, what's about to happen, words nobody knows the fate of, an answer.
     var cover: Entry? {
-        entries.last { e in
+        let c = entries.last { e in
             switch e.what {
             case .confirm, .doing: return e.over.isEmpty
             case .me: if case .unsure = e.sent { return true }; return false
             case .hailback: return e.id == said
-            case .finished: return e.id == open
             default: return false
             }
         }
+        // an outcome you opened never hides what your next "yes" would be for
+        return Self.pending(c) ? c : entry(open) ?? c
     }
+    private static func pending(_ e: Entry?) -> Bool { switch e?.what { case .confirm?, .doing?: true; default: false } }
     /// You can see it now. A question back, or what's about to be done, stands above the card; anything else takes its place.
     func onScreen(_ e: Entry) -> Bool {
         guard focused else { return true }
-        if e.id == open { return true }
+        if listing { return false }
+        if e.id == open { return cover?.id == open }
         switch cover?.what { case nil, .confirm?, .doing?: return e.id == front; default: return false }
     }
     /// The next card, when the one in front was answered or put off. Its buttons wait a moment: your click was for the one before.
@@ -478,6 +527,7 @@ struct DeskThread {
     @discardableResult mutating func add(_ w: Entry.What, sent: Entry.Sent = .gone, root: Int? = nil, now: Double) -> Int {
         last += 1; moved = now
         if case .me = w { said = nil; open = nil }
+        switch w { case .me, .confirm, .doing, .hailback: listing = false; default: break }  // you see what it's about
         entries.append(Entry(id: last, at: now, what: w, sent: sent, root: root))
         while entries.count > Self.most, let i = entries.firstIndex(where: { e in !e.waiting && e.job == nil && !entries.contains { $0.root == e.id } }) ?? entries.firstIndex(where: { status($0.id)?.over == true }) {
             let gone = entries[i].id; entries.removeAll { $0.id == gone || $0.root == gone }
@@ -586,6 +636,7 @@ struct DeskThread {
     /// What spoken words are about: the one read out, or the only one there is.
     /// In a thread only ever a card that's in it.
     func about(_ now: Double, inside: Int? = nil) -> Entry? {
+        if listing { return nil }
         guard ready(now) else { return nil }  // it only just came: your words were for the one before
         if let inside {
             let here = whole(inside)

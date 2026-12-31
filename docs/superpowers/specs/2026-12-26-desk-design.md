@@ -217,3 +217,6 @@ The owner couldn't tell whether a chat did anything with an answer given on the 
 seconds, and the rest was only in History. Now each chat you answered keeps a line until you've seen its outcome
 (`DeskThread.Follow`, `step`, `outcome`; kept over a restart for a day). An outcome is the first answer that came after your words.
 The server gives the step (`doing` in `/api/desk`), from the tool call the chat is on.
+
+The same day the owner asked for a way to find chats put aside, and to sort and filter. The list is one click away and not the
+first view, so the Desk stays one thing at a time (`DeskThread.rows`, `sorted`, `listing`).

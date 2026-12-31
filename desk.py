@@ -238,7 +238,7 @@ def cards(ss, note, ask_for, view, title, now):
     for s in ss:
         state = s.get("state")
         if s.get("agent") != "shell" and not s.get("archived") and not s.get("starting") and state != "approval":
-            chats.append({"sid": s["session_id"], "title": title(s), "view": view(s), "main": bool(s.get("main")), "busy": state == "working"})  # where a typed message can go
+            chats.append({"sid": s["session_id"], "title": title(s), "view": view(s), "main": bool(s.get("main")), "busy": state == "working", "since": s.get("last_activity") or s.get("since") or 0})  # where a typed message can go
         if s.get("agent") == "shell" or s.get("archived") or (s.get("starting") and state != "approval") or state not in ("approval", "needs_you", "working", "done"):
             continue
         said_at = max(s.get("claude_ts") or [0]) or s.get("last_activity") or 0

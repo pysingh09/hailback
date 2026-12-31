@@ -356,6 +356,26 @@ import Foundation
         fo.track(sid: nil, tty: "t1", title: "New chat", words: "build it", at: 190); fo.began("t1", sid: "n", title: "Builder"); ok(fo.follows.last?.sid == "n" && fo.step(fo.follows.last!, now: 230) == .ended(.gone), "a new chat gets its name; closed: nobody knows what came of it")
         fo.update(DeskNews(chats: [idle], queued: ["w": 1]), now: 231); ok(fo.step(fo.follows[0], now: 231) == .queued, "queued")
 
+        // an outcome never hides a question back
+        var hc = DeskThread(); hc.focused = true
+        hc.update(news([], [card("d", "result", since: 5, say: "Done")]), now: 6); let fin = hc.entries.last!.id
+        let sure = hc.add(.confirm("Shall I send it?"), now: 10); hc.read(fin, now: 11); hc.list(true, now: 11)
+        ok(hc.cover?.id == sure && hc.open == nil && !hc.listing, "with a question back open, neither an outcome nor the list comes in front of it")
+        var hd = DeskThread(); hd.focused = true; hd.update(news([], [card("d", "result", since: 5, say: "Done")]), now: 6); hd.read(hd.entries.last!.id, now: 7)
+        let sure2 = hd.add(.confirm("Shall I?"), now: 10); ok(hd.cover?.id == sure2 && hd.reading == nil, "one that comes later shows above it")
+        // all chats in a list
+        var li = DeskThread(); li.focused = true
+        li.update(DeskNews(cards: [perm, card("q", since: 5), card("z", since: 2)], finished: [card("f", "result", since: 90, say: "Built.")], working: [DeskChat(sid: "w", title: "w", view: "v", doing: "Tests", since: 50)],
+                           chats: ["q", "z", "f", "w", "i"].map { DeskChat(sid: $0, title: $0, view: "v", busy: $0 == "w", since: 95) }), now: 100)
+        li.putOff(li.waiting.first { $0.card?.sid == "z" }!.id, now: 100)
+        func order(_ o: DeskThread.Order) -> String { DeskThread.sorted(li.rows, by: o).map(\.sid).joined() }
+        ok(li.rows.count == 6 && li.rows.first { $0.sid == "z" }?.place == .later && li.rows.first { $0.sid == "i" }?.place == .idle, "each chat once, also what you put aside and the idle ones")
+        ok(order(.urgent) == "pqzwfi" && order(.longest) == "pzqwfi" && order(.latest) == "ifwqzp" && order(.name) == "fipqwz", "sorted: \(order(.urgent)) \(order(.longest)) \(order(.latest)) \(order(.name))")
+        let f0 = li.front!; li.list(true, now: 101)
+        ok(li.only == nil && li.about(102) == nil && li.facing == nil && !li.shows("p", "p1") && refused(li.route("yes", to: "p", meant: [f0], replied: nil, asking: nil)), "a yes in the list is for none of them")
+        li.list(false, now: 110); ok(li.front == f0 && !li.ready(110.3) && li.ready(111), "closed: the same card, its buttons wait a moment")
+        li.list(true, now: 120); li.add(.me("hello"  , to: ""), now: 121); ok(!li.listing, "you say something: you see what comes of it")
+
         // read out once
         var rd = DeskThread(); rd.focused = true
         rd.update(news([card("a1", since: 1, say: "One."), card("a2", since: 2, say: "Two.")]), now: 10)

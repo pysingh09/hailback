@@ -10,7 +10,7 @@ final class Desk: ObservableObject {
     static let shared = Desk()
     enum Target: Equatable { case chat(String), anyone, main }  // main: start the main chat with it; an open one is in the list like any other
 
-    @Published private(set) var thread = DeskThread() { didSet { if thread.front != oldValue.front || thread.cover?.id != oldValue.cover?.id || thread.facing != oldValue.facing { wake() } } }
+    @Published private(set) var thread = DeskThread() { didSet { if thread.front != oldValue.front || thread.cover?.id != oldValue.cover?.id || thread.facing != oldValue.facing || thread.listing != oldValue.listing { wake() } } }
     /// The whole conversation, instead of one card at a time.
     @Published var history = false { didSet { sync() } }
     var focusing: Bool { !history && inside == nil }
@@ -24,7 +24,7 @@ final class Desk: ObservableObject {
     @Published var target = Target.anyone { didSet { replied = nil } }  // Hailback decides, until you pick a chat
     @Published private(set) var avatar = AvatarState()
     @Published var draft = "" { didSet { if oldValue.isEmpty != draft.isEmpty { meant = draft.isEmpty ? [] : inView; began = thread.facing } } }
-    private var inView: Set<Int> { Set(thread.waiting.map(\.id) + [asking?.id].compactMap { $0 }) }
+    private var inView: Set<Int> { Set(thread.waiting.map(\.id) + [asking?.id].compactMap { $0 }.filter { !focusing || thread.cover?.id == $0 }) }
     private var began: Int?                       // the card in front when you began to type
     private var meant: Set<Int> = []              // what was waiting when you began to type: only those can be answered by it
     private var replied: Int?                     // the message you pressed Reply on
@@ -101,7 +101,7 @@ final class Desk: ObservableObject {
     }
     /// One step back: the microphone, what's selected, the thread. False: there was nothing to go back from.
     func back() -> Bool {
-        if dictation.phase != .idle { dictation.cancel() } else if !select.picked.isEmpty { select.clear() } else if inside != nil { enter(nil) } else if history { history = false } else if thread.open != nil { thread.read(nil, now: now) } else { return false }
+        if dictation.phase != .idle { dictation.cancel() } else if !select.picked.isEmpty { select.clear() } else if inside != nil { enter(nil) } else if thread.listing { list(false) } else if history { history = false } else if thread.open != nil { thread.read(nil, now: now) } else { return false }
         return true
     }
     /// Out of the way of a chat you open; the conversation is still here when you come back.
@@ -417,8 +417,19 @@ final class Desk: ObservableObject {
         thread.drop(f.id, now: now); keep()
     }
     func close(outcome e: DeskThread.Entry) { thread.read(nil, now: now) }
+    /// All your chats in a list; `only`: those that stand like that.
+    func list(_ on: Bool, only p: DeskThread.Place? = nil) { if on { listed = p }; thread.list(on, now: now) }
+    @Published var listed: DeskThread.Place?
+    /// A click on a row: its card, what came of it, or the chat itself.
+    func pick(_ r: DeskThread.Row) {
+        guard let id = r.entry else { openChat(r.sid); return }
+        thread.list(false, now: now)
+        if r.place == .finished { thread.read(id, now: now) } else { thread.read(nil, now: now); thread.say(nil); thread.look(id, now: now) }
+    }
     /// A click on its line: what it asks, what came of it, or the chat itself.
     func look(_ f: DeskThread.Follow) {
+        guard asking == nil, going == nil else { return }  // first the question that is open
+        thread.list(false, now: now)
         switch thread.step(f, now: now) {
         case .asks(let id), .stuck(let id): thread.read(nil, now: now); thread.look(id, now: now)
         case .ended: if let e = thread.outcome(f) { thread.read(e.id, now: now) } else if let sid = f.sid { openChat(sid) }
@@ -902,6 +913,10 @@ struct DeskView: View {
                         .buttonStyle(.plain).help("Back to one at a time (Esc)").accessibilityLabel("Back to one at a time")
                     Color.clear.frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20).overlay(handle)
                     ForEach(DeskThread.Status.allCases, id: \.self) { s in if let n = desk.thread.counts[s] { chip(s, n) } }
+                } else if desk.thread.listing {
+                    Button { desk.list(false) } label: { HStack(spacing: 6) { Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold)); Text("All chats").font(Look.labelStrong) }.foregroundStyle(Look.ink).contentShape(Rectangle()) }
+                        .buttonStyle(.plain).help("Back to one at a time (Esc)").accessibilityLabel("Back to one at a time")
+                    Color.clear.frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20).overlay(handle)
                 } else {
                     if docked {
                         Button { store.leaveDesk() } label: { HStack(spacing: 6) { Image(systemName: "chevron.left").font(.system(size: 11, weight: .semibold)); Text("Back to chats").font(Look.labelStrong) }.foregroundStyle(Look.ink).contentShape(Rectangle()) }
@@ -909,6 +924,7 @@ struct DeskView: View {
                     } else { Text("Desk").font(Look.labelStrong).foregroundStyle(Look.ink) }
                     Color.clear.frame(maxWidth: .infinity, minHeight: 20, maxHeight: 20).overlay(handle)
                     DeskPlace(desk: desk)
+                    small("list.bullet", "All your chats: filter and sort them", "All chats") { desk.list(true) }
                 }
                 if docked {
                     if !desk.focusing { small("eraser", "Clear: tasks that aren't done stay", "Clear") { desk.clear() } }
@@ -966,11 +982,11 @@ struct DeskView: View {
     private var focus: some View {
         let room = max(100, desk.size.height - (desk.ownAvatar ? 300 : 190) - (isLive ? 56 : 0) - Double(min(2, desk.thread.follows.count)) * 48)
         return ScrollView {
-            VStack(alignment: .leading, spacing: 20) { DeskFocus(desk: desk, docked: docked); live }
+            VStack(alignment: .leading, spacing: 20) { if desk.thread.listing { DeskList(desk: desk) } else { DeskFocus(desk: desk, docked: docked) }; live }
                 .padding(.horizontal, docked ? 12 : 16).padding(.vertical, 16)
                 .frame(maxWidth: docked ? Self.card : .infinity)
                 .onGeometryChange(for: Double.self) { $0.size.height } action: { tall = $0 }
-                .frame(maxWidth: .infinity, minHeight: docked ? page : nil)
+                .frame(maxWidth: .infinity, minHeight: docked ? page : nil, alignment: desk.thread.listing ? .top : .center)
                 .background(handle)
         }
         .scrollBounceBehavior(.basedOnSize)
@@ -1085,7 +1101,7 @@ struct DeskView: View {
         return VStack(spacing: 6) {
             if isLive { liveBar }
             if !desk.thread.waiting.isEmpty, !desk.focusing { waits }
-            if desk.focusing { DeskFollows(desk: desk, most: docked ? 3 : 2) }
+            if desk.focusing, !desk.thread.listing { DeskFollows(desk: desk, most: docked ? 3 : 2) }
             VStack(spacing: 6) {
                 TextField("", text: $desk.draft, axis: .vertical).lineLimit(1...6).accessibilityLabel("Answer or ask anything")
                     .textFieldStyle(.plain).font(Look.read).lineSpacing(3).foregroundStyle(Look.ink)

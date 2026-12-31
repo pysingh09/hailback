@@ -12,6 +12,7 @@ enum Prefs {
     static let showAvatar = "showAvatar"        // the floating avatar of your Claude chats
     static let deskTasks = "deskTasks"          // what you asked for on the Desk that isn't done yet
     static let deskFollows = "deskFollows"      // what you sent from the Desk, until you've seen what came of it
+    static let deskOrder = "deskOrder"          // how the Desk's list of chats is sorted
     static let deskHeard = "deskHeard"          // marks of what the Desk has read out, so it isn't said twice
     static let desk = "desk"                    // the Desk window; off until you turn it on
     static let voiceControl = "voiceControl"    // hold ⌥` to talk; off until you turn it on
