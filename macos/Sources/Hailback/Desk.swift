@@ -458,7 +458,7 @@ final class Desk: ObservableObject {
 
     /// Something on its way to a chat, with all that is needed to try it again.
     private struct Outgoing {
-        let me: String, to: String, path: String, body: [String: Any], e: DeskThread.Entry?, how: String, typed: Bool, was: (Target, Int?), why: String, part: Int?, round: Int
+        let me: String, to: String, path: String, body: [String: Any], e: DeskThread.Entry?, how: String, typed: Bool, was: (Target, Int?), began: Int?, why: String, part: Int?, round: Int
         let then: ([String: Any]) -> Void
         var t: Delivery.Try? = nil, looked = 0.0
     }
@@ -472,7 +472,7 @@ final class Desk: ObservableObject {
         let id = bubble ?? add(.me(me, to: names), sent: .going, root: root ?? Self.root(e))
         thread.sent(id, .going, route: names.isEmpty ? "Sending…" : "Sending to \(names)…")
         if bubble != nil { thread.went(id, to: names) }
-        let o = Outgoing(me: me, to: to, path: path, body: body, e: e, how: how, typed: typed, was: (target, replied), why: why, part: part, round: round, then: then)
+        let o = Outgoing(me: me, to: to, path: path, body: body, e: e, how: how, typed: typed, was: (target, replied), began: began, why: why, part: part, round: round, then: then)
         if typed { draft = ""; target = .anyone }
         Task {
             let end = await HailbackAPI.shared.deliver(path, body)
@@ -490,7 +490,7 @@ final class Desk: ObservableObject {
             pending[id] = nil
             thread.sent(id, .failed(why), route: "")
             if let p = o.part { thread.end(p, "Didn't work") }
-            if o.typed, o.round == round, draft.isEmpty { restore(o.me, back) }
+            if o.typed, o.round == round, draft.isEmpty { restore(o.me, back, o.began) }
             load()
         }
         switch end {
@@ -536,7 +536,7 @@ final class Desk: ObservableObject {
     func putBack(_ id: Int) {
         guard let o = pending[id], draft.isEmpty else { return }
         pending[id] = nil; thread.sent(id, .failed("You put these words back in the box."))
-        restore(o.me, (canReach(id).map(Target.chat) ?? .anyone, nil))
+        restore(o.me, (canReach(id).map(Target.chat) ?? .anyone, nil), o.began)
     }
     func forget(_ id: Int) { pending[id] = nil; thread.sent(id, .failed("You closed this. It isn't known whether it arrived.")) }
     /// The chat words without an answer were for.
@@ -544,7 +544,8 @@ final class Desk: ObservableObject {
     func look(_ id: Int) { if let sid = canReach(id) { openChat(sid) } }
     func isWords(_ id: Int) -> Bool { pending[id].map { ["api/voice/send", "api/voice/main", "api/new"].contains($0.path) } ?? false }
     /// Words that didn't go are back in the box, for the same chat. They can't answer anything that waits until you type again.
-    private func restore(_ text: String, _ to: (Target, Int?)) { draft = text; target = to.0; replied = to.1; meant = []; began = thread.front }
+    /// `from`: the card you wrote them for; if another is in front now, they aren't taken as about that one.
+    private func restore(_ text: String, _ to: (Target, Int?), _ from: Int?) { draft = text; target = to.0; replied = to.1; meant = []; began = from }
     private static func wrong(_ r: [String: Any]) -> String? {
         if r["ok"] as? Bool == true { return nil }
         let e = r["error"] as? String ?? "It didn't work."
@@ -667,22 +668,22 @@ final class Desk: ObservableObject {
     private func decide(_ text: String, card seen: Bool = true) {
         busy = true
         if let a = asking { thread.done(a.id, "Not done"); asking = nil }
-        let e = seen ? thread.about(now) : nil, card = Self.about(e), id = add(.me(text, to: ""), sent: .going), mine = round
+        let e = seen ? thread.about(now) : nil, card = Self.about(e), from = began, alone = focusing, id = add(.me(text, to: ""), sent: .going), mine = round
         thread.sent(id, .going, route: "Working out where this goes…")
         draft = ""
         Task {
             let d = try? await HailbackAPI.shared.post("api/voice/decide", ["heard": text, "threads": thread.brief].merging(card.map { ["open": "", "card": $0] } ?? [:]) { $1 })
             busy = false
             guard mine == round else { return }
-            guard let d else { thread.sent(id, .failed("Hailback's server didn't answer. Nothing was done.")); if draft.isEmpty { restore(text, (.anyone, nil)) }; return }
+            guard let d else { thread.sent(id, .failed("Hailback's server didn't answer. Nothing was done.")); if draft.isEmpty { restore(text, (.anyone, nil), from) }; return }
             if d["changed"] as? Bool == true {  // nothing went: your words are back in the box, not lost
                 thread.sent(id, .failed("Not sent: that chat said something new meanwhile. Your words are back in the box; press Enter to send them."))
-                if draft.isEmpty { restore(text, (.anyone, nil)) }
+                if draft.isEmpty { restore(text, (.anyone, nil), from) }
                 load(); return
             }
             if d["failed"] as? Bool == true {
                 thread.sent(id, .failed("\(d["say"] as? String ?? "It didn't work.") Your words are back in the box."), route: "")
-                if draft.isEmpty { restore(text, (.anyone, nil)) }
+                if draft.isEmpty { restore(text, (.anyone, nil), from) }
                 return
             }
             thread.sent(id, .gone, route: "")
@@ -700,6 +701,7 @@ final class Desk: ObservableObject {
                 }
                 guard let path = p["path"] as? String, let body = p["body"] as? [String: Any] else { add(.note("I couldn't do that. Nothing was sent.")); return }
                 let sid = body["sid"] as? String ?? d["sid"] as? String, told = Self.gives.contains(path), why = d["why"] as? String ?? ""  // told: the line under your words says it
+                if alone, !DeskThread.mayPress(path, sid, d["shown"] as? String ?? "", card: e?.card) { add(.note("That permission wasn't the card in front of you, so nothing was done. Look at its card, then answer it.")); return }
                 switch thread.next(confirm: confirm, trust: d["trust"] as? Bool == true, wait: d["wait"] as? Double, say: say, text: d["text"] as? String ?? "", path: path, sid: sid, print: d["shown"] as? String ?? "") {
                 case .refuse(let why): add(.note(why))
                 case .ask(let q): asking = (add(.confirm(q)), id, d)
@@ -707,7 +709,7 @@ final class Desk: ObservableObject {
                 case .soon(let wait):
                     guard docked || floating else {  // you went to another tab meanwhile: you couldn't see it, nor stop it
                         thread.sent(id, .failed("Not sent: you left the Desk before I could show you what I'd do. Your words are back in the box; press Enter to send them."))
-                        if draft.isEmpty { restore(text, (.anyone, nil)) }
+                        if draft.isEmpty { restore(text, (.anyone, nil), from) }
                         return
                     }
                     let words = d["text"] as? String ?? "", g = add(.doing(say + (words.isEmpty || words == text ? "" : "\n“\(words)”")))

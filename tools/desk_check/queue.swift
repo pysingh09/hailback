@@ -325,6 +325,10 @@ import Foundation
         hid.sent(lost, .failed("closed"), now: 40); ok(hid.shows("p", "p1") && !hid.ready(40.3), "and it waits a moment after those too")
         hid.add(.confirm("Shall I?"), now: 50); ok(hid.shows("p", "p1"), "a question back leaves the card in view")
 
+        ok(!asks("Send it\u{FE0F} now?").plain && !asks("Send it\u{3164} now?").plain && !asks("Send it\u{2800} now?").plain && !asks("Send it\u{E0041} now?").plain && asks("Send the café page, 2 of 3?").plain, "no character you can't see")
+        ok(DeskThread.mayPress("api/key", "p", "p1", card: perm) && !DeskThread.mayPress("api/key", "p", "p2", card: perm) && !DeskThread.mayPress("api/voice/answer", "other", "p1", card: perm), "Hailback presses only for the very card you saw")
+        ok(!DeskThread.mayPress("api/screen-choose", "p", "p1", card: nil) && DeskThread.mayPress("api/voice/send", "x", "", card: nil), "never when another card took its place while you typed; a message still goes")
+
         // read out once
         var rd = DeskThread(); rd.focused = true
         rd.update(news([card("a1", since: 1, say: "One."), card("a2", since: 2, say: "Two.")]), now: 10)
