@@ -195,3 +195,10 @@ Off by default (Settings). Off: no summaries, no window. Nothing else in Hailbac
 - Stuck after 3 minutes (failed tool) or 15 minutes (silence).
 - The review suggested leaving the avatar outside the window in the first version. It stays in, as step 4: feeling like a person is part of the request.
 - Summaries use the owner's Claude plan: one request per finished answer, only while the Desk is on.
+
+## 2026-12-31: shorter summaries
+
+The owner asked for a Desk that is always short and to the point. Summaries are now one to three points instead of a
+paragraph. Tried on 20 real answers, each compared with the whole answer: median 22 words instead of 38, questions at most
+about 15 words instead of 27. To try a new wording: run `desk.Claude` over recent answers, read each result beside its answer
+for anything wrong, vaguer or missing (failures, warnings, what they must do), then raise `desk.STYLE`.

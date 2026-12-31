@@ -56,8 +56,7 @@ final class Store: ObservableObject {
         NotificationCenter.default.addObserver(forName: UserDefaults.didChangeNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in
                 guard let self else { return }
-                let want = max(1, UserDefaults.standard.double(forKey: Prefs.refreshSec))
-                if abs((self.timer?.timeInterval ?? 0) - want) > 0.01 { self.startTimer() }
+                if abs((self.timer?.timeInterval ?? 0) - self.pollEvery) > 0.01 { self.startTimer() }
                 // List options (idle, sort) apply at once. Only when one of them changed: this notification fires for
                 // every defaults write (the menu bar item writes its own setting on each update), and redrawing on
                 // each one looped forever at 100% CPU.
@@ -69,10 +68,17 @@ final class Store: ObservableObject {
         }
     }
 
+    /// Seconds between looks at the list: your setting, or half a second while a reply that will be read aloud is on
+    /// its way, so it's heard soon after it's written (the server answers from memory unless a chat changed).
+    private var pollEvery: Double {
+        let d = UserDefaults.standard
+        let listening = (d.bool(forKey: Prefs.autoRead) || d.bool(forKey: Prefs.voiceControl)) && !Prefs.inQuietHours()
+        return listening && sessions.contains { $0.working && $0.isClaude } ? 0.5 : max(1, d.double(forKey: Prefs.refreshSec))
+    }
+
     private func startTimer() {
         timer?.invalidate()
-        let every = max(1, UserDefaults.standard.double(forKey: Prefs.refreshSec))
-        timer = Timer.scheduledTimer(withTimeInterval: every, repeats: true) { [weak self] _ in
+        timer = Timer.scheduledTimer(withTimeInterval: pollEvery, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
     }
@@ -233,6 +239,7 @@ final class Store: ObservableObject {
                     selected = (needsYou + working + idle).first?.id
                 }
                 notifyNew()
+                if abs((timer?.timeInterval ?? 0) - pollEvery) > 0.01 { startTimer() }
                 // the open chat got a new id (Claude Code finished starting): follow it
                 if let sel = selected, !sessions.contains(where: { $0.id == sel }) {
                     if let r = try? await HailbackAPI.shared.resolve(sel), sessions.contains(where: { $0.id == r }) { selected = r }

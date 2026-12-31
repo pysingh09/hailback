@@ -1205,7 +1205,7 @@ private struct DeskMessage: View {
     private func latest(_ all: [DeskThread.Entry]) -> String? {
         for x in all.reversed() {
             switch x.what {
-            case .waits(let c), .finished(let c): return c.summary == "making" ? "Reading what it said…" : [c.say, c.ask].filter { !$0.isEmpty }.joined(separator: " ")
+            case .waits(let c), .finished(let c): return c.summary == "making" ? "Reading what it said…" : (c.points + [c.ask]).filter { !$0.isEmpty }.joined(separator: " ")
             case .hailback(let t), .note(let t): return t
             case .me(let t, _): switch x.sent { case .failed(let why), .unsure(let why, _): return "You: \(t)\n\(why)"; default: return "You: " + t }
             default: continue
@@ -1351,13 +1351,27 @@ private struct DeskMessage: View {
 /// What a chat has to say, and that it isn't a summary when it isn't one.
 private struct DeskSays: View {
     let c: DeskCard
+    /// A summary's points, one a line; anything else as it was written.
+    @ViewBuilder private var said: some View {
+        let points = c.points
+        if points.count > 1 {
+            VStack(alignment: .leading, spacing: 4) {
+                ForEach(Array(points.enumerated()), id: \.offset) { _, p in
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        Text("•").font(Look.read).foregroundStyle(Look.muted).accessibilityHidden(true)
+                        Text(DeskText.marks(p)).font(Look.read).foregroundStyle(Look.prose)
+                    }
+                }
+            }
+        } else { Text(DeskText.marks(c.say)).font(Look.read).foregroundStyle(Look.prose) }
+    }
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             if c.summary == "making" {
                 HStack(spacing: 8) { ProgressView().controlSize(.small); Text("Reading what it said…").font(Look.label).foregroundStyle(Look.muted) }
                     .frame(minHeight: 40)  // two lines, as the summary mostly is: the button below stays under your pointer
             } else {
-                if !c.say.isEmpty { Text(DeskText.marks(c.say)).font(Look.read).foregroundStyle(Look.prose) }
+                if !c.say.isEmpty { said }
                 if !c.yes.isEmpty { Text("“\(c.yes)”").font(Look.strong).foregroundStyle(Look.ink) }  // its own words: a yes answers exactly these
                 else if !c.ask.isEmpty { Text(DeskText.marks(c.ask)).font(Look.strong).foregroundStyle(Look.ink) }
                 if c.summary == "ready", c.say.isEmpty, c.ask.isEmpty, c.yes.isEmpty { Text("There is no summary of this one. Open the chat to read it.").font(Look.label).foregroundStyle(Look.muted) }

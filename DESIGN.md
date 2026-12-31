@@ -81,6 +81,7 @@ Taken from the reference's type scale and surface ladder, sized for a Mac panel.
 - Under your words one `muted` line says where they went, and for the main chat why. If that can't be told it says so in `needs`, with **Try Again**, **Open Chat** and **Dismiss**; it is never shown as failed.
 - Answered or outdated messages stay, without buttons, with a `muted` line saying how they ended.
 - The box at the bottom has a 16 corner: words on top, under them **To**, the microphone and a round Send. Under it what Enter will do while you type, otherwise how many work. Above it a bar with what waits for you, the most urgent first.
+- **Short, always:** a summary is one to three bullet points (`•` in `muted`, 4 between them), about 22 words in all, then one question of at most 15. A single point has no bullet. Failures, warnings and what you have to do come before good news; the rest is behind **Show all it said**.
 - A command, an edit or a choice is shown whole in a `card` box; if it can't be, there is no Yes, only **Open Chat**. Text that isn't a summary says so.
 - **Live** is a quiet capsule beside the microphone. While it's on, a call bar stands above the box: whose turn it is, mute, and **End** (red). Each exchange stays as messages.
 - Selected messages have the news colour over them at 18%; **Copy** and ⌘C stand in the bottom line.

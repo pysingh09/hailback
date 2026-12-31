@@ -9,7 +9,7 @@ Run it with the Python that has kokoro-onnx installed (tools/kokoro_setup.sh set
   GET  /voices   -> {"voices": ["bf_emma", ...]}  (English voices only)
   POST /tts      {"text": "...", "voice": "bf_emma", "speed": 1.0} -> audio/wav (16-bit mono)
 """
-import io, json, os, sys, threading, wave
+import io, json, os, queue, sys, threading, wave
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import numpy as np
@@ -21,9 +21,29 @@ model = next((os.path.join(DIR, f) for f in ("kokoro-v1.0.int8.onnx", "kokoro-v1
 if not model:
     sys.exit(f"no Kokoro model in {DIR}: run tools/kokoro_setup.sh")
 KOKORO = Kokoro(model, os.path.join(DIR, "voices-v1.0.bin"))
-LOCK = threading.Lock()  # one synthesis at a time: the model isn't shared safely between threads
+JOBS = queue.Queue()  # (arguments of KOKORO.create, box for its result)
 # American (a) and British (b) English voices: female (f) and male (m)
 VOICES = sorted(v for v in KOKORO.get_voices() if v[:2] in ("af", "am", "bf", "bm"))
+
+
+def worker():
+    """Makes all the speech, one request at a time, in this one thread: onnxruntime takes about 1.6 times as long for
+    the same sentence when each request calls it from a new thread (1.2 s against 0.75 s on an M4)."""
+    while True:
+        args, box = JOBS.get()
+        try:
+            box.put((KOKORO.create(**args), None))
+        except Exception as e:
+            box.put((None, e))
+
+
+def create(**args):
+    box = queue.Queue()
+    JOBS.put((args, box))
+    out, err = box.get()
+    if err:
+        raise err
+    return out
 
 
 def wav_bytes(samples, rate):
@@ -67,8 +87,7 @@ class H(BaseHTTPRequestHandler):
         if not text:
             return self._send(400, '{"error": "no text"}')
         try:
-            with LOCK:
-                samples, rate = KOKORO.create(text, voice=voice, speed=speed, lang="en-gb" if voice[0] == "b" else "en-us")
+            samples, rate = create(text=text, voice=voice, speed=speed, lang="en-gb" if voice[0] == "b" else "en-us")
         except Exception as e:
             return self._send(500, json.dumps({"error": f"{e!r:.200}"}))
         self._send(200, wav_bytes(samples, rate), "audio/wav")
@@ -76,4 +95,5 @@ class H(BaseHTTPRequestHandler):
 
 if __name__ == "__main__":
     print(f"Kokoro voices on http://127.0.0.1:{PORT} ({len(VOICES)} English voices, model {os.path.basename(model)})", flush=True)
+    threading.Thread(target=worker, daemon=True).start()
     ThreadingHTTPServer(("127.0.0.1", PORT), H).serve_forever()

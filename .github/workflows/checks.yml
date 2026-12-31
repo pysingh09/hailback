@@ -60,7 +60,7 @@ jobs:
       - name: Search across chats
         run: python tools/test_search.py
       - name: Read-aloud hook only while it's on
-        run: python tools/test_voice_hook.py
+        run: python tools/test_voice_hook.py && python tools/test_voice_speed.py
       - name: Voice control
         run: python tools/test_voice_control.py
       - name: Desk cards, summaries and answers
@@ -156,7 +156,7 @@ jobs:
       - name: Start with no config and an empty home folder
         run: PATH="/usr/bin:$PATH" ./tools/smoke_test.sh
       - name: Agent CLIs recognised (macOS system Python)
-        run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py && /usr/bin/python3 tools/test_search.py && /usr/bin/python3 tools/test_voice_hook.py && /usr/bin/python3 tools/test_voice_control.py && /usr/bin/python3 tools/test_desk.py && /usr/bin/python3 tools/test_avatar.py && /usr/bin/python3 tools/test_session_handoff.py && /usr/bin/python3 tools/test_hb_sent.py && /usr/bin/python3 tools/test_submit_check.py && /usr/bin/python3 tools/test_queued_prompt.py && /usr/bin/python3 tools/test_phone_push.py && /usr/bin/python3 tools/test_post_idempotency.py && /usr/bin/python3 tools/test_delivery.py && /usr/bin/python3 tools/test_state_file.py && /usr/bin/python3 tools/test_queue_races.py && /usr/bin/python3 tools/test_get_errors.py
+        run: /usr/bin/python3 tools/test_agent_names.py && /usr/bin/python3 tools/test_folders.py && /usr/bin/python3 tools/test_search.py && /usr/bin/python3 tools/test_voice_hook.py && /usr/bin/python3 tools/test_voice_speed.py && /usr/bin/python3 tools/test_voice_control.py && /usr/bin/python3 tools/test_desk.py && /usr/bin/python3 tools/test_avatar.py && /usr/bin/python3 tools/test_session_handoff.py && /usr/bin/python3 tools/test_hb_sent.py && /usr/bin/python3 tools/test_submit_check.py && /usr/bin/python3 tools/test_queued_prompt.py && /usr/bin/python3 tools/test_phone_push.py && /usr/bin/python3 tools/test_post_idempotency.py && /usr/bin/python3 tools/test_delivery.py && /usr/bin/python3 tools/test_state_file.py && /usr/bin/python3 tools/test_queue_races.py && /usr/bin/python3 tools/test_get_errors.py
       - name: tmux backend on macOS
         run: (command -v tmux || brew install tmux) && /usr/bin/python3 tools/test_tmux.py && /usr/bin/python3 tools/test_term_mirror.py && /usr/bin/python3 tools/test_term_history.py
 
@@ -192,7 +192,7 @@ jobs:
       - name: Search across chats
         run: python tools/test_search.py
       - name: Read-aloud hook only while it's on
-        run: python tools/test_voice_hook.py
+        run: python tools/test_voice_hook.py && python tools/test_voice_speed.py
       - name: Avatar feelings and hook note
         run: python tools/test_avatar.py
       - name: A retried POST is done once
