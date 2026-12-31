@@ -16,7 +16,7 @@ struct DeskCard: Decodable, Equatable {
     /// Its question can only be answered with yes or no: one question, no choice in it, and nothing to fill in.
     var plain: Bool {
         // what you read must be exactly what is sent: nothing invisible, and no marks that show differently
-        guard String(DeskText.marks(ask).characters) == ask, !ask.unicodeScalars.contains(where: { [.control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned].contains($0.properties.generalCategory) }) else { return false }
+        guard String(DeskText.marks(ask).characters) == ask, !ask.unicodeScalars.contains(where: { [.control, .format, .lineSeparator, .paragraphSeparator, .privateUse, .unassigned].contains($0.properties.generalCategory) || $0.properties.isDefaultIgnorableCodePoint || $0.properties.isVariationSelector || $0.value == 0x2800 }) else { return false }
         guard yes.isEmpty, kind == "question", summary == "ready", ask.hasSuffix("?"), ask.filter({ $0 == "?" }).count == 1 else { return false }
         let w = Set(DeskThread.plain(ask).split(separator: " ").map(String.init))
         return w.isDisjoint(with: ["or", "either", "what", "what's", "which", "who", "who's", "whom", "whose", "when", "where", "where's", "why", "how"])
@@ -610,6 +610,11 @@ struct DeskThread {
         guard trust else { return .ask((text.isEmpty ? "" : "“\(text)”: ") + say.trimmingCharacters(in: CharacterSet(charactersIn: ". ")) + ". Go ahead?") }
         guard let wait, wait > 0 else { return .now }
         return .soon(presses ? max(3, wait) : min(5, max(3, wait)))  // a permission keeps all the time the server gives you to stop it
+    }
+    /// One at a time, Hailback may only press for the card you were looking at when you sent your words: not for one you named without
+    /// seeing it, nor for one that came in its place. `card`: that one; nil when it was swapped while you typed.
+    static func mayPress(_ path: String, _ sid: String?, _ print: String, card: DeskCard?) -> Bool {
+        !presses.contains(path) || (card != nil && !print.isEmpty && card?.sid == sid && card?.print == print)
     }
     static let presses: Set<String> = ["api/voice/answer", "api/key", "api/screen-choose"]  // these answer a permission or a choice
     /// Is exactly this request in view, all of it? The same chat may be asking something else by now.
