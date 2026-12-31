@@ -202,3 +202,11 @@ The owner asked for a Desk that is always short and to the point. Summaries are 
 paragraph. Tried on 20 real answers, each compared with the whole answer: median 22 words instead of 38, questions at most
 about 15 words instead of 27. To try a new wording: run `desk.Claude` over recent answers, read each result beside its answer
 for anything wrong, vaguer or missing (failures, warnings, what they must do), then raise `desk.STYLE`.
+
+## 2026-12-31: one thing at a time
+
+The owner found that the Desk felt like any other chat, that the other chats around it invited switching, and that it read
+everything out again each time it opened. So it opens on one card with nothing else in the window. On 28 December one card at a
+time had been found flat; what's different now: the conversation is one click away (History), the box still takes anything, and
+the card says where you are among the others. If it feels flat again, History can become the first view: `Desk.history`.
+A summary's plain question has Yes and No (never one with "or", a question word or two questions); the question goes along.

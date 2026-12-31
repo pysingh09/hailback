@@ -8,7 +8,13 @@ final class Store: ObservableObject {
     @Published var sessions: [Session] = []
     @Published var selected: String? { didSet { if selected != nil { deskOpen = false } } }
     @Published var deskOpen = false     // the Desk's tab is the open one; no chat is, then
-    func openDesk() { guard UserDefaults.standard.bool(forKey: Prefs.desk) else { return }; selected = nil; deskOpen = true }
+    func openDesk() { guard UserDefaults.standard.bool(forKey: Prefs.desk) else { return }; if let s = selected { before = s }; selected = nil; deskOpen = true }
+    private var before: String?         // the chat you came from
+    /// From the Desk to where you were.
+    func leaveDesk() {
+        deskOpen = false
+        selected = before.flatMap { b in sessions.contains { $0.id == b } ? b : nil } ?? tabs.first?.id
+    }
     @Published var error: String?
     @Published var status = ""
     @Published var showSearch = false   // search across chats (⌘F)
@@ -203,6 +209,7 @@ final class Store: ObservableObject {
             let spoken = full ? Speaker.withoutVoiceLine(t) : (Speaker.voiceLine(t) ?? Speaker.brief(t))
             if toMe { await VoiceControl.shared.wake(); guard VoiceControl.shared.mainSaid(spoken, from: s.id) else { return } }
             else if Dictation.busy { return }  // the microphone opened meanwhile
+            Desk.shared.heardElsewhere(s.id)
             Speaker.shared.enqueue(spoken, id: s.id)
         }
     }
