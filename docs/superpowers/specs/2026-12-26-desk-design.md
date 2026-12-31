@@ -210,3 +210,13 @@ everything out again each time it opened. So it opens on one card with nothing e
 time had been found flat; what's different now: the conversation is one click away (History), the box still takes anything, and
 the card says where you are among the others. If it feels flat again, History can become the first view: `Desk.history`.
 A summary's plain question has Yes and No (never one with "or", a question word or two questions); the question goes along.
+
+## 2026-12-31: what came of your answers
+
+The owner couldn't tell whether a chat did anything with an answer given on the Desk, or how it ended: "Sent to …" left after six
+seconds, and the rest was only in History. Now each chat you answered keeps a line until you've seen its outcome
+(`DeskThread.Follow`, `step`, `outcome`; kept over a restart for a day). An outcome is the first answer that came after your words.
+The server gives the step (`doing` in `/api/desk`), from the tool call the chat is on.
+
+The same day the owner asked for a way to find chats put aside, and to sort and filter. The list is one click away and not the
+first view, so the Desk stays one thing at a time (`DeskThread.rows`, `sorted`, `listing`).
